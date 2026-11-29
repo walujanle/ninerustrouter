@@ -115,9 +115,7 @@ const byProvider = computed<Record<string, Array<Record<string, any>>>>(() => {
             : 'bg-amber-500/10 border-amber-500/20 text-amber-500 hover:bg-amber-500/15'
         }`"
       >
-        <span class="material-symbols-outlined text-[14px]">
-          {{ isHealthy ? "verified" : "warning" }}
-        </span>
+        <AppIcon :name="isHealthy ? 'verified' : 'warning'" class="text-[14px]" />
         {isHealthy
           ? "All models operational"
           : `${unavailableCount} model${unavailableCount !== 1 ? "s" : ""} with issues`}
@@ -130,12 +128,11 @@ const byProvider = computed<Record<string, Array<Record<string, any>>>>(() => {
     >
       <div class="flex items-center justify-between px-4 py-3 border-b border-border bg-bg">
         <div class="flex items-center gap-2">
-          <span
-            class="material-symbols-outlined text-[16px]"
+          <AppIcon
+            :name="isHealthy ? 'verified' : 'warning'"
+            class="text-[16px]"
             :style="{ color: isHealthy ? '#22c55e' : '#f59e0b' }"
-          >
-            {{ isHealthy ? "verified" : "warning" }}
-          </span>
+          />
           <span class="text-sm font-semibold text-text-main">Model Status</span>
         </div>
         <button
@@ -144,7 +141,7 @@ const byProvider = computed<Record<string, Array<Record<string, any>>>>(() => {
           class="p-1 rounded-lg hover:bg-surface text-text-muted hover:text-text-main transition-colors"
           title="Refresh"
         >
-          <span class="material-symbols-outlined text-[14px]">refresh</span>
+          <AppIcon name="refresh" class="text-[14px]" />
         </button>
       </div>
 
@@ -162,12 +159,11 @@ const byProvider = computed<Record<string, Array<Record<string, any>>>>(() => {
                 class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-surface/30"
               >
                 <div class="flex items-center gap-1.5 min-w-0">
-                  <span
-                    class="material-symbols-outlined text-[14px] shrink-0"
+                  <AppIcon
+                    :name="(STATUS_CONFIG[m.status] || STATUS_CONFIG.unknown).icon"
+                    class="text-[14px] shrink-0"
                     :style="{ color: (STATUS_CONFIG[m.status] || STATUS_CONFIG.unknown).color }"
-                  >
-                    {{ (STATUS_CONFIG[m.status] || STATUS_CONFIG.unknown).icon }}
-                  </span>
+                  />
                   <span class="font-mono text-xs text-text-main truncate">{{ m.model }}</span>
                 </div>
                 <Button

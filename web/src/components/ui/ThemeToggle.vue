@@ -34,13 +34,12 @@ const variants: Record<string, string> = {
     :title="`Switch to ${isDark ? 'light' : 'dark'} mode`"
     @click="toggleTheme()"
   >
-    <span
+    <AppIcon
+      :name="isDark ? 'light_mode' : 'dark_mode'"
       :class="cn(
-        'material-symbols-outlined text-[22px]',
+        'text-[22px]',
         props.variant === 'card' && 'transition-transform duration-300 group-hover:rotate-12',
       )"
-    >
-      {{ isDark ? "light_mode" : "dark_mode" }}
-    </span>
+    />
   </button>
 </template>

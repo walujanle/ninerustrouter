@@ -158,7 +158,7 @@ const commonProps = computed(() => ({
       to="/dashboard/cli-tools"
       class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary w-fit"
     >
-      <span class="material-symbols-outlined text-[18px]">arrow_back</span>
+      <AppIcon name="arrow_back" class="text-[18px]" />
       Back to CLI Tools
     </RouterLink>
 

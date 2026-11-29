@@ -2,8 +2,8 @@
 //!
 //! The dashboard needs the provider list, the model table, capabilities and
 //! icons as a single synchronous source of truth. The Vue app cannot read the
-//! Rust registry directly, so this route serves that projection once at boot;
-//! the SPA installs it into a store and every downstream module reads the
+//! Rust registry directly, so this route serves that projection when needed.
+//! The SPA installs it into a store and every downstream module reads the
 //! shapes from there.
 //!
 //! Every value already has a Rust source — `providers::ui` for the category
@@ -11,16 +11,18 @@
 //! index — so this is a projection, not a second implementation, and there is
 //! no static JSON copy that can drift.
 
-use axum::Json;
-use axum::extract::State;
-use axum::response::{IntoResponse, Response};
+use std::sync::LazyLock;
+
+use axum::http::HeaderMap;
+use axum::response::Response;
+use bytes::Bytes;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use router_sse::providers::registry::{raw_models_for, registry};
 use router_sse::providers::ui::{media_provider_kinds, provider_categories};
 
-use crate::error::ApiError;
-use crate::state::AppState;
+use crate::static_assets::{revalidated, weak_etag};
 
 /// `GET /api/registry`.
 ///
@@ -32,7 +34,22 @@ use crate::state::AppState;
 ///   `features.usageApikey` ids in registry order.
 /// - `providerModels`: `PROVIDER_MODELS`, keyed `alias || id`.
 /// - `providerIdToAlias`: `PROVIDER_ID_TO_ALIAS`.
-pub async fn get(State(_state): State<AppState>) -> Result<Response, ApiError> {
+pub async fn get(headers: HeaderMap) -> Response {
+    static REGISTRY_RESPONSE: LazyLock<(String, Bytes)> = LazyLock::new(|| {
+        let body = Bytes::from(build_payload().to_string());
+        (weak_etag(&Sha256::digest(&body)), body)
+    });
+    let (etag, body) = &*REGISTRY_RESPONSE;
+    revalidated(
+        &headers,
+        etag,
+        "private, no-cache",
+        "application/json",
+        || body.clone(),
+    )
+}
+
+fn build_payload() -> Value {
     let mut providers = Map::new();
     for (category, value) in provider_categories() {
         providers.insert(category, value);
@@ -56,14 +73,12 @@ pub async fn get(State(_state): State<AppState>) -> Result<Response, ApiError> {
         provider_id_to_alias.insert(entry.id.clone(), json!(registry().alias_for(&entry.id)));
     }
 
-    let body = json!({
+    json!({
         "providers": providers,
         "mediaProviderKinds": media_provider_kinds(),
         "usageSupportedProviders": registry().usage_supported(),
         "usageApikeyProviders": registry().usage_apikey(),
         "providerModels": provider_models,
         "providerIdToAlias": provider_id_to_alias,
-    });
-
-    Ok(Json(body).into_response())
+    })
 }

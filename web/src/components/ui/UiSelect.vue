@@ -54,11 +54,11 @@ defineEmits<{ "update:modelValue": [value: string] }>();
         </option>
       </select>
       <div class="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-text-muted">
-        <span class="material-symbols-outlined text-[20px]">expand_more</span>
+        <AppIcon name="expand_more" class="text-[20px]" />
       </div>
     </div>
     <p v-if="props.error" class="text-xs text-red-500 flex items-center gap-1">
-      <span class="material-symbols-outlined text-[14px]">error</span>
+      <AppIcon name="error" class="text-[14px]" />
       {{ props.error }}
     </p>
     <p v-else-if="props.hint" class="text-xs text-text-muted">{{ props.hint }}</p>

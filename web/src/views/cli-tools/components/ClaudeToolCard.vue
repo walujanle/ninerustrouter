@@ -393,19 +393,22 @@ function getManualConfigs() {
           <p class="text-xs text-text-muted truncate">{{ props.tool.description }}</p>
         </div>
       </div>
-      <span :class="`material-symbols-outlined text-text-muted text-[20px] transition-transform ${props.isExpanded ? 'rotate-180' : ''}`">expand_more</span>
+      <AppIcon
+        name="expand_more"
+        :class="`text-text-muted text-[20px] transition-transform ${props.isExpanded ? 'rotate-180' : ''}`"
+      />
     </button>
 
     <div v-if="props.isExpanded" class="mt-4 pt-4 border-t border-border flex flex-col gap-4">
       <div v-if="checkingClaude" class="flex items-center gap-2 text-text-muted">
-        <span class="material-symbols-outlined animate-spin">progress_activity</span>
+        <AppIcon name="progress_activity" class="animate-spin" />
         <span>Checking Claude CLI...</span>
       </div>
 
       <div v-if="!checkingClaude && claudeStatus && !claudeStatus.installed" class="flex flex-col gap-4">
         <div class="flex flex-col gap-3 p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
           <div class="flex items-start gap-3">
-            <span class="material-symbols-outlined text-yellow-500">warning</span>
+            <AppIcon name="warning" class="text-yellow-500" />
             <div class="flex-1">
               <p class="font-medium text-yellow-600 dark:text-yellow-400">Claude CLI not detected locally</p>
               <p class="text-sm text-text-muted">Manual configuration is still available if NineRustRouter is deployed on a remote server.</p>
@@ -413,11 +416,11 @@ function getManualConfigs() {
           </div>
           <div class="flex items-center gap-2 pl-9">
             <Button variant="secondary" size="sm" class="bg-yellow-500/20! border-yellow-500/40! text-yellow-700! dark:text-yellow-300! hover:bg-yellow-500/30!" @click="showManualConfigModal = true">
-              <span class="material-symbols-outlined text-[18px] mr-1">content_copy</span>
+              <AppIcon name="content_copy" class="text-[18px] mr-1" />
               Manual Config
             </Button>
             <Button variant="outline" size="sm" @click="showInstallGuide = !showInstallGuide">
-              <span class="material-symbols-outlined text-[18px] mr-1">{{ showInstallGuide ? "expand_less" : "help" }}</span>
+              <AppIcon :name="showInstallGuide ? 'expand_less' : 'help'" class="text-[18px] mr-1" />
               {{ showInstallGuide ? "Hide" : "How to Install" }}
             </Button>
           </div>
@@ -439,7 +442,7 @@ function getManualConfigs() {
           <!-- Endpoint (selector) -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Select Endpoint</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <BaseUrlSelect
               :model-value="customBaseUrl || getDisplayUrl()"
               :requires-external-url="props.tool.requiresExternalUrl"
@@ -451,7 +454,7 @@ function getManualConfigs() {
           <!-- Current configured -->
           <div v-if="claudeStatus?.settings?.env?.ANTHROPIC_BASE_URL" class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Current</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <span class="min-w-0 truncate rounded bg-surface/40 px-2 py-2 text-xs text-text-muted sm:py-1.5">
               {{ claudeStatus.settings.env.ANTHROPIC_BASE_URL }}
             </span>
@@ -460,14 +463,14 @@ function getManualConfigs() {
           <!-- API Key -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">API Key</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <ApiKeySelect :model-value="selectedApiKey" :api-keys="props.apiKeys" :cloud-enabled="props.cloudEnabled" @update:model-value="selectedApiKey = $event" />
           </div>
 
           <!-- Model Mappings -->
           <div v-for="model in props.tool.defaultModels" :key="model.alias" class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">{{ model.name }}</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <div class="relative w-full min-w-0">
               <input
                 type="text"
@@ -484,7 +487,7 @@ function getManualConfigs() {
                 class="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
                 @click="onModelMappingChange(model.alias, '')"
               >
-                <span class="material-symbols-outlined text-[14px]">close</span>
+                <AppIcon name="close" class="text-[14px]" />
               </button>
             </div>
             <button
@@ -500,7 +503,7 @@ function getManualConfigs() {
           <!-- Auto-compact window -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Auto-compact</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <select
               :value="autoCompactWindow"
               aria-label="Auto-compact window"
@@ -514,7 +517,7 @@ function getManualConfigs() {
           <!-- 1M context -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">1M context</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -524,7 +527,7 @@ function getManualConfigs() {
               />
               <span class="text-xs text-text-muted">Append [1m] to the model name</span>
               <Tooltip text="Claude Code otherwise assumes a 200K window, which clamps the auto-compact window above. Applied to every mapped model — only enable it for models that really accept 1M.">
-                <span class="material-symbols-outlined text-text-muted text-[14px] cursor-help">info</span>
+                <AppIcon name="info" class="text-text-muted text-[14px] cursor-help" />
               </Tooltip>
             </label>
           </div>
@@ -532,12 +535,12 @@ function getManualConfigs() {
           <!-- CC Filter Naming -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Filter naming</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
               <input type="checkbox" :checked="ccFilterNaming" class="w-3.5 h-3.5 accent-primary cursor-pointer" @change="handleCcFilterNamingToggle" />
               <span class="text-xs text-text-muted">Filter naming requests</span>
               <Tooltip text="Intercepts Claude Code's topic-naming requests and returns a fake response locally, saving API tokens.">
-                <span class="material-symbols-outlined text-text-muted text-[14px] cursor-help">info</span>
+                <AppIcon name="info" class="text-text-muted text-[14px] cursor-help" />
               </Tooltip>
             </label>
           </div>
@@ -545,7 +548,7 @@ function getManualConfigs() {
           <!-- Exa MCP — ~/.claude.json mcpServers (not settings.json) -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Web Search</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -555,26 +558,26 @@ function getManualConfigs() {
               />
               <span class="text-xs text-text-muted">Exa MCP</span>
               <Tooltip text="Injects Exa MCP into ~/.claude.json so non-Claude models gain web search. Restart Claude Code after Apply.">
-                <span class="material-symbols-outlined text-text-muted text-[14px] cursor-help">info</span>
+                <AppIcon name="info" class="text-text-muted text-[14px] cursor-help" />
               </Tooltip>
             </label>
           </div>
         </div>
 
         <div v-if="message" :class="`flex items-center gap-2 px-2 py-1.5 rounded text-xs ${message.type === 'success' ? 'bg-green-500/10 text-green-600' : 'bg-red-500/10 text-red-600'}`">
-          <span class="material-symbols-outlined text-[14px]">{{ message.type === "success" ? "check_circle" : "error" }}</span>
+          <AppIcon :name="message.type === 'success' ? 'check_circle' : 'error'" class="text-[14px]" />
           <span>{{ message.text }}</span>
         </div>
 
         <div class="grid grid-cols-1 gap-2 sm:flex sm:items-center">
           <Button variant="primary" size="sm" :disabled="!props.hasActiveProviders" :loading="applying" @click="handleApplySettings">
-            <span class="material-symbols-outlined text-[14px] mr-1">save</span>Apply
+            <AppIcon name="save" class="text-[14px] mr-1" />Apply
           </Button>
           <Button variant="outline" size="sm" :disabled="!claudeStatus?.has9Router" :loading="restoring" @click="handleResetSettings">
-            <span class="material-symbols-outlined text-[14px] mr-1">restore</span>Reset
+            <AppIcon name="restore" class="text-[14px] mr-1" />Reset
           </Button>
           <Button variant="ghost" size="sm" @click="showManualConfigModal = true">
-            <span class="material-symbols-outlined text-[14px] mr-1">content_copy</span>Manual Config
+            <AppIcon name="content_copy" class="text-[14px] mr-1" />Manual Config
           </Button>
         </div>
       </template>

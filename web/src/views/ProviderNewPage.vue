@@ -89,7 +89,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         to="/dashboard/providers"
         class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary transition-colors mb-4"
       >
-        <span class="material-symbols-outlined text-lg">arrow_back</span>
+        <AppIcon name="arrow_back" class="text-lg" />
         Back to Providers
       </RouterLink>
       <h1 class="text-3xl font-semibold tracking-tight">Add New Provider</h1>
@@ -114,12 +114,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         <!-- Provider Info -->
         <CardSection v-if="selectedProvider" class="flex items-center gap-3">
           <div class="size-10 rounded-lg flex items-center justify-center bg-bg border border-border">
-            <span
-              class="material-symbols-outlined text-xl"
-              :style="{ color: selectedProvider.color }"
-            >
-              {{ selectedProvider.icon }}
-            </span>
+            <AppIcon :name="selectedProvider.icon" class="text-xl" :style="{ color: selectedProvider.color }" />
           </div>
           <div>
             <p class="font-medium">{{ selectedProvider.name }}</p>
@@ -144,9 +139,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
               }`"
               @click="handleChange('authMethod', method.value)"
             >
-              <span class="material-symbols-outlined">
-                {{ method.value === "apikey" ? "key" : "lock" }}
-              </span>
+              <AppIcon :name="method.value === 'apikey' ? 'key' : 'lock'" />
               <span class="font-medium">{{ method.label }}</span>
             </button>
           </div>

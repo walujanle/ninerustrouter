@@ -250,11 +250,11 @@ async function handleTest() {
   <div v-else class="flex flex-col gap-6">
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <div class="flex items-center gap-3 min-w-0">
-        <RouterLink :to="backHref" class="text-text-muted hover:text-primary">
-          <span class="material-symbols-outlined">arrow_back</span>
+        <RouterLink :to="backHref" aria-label="Back to media providers" class="text-text-muted hover:text-primary">
+          <AppIcon name="arrow_back" />
         </RouterLink>
         <div class="size-10 rounded-lg bg-primary/10 flex items-center justify-center">
-          <span class="material-symbols-outlined text-primary">layers</span>
+          <AppIcon name="layers" class="text-primary" />
         </div>
         <div class="min-w-0">
           <p class="text-xs text-text-muted">{{ kindLabel }} Combo</p>
@@ -337,7 +337,7 @@ async function handleTest() {
               title="Move up"
               @click="handleMove(idx, -1)"
             >
-              <span class="material-symbols-outlined text-[16px]">arrow_upward</span>
+              <AppIcon name="arrow_upward" class="text-[16px]" />
             </button>
             <button
               type="button"
@@ -349,7 +349,7 @@ async function handleTest() {
               title="Move down"
               @click="handleMove(idx, 1)"
             >
-              <span class="material-symbols-outlined text-[16px]">arrow_downward</span>
+              <AppIcon name="arrow_downward" class="text-[16px]" />
             </button>
             <button
               type="button"
@@ -357,7 +357,7 @@ async function handleTest() {
               title="Remove"
               @click="handleRemoveProvider(idx)"
             >
-              <span class="material-symbols-outlined text-[16px]">close</span>
+              <AppIcon name="close" class="text-[16px]" />
             </button>
           </div>
         </div>

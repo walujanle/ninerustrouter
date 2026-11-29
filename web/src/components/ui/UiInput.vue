@@ -34,7 +34,7 @@ defineEmits<{ "update:modelValue": [value: string] }>();
     </label>
     <div class="relative">
       <div v-if="props.icon" class="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-text-muted">
-        <span class="material-symbols-outlined text-[20px]">{{ props.icon }}</span>
+        <AppIcon :name="props.icon" class="text-[20px]" />
       </div>
       <input
         v-bind="$attrs"
@@ -57,7 +57,7 @@ defineEmits<{ "update:modelValue": [value: string] }>();
       />
     </div>
     <p v-if="props.error" class="text-xs text-red-500 flex items-center gap-1">
-      <span class="material-symbols-outlined text-[14px]">error</span>
+      <AppIcon name="error" class="text-[14px]" />
       {{ props.error }}
     </p>
     <p v-else-if="props.hint || $slots.hint" class="text-xs text-text-muted">

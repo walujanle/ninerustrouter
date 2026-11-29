@@ -151,7 +151,7 @@ Detail in `docs/FRONTEND.md`. Summary:
 
 - The dashboard is Vue 3 + Vite + Tailwind, with `vue-router`, `pinia`, `vue-chartjs`, `@vue-flow/core` and `vue-draggable-plus`.
 - `web/src/style.css` carries the global stylesheet. The Tailwind `source("../")` scan root matters: get it wrong and the utility sheet comes out empty and the app builds unstyled.
-- `index.html` runs a pre-paint theme script (keeping the `localStorage` key and the `{state:{theme}}` envelope so the Pinia persist plugin stays compatible), a fonts-loaded script, and the Material Symbols stylesheet.
+- `index.html` runs a pre-paint theme script using the same `localStorage` key and `{state:{theme}}` envelope as the Pinia theme store. The dashboard renders its icons as inline SVGs.
 - `vite.config.ts` aliases `@` to `src`; imports use `@/`.
 - Biome needs `html.experimentalFullSupportEnabled: true` and `css.parser.tailwindDirectives: true`.
 - English-only. There is no locale switcher, no translation runtime, and dates/numbers pin to `en-US`.

@@ -148,14 +148,14 @@ async function handleLogout() {
   <header class="shrink-0 flex items-center justify-between gap-3 px-4 lg:px-8 pt-3 pb-2 border-b border-border-subtle bg-surface/60 backdrop-blur-xl lg:bg-transparent lg:backdrop-blur-none z-20">
     <div class="flex items-center gap-3 lg:hidden shrink-0">
       <button type="button" v-if="props.showMenuButton" aria-label="Open navigation menu" title="Open navigation menu" class="text-text-main hover:text-primary transition-colors" @click="props.onMenuClick?.()">
-        <span class="material-symbols-outlined">menu</span>
+        <AppIcon name="menu" />
       </button>
     </div>
 
     <div class="flex flex-col min-w-0 flex-1">
       <div v-if="pageInfo.breadcrumbs.length > 0" class="flex items-center gap-2">
         <div v-for="(crumb, index) in pageInfo.breadcrumbs" :key="`${crumb.label}-${crumb.href || 'current'}`" class="flex items-center gap-2">
-          <span v-if="index > 0" class="material-symbols-outlined text-text-muted text-base">chevron_right</span>
+          <AppIcon v-if="index > 0" name="chevron_right" class="text-text-muted text-base" />
           <RouterLink v-if="crumb.href" :to="crumb.href" class="text-text-muted hover:text-primary transition-colors">
             {{ crumb.label }}
           </RouterLink>
@@ -174,7 +174,7 @@ async function handleLogout() {
       </div>
       <div v-else-if="pageInfo.title">
         <div class="flex items-center gap-2">
-          <span v-if="pageInfo.icon" class="material-symbols-outlined text-primary text-xl lg:text-2xl">{{ pageInfo.icon }}</span>
+          <AppIcon v-if="pageInfo.icon" :name="pageInfo.icon" class="text-primary text-xl lg:text-2xl" />
           <h1 class="text-base lg:text-2xl font-semibold tracking-tight truncate">{{ pageInfo.title }}</h1>
         </div>
         <p v-if="pageInfo.description" class="hidden lg:block text-sm text-text-muted truncate">{{ pageInfo.description }}</p>
@@ -183,7 +183,10 @@ async function handleLogout() {
 
     <div class="flex items-center gap-1 shrink-0">
       <div v-if="headerSearch.visible" class="relative w-40 sm:w-55">
-        <span class="material-symbols-outlined absolute left-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none">search</span>
+        <AppIcon
+          name="search"
+          class="absolute left-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none"
+        />
         <input
           type="text"
           aria-label="Search"
@@ -199,7 +202,7 @@ async function handleLogout() {
           aria-label="Clear search"
           @click="headerSearch.setQuery('')"
         >
-          <span class="material-symbols-outlined text-[16px]">close</span>
+          <AppIcon name="close" class="text-[16px]" />
         </button>
       </div>
       <ThemeToggle />

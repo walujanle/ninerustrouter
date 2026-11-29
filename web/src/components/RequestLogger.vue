@@ -1,34 +1,41 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 
 import Card from "@/components/ui/UiCard.vue";
+import { get } from "@/utils/api";
 
-const logs = ref<string[]>([]);
+const logs = shallowRef<string[]>([]);
 const loading = ref(true);
 const autoRefresh = ref(true);
 let interval: ReturnType<typeof setInterval> | null = null;
+let pending: AbortController | null = null;
 
 async function fetchLogs(showLoading = true) {
+	if (pending) return;
+	pending = new AbortController();
+	const { signal } = pending;
 	if (showLoading) loading.value = true;
 	try {
-		const res = await fetch("/api/usage/request-logs");
-		if (res.ok) logs.value = await res.json();
+		const next = (await get("/api/usage/request-logs", { signal })) as string[];
+		if (!signal.aborted && Array.isArray(next)) logs.value = next;
 	} catch (error) {
-		console.error("Failed to fetch logs:", error);
+		if (!signal.aborted) console.error("Failed to fetch logs:", error);
 	} finally {
-		if (showLoading) loading.value = false;
+		pending = null;
+		if (showLoading && !signal.aborted) loading.value = false;
 	}
 }
 
 onMounted(() => {
 	fetchLogs();
 	interval = setInterval(() => {
-		if (autoRefresh.value) fetchLogs(false);
+		if (autoRefresh.value && !document.hidden) fetchLogs(false);
 	}, 3000);
 });
 
 onBeforeUnmount(() => {
 	if (interval) clearInterval(interval);
+	pending?.abort();
 });
 
 interface ParsedLog {
@@ -40,7 +47,7 @@ interface ParsedLog {
 	isSuccess: boolean;
 }
 
-function parseLogs(): ParsedLog[] {
+const parsedLogs = computed<ParsedLog[]>(() => {
 	const out: ParsedLog[] = [];
 	logs.value.forEach((log, i) => {
 		const parts = log.split(" | ");
@@ -56,7 +63,7 @@ function parseLogs(): ParsedLog[] {
 		});
 	});
 	return out;
-}
+});
 </script>
 
 <template>
@@ -100,7 +107,7 @@ function parseLogs(): ParsedLog[] {
           </thead>
           <tbody class="divide-y divide-border/50">
             <tr
-              v-for="log in parseLogs()"
+              v-for="log in parsedLogs"
               :key="log.key"
               :class="`hover:bg-primary/5 transition-colors ${log.isPending ? 'bg-primary/5' : ''}`"
             >

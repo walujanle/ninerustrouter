@@ -172,11 +172,10 @@ const valueColumns: Record<string, Column[]> = {
             >
               <td class="px-6 py-3">
                 <div class="flex items-center gap-2">
-                  <span
-                    :class="`material-symbols-outlined text-[18px] text-text-muted transition-transform ${expanded.has(group.groupKey) ? 'rotate-90' : ''}`"
-                  >
-                    chevron_right
-                  </span>
+                  <AppIcon
+                    name="chevron_right"
+                    :class="`text-[18px] text-text-muted transition-transform ${expanded.has(group.groupKey) ? 'rotate-90' : ''}`"
+                  />
                   <span :class="`font-medium transition-colors ${group.summary.pending > 0 ? 'text-primary' : ''}`">
                     {{ group.groupKey }}
                   </span>

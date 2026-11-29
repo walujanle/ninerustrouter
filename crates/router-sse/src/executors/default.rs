@@ -42,6 +42,20 @@ fn compat_base_url(credentials: &Credentials) -> Option<&str> {
     credentials.psd_str("baseUrl").filter(|s| !s.is_empty())
 }
 
+/// The official Messages endpoint supports top-level automatic caching.
+pub(crate) fn uses_anthropic_messages_api(provider: &str, credentials: &Credentials) -> bool {
+    is_anthropic_compatible_provider(provider)
+        && credentials
+            .runtime_transport
+            .as_ref()
+            .and_then(|t| t.base_url.as_ref())
+            .is_none()
+        && compat_base_url(credentials)
+            .unwrap_or(ANTHROPIC_COMPAT_BASE)
+            .trim_end_matches('/')
+            == ANTHROPIC_COMPAT_BASE
+}
+
 /// The `openai-compatible-` / `anthropic-compatible-` URL branch.
 ///
 /// Returns `None` for a normal registry provider, which resolves its URL from

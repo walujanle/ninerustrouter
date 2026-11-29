@@ -1072,7 +1072,7 @@ watch(connections, () => {
         to="/dashboard/providers"
         class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary transition-colors mb-4"
       >
-        <span class="material-symbols-outlined text-lg">arrow_back</span>
+        <AppIcon name="arrow_back" class="text-lg" />
         Back to Providers
       </RouterLink>
       <div class="flex min-w-0 items-center gap-3 sm:gap-4">
@@ -1107,7 +1107,7 @@ watch(connections, () => {
               rel="noopener noreferrer"
               class="text-xs text-primary hover:underline inline-flex items-center gap-1"
             >
-              <span class="material-symbols-outlined text-sm">open_in_new</span>
+              <AppIcon name="open_in_new" class="text-sm" />
               {{ providerInfo.notice?.apiKeyUrl ? "Get API Key" : "Sign up / Learn more" }}
             </a>
           </div>
@@ -1122,7 +1122,7 @@ watch(connections, () => {
       v-if="providerInfo.deprecated"
       class="flex items-center gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30"
     >
-      <span class="material-symbols-outlined text-[16px] text-yellow-500 mt-0.5 shrink-0">warning</span>
+      <AppIcon name="warning" class="text-[16px] text-yellow-500 mt-0.5 shrink-0" />
       <p class="text-xs text-red-600 dark:text-yellow-400 leading-relaxed">{{ providerInfo.deprecationNotice }}</p>
     </div>
 
@@ -1130,7 +1130,7 @@ watch(connections, () => {
       v-if="providerInfo.notice?.text && !providerInfo.deprecated"
       class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center"
     >
-      <span class="material-symbols-outlined text-[16px] text-blue-500 shrink-0">info</span>
+      <AppIcon name="info" class="text-[16px] text-blue-500 shrink-0" />
       <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-600 dark:text-blue-400">{{ providerInfo.notice.text }}</p>
       <a
         v-if="providerInfo.notice.apiKeyUrl"
@@ -1251,7 +1251,7 @@ watch(connections, () => {
       >
         <div class="flex items-center gap-3">
           <div class="inline-flex items-center justify-center w-9 h-9 rounded-full bg-primary/10 text-primary shrink-0">
-            <span class="material-symbols-outlined text-[18px]">{{ isOAuth ? "lock" : "key" }}</span>
+            <AppIcon :name="isOAuth ? 'lock' : 'key'" class="text-[18px]" />
           </div>
           <div class="min-w-0">
             <p class="text-sm text-text-muted">No connections yet</p>
@@ -1435,7 +1435,7 @@ watch(connections, () => {
             class="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 hover:bg-amber-500/20 dark:text-amber-400 transition-colors"
           >
             <span>Allow China-hosted models</span>
-            <span class="material-symbols-outlined text-[13px]">open_in_new</span>
+            <AppIcon name="open_in_new" class="text-[13px]" />
           </a>
         </div>
       </div>
@@ -1500,7 +1500,7 @@ watch(connections, () => {
           class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto"
           @click="showAddCustomModel = true"
         >
-          <span class="material-symbols-outlined text-sm">add</span>
+          <AppIcon name="add" class="text-sm" />
           Add Model
         </button>
 
@@ -1516,7 +1516,7 @@ watch(connections, () => {
               :title="`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`"
               @click="handleAddCustomModel(m.id, 'llm', providerStorageAlias)"
             >
-              <span class="material-symbols-outlined text-[13px]">add</span>
+              <AppIcon name="add" class="text-[13px]" />
               {{ m.id.split("/").pop() }}
             </button>
           </div>
@@ -1534,7 +1534,7 @@ watch(connections, () => {
               title="Restore model"
               @click="handleEnableModel(m.id)"
             >
-              <span class="material-symbols-outlined text-[13px]">add</span>
+              <AppIcon name="add" class="text-[13px]" />
               {{ m.id }}
             </button>
           </div>
@@ -1556,7 +1556,7 @@ watch(connections, () => {
             class="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleApplyOneToOne"
           >
-            <span class="material-symbols-outlined text-text-muted text-[18px]">sync_alt</span>
+            <AppIcon name="sync_alt" class="text-text-muted text-[18px]" />
             <span class="text-sm text-text-main">One-to-one (rotate)</span>
           </button>
           <button
@@ -1565,7 +1565,7 @@ watch(connections, () => {
             class="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleApplySinglePool(null)"
           >
-            <span class="material-symbols-outlined text-text-muted text-[18px]">link_off</span>
+            <AppIcon name="link_off" class="text-text-muted text-[18px]" />
             <span class="text-sm text-text-main">None (unbind all)</span>
           </button>
           <button
@@ -1576,7 +1576,7 @@ watch(connections, () => {
             class="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleApplySinglePool(pool.id)"
           >
-            <span class="material-symbols-outlined text-text-muted text-[18px]">lan</span>
+            <AppIcon name="lan" class="text-text-muted text-[18px]" />
             <span class="truncate text-sm text-text-main">{{ pool.name }}</span>
             <span v-if="pool.isActive !== true" class="text-[10px] text-text-muted">(inactive)</span>
           </button>

@@ -16,7 +16,7 @@ function handleActionClick(e: MouseEvent) {
 
 <template>
   <div class="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400">
-    <span class="material-symbols-outlined text-[16px] shrink-0 mt-0.5">warning</span>
+    <AppIcon name="warning" class="text-[16px] shrink-0 mt-0.5" />
     <p class="text-xs flex-1">{{ props.message }}</p>
     <a
       v-if="props.action"

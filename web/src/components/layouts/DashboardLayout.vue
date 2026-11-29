@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { RouterView, useRoute } from "vue-router";
 
 import Header from "@/components/AppHeader.vue";
@@ -22,28 +22,6 @@ function getToastStyle(type: string) {
 
 const isBasicChat = computed(() => route.name === "basic-chat");
 
-let idleId: number | null = null;
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
-
-// Preload heavy usage charts while the browser is idle.
-onMounted(() => {
-	const preload = () => {
-		import("@/components/UsageStats.vue").catch(() => {});
-		import("@/views/usage/components/UsageChart.vue").catch(() => {});
-		import("@/views/usage/components/ProviderBarChart.vue").catch(() => {});
-		import("@/views/usage/components/TopModelsChart.vue").catch(() => {});
-	};
-	if ("requestIdleCallback" in window) {
-		idleId = window.requestIdleCallback(preload, { timeout: 4000 });
-	} else {
-		idleTimer = setTimeout(preload, 2500);
-	}
-});
-
-onBeforeUnmount(() => {
-	if (idleId !== null) window.cancelIdleCallback(idleId);
-	if (idleTimer) clearTimeout(idleTimer);
-});
 </script>
 
 <template>
@@ -62,7 +40,7 @@ onBeforeUnmount(() => {
         :class="`rounded-lg border px-3 py-2 shadow-lg backdrop-blur-sm ${getToastStyle(n.type).wrapper}`"
       >
         <div class="flex items-start gap-2">
-          <span class="material-symbols-outlined text-[18px] leading-5">{{ getToastStyle(n.type).icon }}</span>
+          <AppIcon :name="getToastStyle(n.type).icon" class="text-[18px] leading-5" />
           <div class="min-w-0 flex-1">
             <p v-if="n.title" class="text-xs font-semibold mb-0.5">{{ n.title }}</p>
             <p class="text-xs whitespace-pre-wrap break-words">{{ n.message }}</p>
@@ -74,7 +52,7 @@ onBeforeUnmount(() => {
             aria-label="Dismiss notification"
             @click="notifications.removeNotification(n.id)"
           >
-            <span class="material-symbols-outlined text-[16px]">close</span>
+            <AppIcon name="close" class="text-[16px]" />
           </button>
         </div>
       </div>
@@ -88,19 +66,16 @@ onBeforeUnmount(() => {
       @click="sidebarOpen = false"
     />
 
-    <div class="hidden lg:flex">
-      <Sidebar />
-    </div>
-
     <div
-      :class="`fixed inset-y-0 left-0 z-50 transform lg:hidden transition-transform duration-300 ease-in-out ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`"
+      class="fixed inset-y-0 left-0 z-50 flex shrink-0 transition-[translate,visibility] duration-300 ease-in-out lg:static lg:z-auto lg:visible lg:translate-x-0"
+      :class="sidebarOpen ? 'visible translate-x-0' : 'invisible -translate-x-full'"
     >
       <Sidebar @close="sidebarOpen = false" />
     </div>
 
     <main class="flex flex-col flex-1 h-full min-w-0 relative transition-colors duration-300 isolate">
       <div class="landing-grid absolute inset-0 pointer-events-none -z-10" aria-hidden="true" />
-      <Header :key="route.fullPath" @menu-click="sidebarOpen = true" />
+      <Header @menu-click="sidebarOpen = true" />
       <div
         :class="`flex-1 overflow-y-auto custom-scrollbar ${isBasicChat ? 'flex flex-col overflow-hidden' : 'p-6 lg:p-10'}`"
       >

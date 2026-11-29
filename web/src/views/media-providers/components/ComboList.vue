@@ -29,7 +29,7 @@ const showEmpty = computed(() => props.combos.length === 0 && !!props.emptyText)
     <RouterLink v-for="combo in combos" :key="combo.id" :to="`/dashboard/media-providers/combo/${combo.id}`">
       <Card padding="xs" class="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-pointer">
         <div class="flex min-w-0 items-center gap-3">
-          <span class="material-symbols-outlined text-primary text-[18px]">layers</span>
+          <AppIcon name="layers" class="text-primary text-[18px]" />
           <code class="text-sm font-mono font-medium flex-1 truncate">{{ combo.name }}</code>
           <div class="flex flex-wrap items-center gap-1 sm:shrink-0">
             <div
@@ -53,7 +53,7 @@ const showEmpty = computed(() => props.combos.length === 0 && !!props.emptyText)
             </span>
           </div>
           <span class="text-[11px] text-text-muted shrink-0">{{ combo.models.length }}</span>
-          <span class="material-symbols-outlined text-text-muted text-[16px]">chevron_right</span>
+          <AppIcon name="chevron_right" class="text-text-muted text-[16px]" />
         </div>
       </Card>
     </RouterLink>

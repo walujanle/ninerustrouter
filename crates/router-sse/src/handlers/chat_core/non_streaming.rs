@@ -469,6 +469,7 @@ pub async fn handle_non_streaming_response(
             }
         }
     };
+    drop(body_text);
 
     // Unwrap before anything reads choices/usage, so usage tracking sees the
     // inner `data` object.
@@ -504,13 +505,13 @@ pub async fn handle_non_streaming_response(
 
     let mut translated_response = if ctx.target_format != ctx.source_format {
         translate_non_streaming_response(
-            response_body.clone(),
+            response_body,
             ctx.target_format,
             ctx.source_format,
             ctx.custom_tool_names,
         )
     } else {
-        response_body.clone()
+        response_body
     };
 
     let is_claude_message_response = ctx.source_format == formats::CLAUDE

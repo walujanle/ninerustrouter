@@ -62,7 +62,7 @@ function handleMove(index: number, delta: number) {
           @update:model-value="patch({ enabled: $event })"
         />
         <div class="size-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-          <span class="material-symbols-outlined text-primary text-[18px]">{{ props.cap.icon }}</span>
+          <AppIcon :name="props.cap.icon" class="text-primary text-[18px]" />
         </div>
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5">
@@ -145,7 +145,7 @@ function handleMove(index: number, delta: number) {
                   title="Move up"
                   @click="handleMove(index, -1)"
                 >
-                  <span class="material-symbols-outlined text-[16px] leading-none">arrow_upward</span>
+                  <AppIcon name="arrow_upward" class="text-[16px] leading-none" />
                 </button>
                 <button
                   type="button"
@@ -158,7 +158,7 @@ function handleMove(index: number, delta: number) {
                   title="Move down"
                   @click="handleMove(index, 1)"
                 >
-                  <span class="material-symbols-outlined text-[16px] leading-none">arrow_downward</span>
+                  <AppIcon name="arrow_downward" class="text-[16px] leading-none" />
                 </button>
               </div>
             </td>
@@ -174,7 +174,7 @@ function handleMove(index: number, delta: number) {
                 title="Remove model"
                 @click="handleRemove(index)"
               >
-                <span class="material-symbols-outlined text-[16px] leading-none">close</span>
+                <AppIcon name="close" class="text-[16px] leading-none" />
               </button>
             </td>
           </tr>

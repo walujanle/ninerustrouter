@@ -304,19 +304,22 @@ const modalTitle = computed(() => {
           <span class="block text-xs text-text-muted truncate">{{ props.tool.description }}</span>
         </span>
       </span>
-      <span :class="`material-symbols-outlined text-text-muted text-[20px] transition-transform ${props.isExpanded ? 'rotate-180' : ''}`">expand_more</span>
+      <AppIcon
+        name="expand_more"
+        :class="`text-text-muted text-[20px] transition-transform ${props.isExpanded ? 'rotate-180' : ''}`"
+      />
     </button>
 
     <div v-if="props.isExpanded" class="mt-4 pt-4 border-t border-border flex flex-col gap-4">
       <div v-if="checking" class="flex items-center gap-2 text-text-muted">
-        <span class="material-symbols-outlined animate-spin">progress_activity</span>
+        <AppIcon name="progress_activity" class="animate-spin" />
         <span>Checking Hermes Agent...</span>
       </div>
 
       <div v-if="!checking && hermesStatus && !hermesStatus.installed" class="flex flex-col gap-4">
         <div class="flex flex-col gap-3 p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
           <div class="flex items-start gap-3">
-            <span class="material-symbols-outlined text-yellow-500">warning</span>
+            <AppIcon name="warning" class="text-yellow-500" />
             <div class="flex-1">
               <p class="font-medium text-yellow-600 dark:text-yellow-400">Hermes Agent not detected locally</p>
               <p class="text-sm text-text-muted">Install: curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash</p>
@@ -324,7 +327,7 @@ const modalTitle = computed(() => {
           </div>
           <div class="flex flex-col sm:flex-row sm:items-center gap-2 pl-0 sm:pl-9">
             <Button variant="secondary" size="sm" class="w-full sm:w-auto !bg-yellow-500/20 !border-yellow-500/40 !text-yellow-700 dark:!text-yellow-300 hover:!bg-yellow-500/30" @click="showManualConfigModal = true">
-              <span class="material-symbols-outlined text-[18px] mr-1">content_copy</span>
+              <AppIcon name="content_copy" class="text-[18px] mr-1" />
               Manual Config
             </Button>
           </div>
@@ -335,7 +338,7 @@ const modalTitle = computed(() => {
         <div class="flex flex-col gap-2">
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Select Endpoint</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <BaseUrlSelect
               :model-value="customBaseUrl || getEffectiveBaseUrl()"
               :requires-external-url="props.tool.requiresExternalUrl"
@@ -346,7 +349,7 @@ const modalTitle = computed(() => {
 
           <div v-if="hermesStatus?.settings?.model?.base_url" class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Current</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <span class="min-w-0 truncate rounded bg-surface/40 px-2 py-2 text-xs text-text-muted sm:py-1.5">
               {{ hermesStatus.settings.model.base_url }}
             </span>
@@ -354,13 +357,13 @@ const modalTitle = computed(() => {
 
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">API Key</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <ApiKeySelect :model-value="selectedApiKey" :api-keys="props.apiKeys" :cloud-enabled="props.cloudEnabled" @update:model-value="selectedApiKey = $event" />
           </div>
 
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Default Model</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <div class="relative w-full min-w-0">
               <input
                 type="text"
@@ -377,7 +380,7 @@ const modalTitle = computed(() => {
                 class="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
                 @click="selectedModel = ''"
               >
-                <span class="material-symbols-outlined text-[14px]">close</span>
+                <AppIcon name="close" class="text-[14px]" />
               </button>
             </div>
             <button
@@ -392,7 +395,10 @@ const modalTitle = computed(() => {
 
           <details class="group">
             <summary class="cursor-pointer select-none text-xs font-semibold text-text-main hover:text-primary transition-colors">
-              <span class="material-symbols-outlined align-middle text-[16px] text-text-muted group-open:rotate-90 transition-transform">chevron_right</span>
+              <AppIcon
+                name="chevron_right"
+                class="align-middle text-[16px] text-text-muted group-open:rotate-90 transition-transform"
+              />
               Model Roles (optional)
             </summary>
             <div class="mt-2 flex flex-col gap-1.5">
@@ -402,7 +408,7 @@ const modalTitle = computed(() => {
                 class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2"
               >
                 <span class="truncate text-xs font-semibold text-text-main sm:text-right sm:text-sm" :title="role.label">{{ role.label }}</span>
-                <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+                <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
                 <div class="relative w-full min-w-0">
                   <input
                     type="text"
@@ -419,7 +425,7 @@ const modalTitle = computed(() => {
                     class="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
                     @click="roleModels = { ...roleModels, [role.id]: '' }"
                   >
-                    <span class="material-symbols-outlined text-[14px]">close</span>
+                    <AppIcon name="close" class="text-[14px]" />
                   </button>
                 </div>
                 <button
@@ -437,19 +443,19 @@ const modalTitle = computed(() => {
         </div>
 
         <div v-if="message" :class="`flex items-center gap-2 px-2 py-1.5 rounded text-xs ${message.type === 'success' ? 'bg-green-500/10 text-green-600' : 'bg-red-500/10 text-red-600'}`">
-          <span class="material-symbols-outlined text-[14px]">{{ message.type === "success" ? "check_circle" : "error" }}</span>
+          <AppIcon :name="message.type === 'success' ? 'check_circle' : 'error'" class="text-[14px]" />
           <span>{{ message.text }}</span>
         </div>
 
         <div class="flex flex-col sm:flex-row sm:items-center gap-2">
           <Button variant="primary" size="sm" :disabled="!selectedModel" :loading="applying" class="w-full sm:w-auto" @click="handleApply">
-            <span class="material-symbols-outlined text-[14px] mr-1">save</span>Apply
+            <AppIcon name="save" class="text-[14px] mr-1" />Apply
           </Button>
           <Button variant="outline" size="sm" :disabled="!hermesStatus?.has9Router" :loading="restoring" class="w-full sm:w-auto" @click="handleReset">
-            <span class="material-symbols-outlined text-[14px] mr-1">restore</span>Reset
+            <AppIcon name="restore" class="text-[14px] mr-1" />Reset
           </Button>
           <Button variant="ghost" size="sm" class="w-full sm:w-auto" @click="showManualConfigModal = true">
-            <span class="material-symbols-outlined text-[14px] mr-1">content_copy</span>Manual Config
+            <AppIcon name="content_copy" class="text-[14px] mr-1" />Manual Config
           </Button>
         </div>
       </template>

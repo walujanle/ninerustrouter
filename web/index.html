@@ -35,33 +35,10 @@
       }
     })();
   </script>
-  <!-- Material Symbols are font ligatures; every icon is invisible until the
-       font loads. The 3s timeout is the only error surface, so keep it. -->
-  <script>
-    (() => {
-      const r = document.documentElement;
-      const f = () => r.classList.add("fonts-loaded");
-      if (document.fonts?.load) {
-        document.fonts.load('24px "Material Symbols Outlined"').then(f).catch(f);
-        setTimeout(f, 3000);
-      } else {
-        f();
-      }
-    })();
-  </script>
 </head>
 
 <body>
-  <!-- Without JS the SPA never mounts. Show the icon glyphs (normally hidden
-       until the font loads) and say what happened. The block lives in `body`:
-       a `noscript` in `head` may only hold link/meta/style/noframes, so the
-       `<div>` there fails HTML parsing. -->
   <noscript>
-    <style>
-      .material-symbols-outlined {
-        opacity: 1;
-      }
-    </style>
     <div style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1.5rem; line-height: 1.6;">
       <h1 style="font-size: 1.5rem;">JavaScript is required</h1>
       <p>

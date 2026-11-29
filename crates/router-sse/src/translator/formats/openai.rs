@@ -22,16 +22,14 @@ pub struct OpenAiFilterOptions {
 
 /// `filterToOpenAIFormat(body, opts)`, in place.
 pub fn filter_to_openai_format(body: &mut Value, opts: OpenAiFilterOptions) {
-    let Some(messages) = body.get("messages").and_then(Value::as_array).cloned() else {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
 
-    let mapped: Vec<Value> = messages
-        .iter()
-        .map(|msg| filter_message(msg, opts.preserve_cache_control))
-        .collect();
-    let filtered: Vec<Value> = mapped.into_iter().filter(keep_message).collect();
-    body["messages"] = Value::Array(filtered);
+    messages.retain_mut(|msg| {
+        filter_message(msg, opts.preserve_cache_control);
+        keep_message(msg)
+    });
 
     // Some providers (Qwen) reject an empty tools array.
     if body
@@ -49,70 +47,40 @@ pub fn filter_to_openai_format(body: &mut Value, opts: OpenAiFilterOptions) {
 
 /// One message through the block filter. `tool` and assistant-with-`tool_calls`
 /// messages pass through untouched.
-fn filter_message(msg: &Value, keep_cache: bool) -> Value {
+fn filter_message(msg: &mut Value, keep_cache: bool) {
     let msg_role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
-
-    let msg = if msg_role == role::DEVELOPER {
-        let mut m = msg.clone();
-        m["role"] = json!(role::SYSTEM);
-        m
-    } else {
-        msg.clone()
-    };
-
-    if msg_role == role::TOOL {
-        return msg;
+    if msg_role == role::TOOL || (msg_role == role::ASSISTANT && msg.get("tool_calls").is_some()) {
+        return;
     }
-    if msg_role == role::ASSISTANT && msg.get("tool_calls").is_some() {
-        return msg;
+    if msg_role == role::DEVELOPER {
+        msg["role"] = json!(role::SYSTEM);
     }
 
-    let Some(content) = msg.get("content").and_then(Value::as_array).cloned() else {
-        return msg; // a string content or a non-array passes through
+    let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
     };
 
-    let mut out: Vec<Value> = Vec::with_capacity(content.len());
-    for block in &content {
+    content.retain_mut(|block| {
         let block_type = block
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if block_type == claude_block::THINKING || block_type == claude_block::REDACTED_THINKING {
-            continue;
+        if !VALID_OPENAI_CONTENT_TYPES.contains(&block_type)
+            && block_type != claude_block::TOOL_RESULT
+        {
+            return false;
         }
-        if VALID_OPENAI_CONTENT_TYPES.contains(&block_type) {
-            out.push(strip_block(block, keep_cache));
-        } else if block_type == claude_block::TOOL_USE {
-            // Converted to tool_calls elsewhere.
-            continue;
-        } else if block_type == claude_block::TOOL_RESULT {
-            out.push(strip_block(block, keep_cache));
+        if let Some(obj) = block.as_object_mut() {
+            obj.shift_remove("signature");
+            if !keep_cache {
+                obj.shift_remove("cache_control");
+            }
         }
+        true
+    });
+    if content.is_empty() {
+        content.push(json!({"type": openai_block::TEXT, "text": ""}));
     }
-    if out.is_empty() {
-        out.push(json!({"type": openai_block::TEXT, "text": ""}));
-    }
-    let mut msg = msg;
-    msg["content"] = Value::Array(out);
-    msg
-}
-
-/// `stripBlock(block)`: drop `signature`, and `cache_control` unless preserved.
-fn strip_block(block: &Value, keep_cache: bool) -> Value {
-    let Some(obj) = block.as_object() else {
-        return block.clone();
-    };
-    let mut out = Map::new();
-    for (k, v) in obj {
-        if k == "signature" {
-            continue;
-        }
-        if k == "cache_control" && !keep_cache {
-            continue;
-        }
-        out.insert(k.clone(), v.clone());
-    }
-    Value::Object(out)
 }
 
 /// `filter(...)`: drop a message with only empty text, but never a tool message
@@ -143,51 +111,63 @@ fn keep_message(msg: &Value) -> bool {
 
 /// `normalize_tools`: Claude and Gemini tool shapes → OpenAI function tools.
 fn normalize_tools(body: &mut Value) {
-    let Some(tools) = body.get("tools").and_then(Value::as_array).cloned() else {
+    let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) else {
         return;
     };
     if tools.is_empty() {
         return;
     }
     let mut out: Vec<Value> = Vec::with_capacity(tools.len());
-    for tool in &tools {
+    for mut tool in std::mem::take(tools) {
         if tool.get("type").and_then(Value::as_str) == Some(openai_block::FUNCTION)
             && tool.get("function").is_some()
         {
-            out.push(tool.clone());
+            out.push(tool);
             continue;
         }
         // Claude: {name, description, input_schema}
         if tool.get("name").is_some()
             && (tool.get("input_schema").is_some() || tool.get("description").is_some())
         {
-            out.push(json!({
-                "type": openai_block::FUNCTION,
-                "function": {
-                    "name": tool.get("name"),
-                    "description": tool.get("description").and_then(Value::as_str).unwrap_or(""),
-                    "parameters": tool.get("input_schema").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-                }
-            }));
+            out.push(normalize_function(&mut tool, "input_schema"));
             continue;
         }
         // Gemini: {functionDeclarations: [{name, description, parameters}]}
-        if let Some(decls) = tool.get("functionDeclarations").and_then(Value::as_array) {
-            for f in decls {
-                out.push(json!({
-                    "type": openai_block::FUNCTION,
-                    "function": {
-                        "name": f.get("name"),
-                        "description": f.get("description").and_then(Value::as_str).unwrap_or(""),
-                        "parameters": f.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-                    }
-                }));
-            }
+        if let Some(decls) = tool
+            .get_mut("functionDeclarations")
+            .and_then(Value::as_array_mut)
+        {
+            out.extend(
+                decls
+                    .iter_mut()
+                    .map(|f| normalize_function(f, "parameters")),
+            );
             continue;
         }
-        out.push(tool.clone());
+        out.push(tool);
     }
-    body["tools"] = Value::Array(out);
+    *tools = out;
+}
+
+fn normalize_function(tool: &mut Value, schema_key: &str) -> Value {
+    let name = tool.get_mut("name").map(Value::take).unwrap_or_default();
+    let description = tool
+        .get_mut("description")
+        .filter(|value| value.is_string())
+        .map(Value::take)
+        .unwrap_or_else(|| json!(""));
+    let schema = tool
+        .get_mut(schema_key)
+        .map(Value::take)
+        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+    let mut function = Map::new();
+    function.insert("name".into(), name);
+    function.insert("description".into(), description);
+    function.insert("parameters".into(), schema);
+    let mut tool = Map::new();
+    tool.insert("type".into(), json!(openai_block::FUNCTION));
+    tool.insert("function".into(), Value::Object(function));
+    Value::Object(tool)
 }
 
 /// `normalize_tool_choice`: Claude `{type: auto|any|tool}` → OpenAI.

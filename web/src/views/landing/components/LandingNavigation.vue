@@ -44,7 +44,7 @@ function closeMobileMenu() {
         <a class="text-gray-300 hover:text-white text-sm font-medium transition-colors" href="#how-it-works">How it Works</a>
         <a class="text-gray-300 hover:text-white text-sm font-medium transition-colors" href="https://github.com/walujanle/ninerustrouter#readme" target="_blank" rel="noopener noreferrer">Docs</a>
         <a class="text-gray-300 hover:text-white text-sm font-medium transition-colors flex items-center gap-1" href="https://github.com/walujanle/ninerustrouter" target="_blank" rel="noopener noreferrer">
-          GitHub <span class="material-symbols-outlined text-[14px]">open_in_new</span>
+          GitHub <AppIcon name="open_in_new" class="text-[14px]" />
         </a>
       </div>
 
@@ -57,7 +57,7 @@ function closeMobileMenu() {
           Get Started
         </button>
         <button type="button" :aria-label="mobileMenuOpen ? 'Close menu' : 'Open menu'" :aria-expanded="mobileMenuOpen" class="md:hidden text-white" @click="toggleMobileMenu">
-          <span class="material-symbols-outlined">{{ mobileMenuOpen ? "close" : "menu" }}</span>
+          <AppIcon :name="mobileMenuOpen ? 'close' : 'menu'" />
         </button>
       </div>
     </div>

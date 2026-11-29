@@ -47,7 +47,7 @@ function close() {
       :aria-expanded="isOpen"
       @click="isOpen = !isOpen"
     >
-      <span class="material-symbols-outlined">grid_view</span>
+      <AppIcon name="grid_view" />
     </button>
 
     <div
@@ -59,7 +59,7 @@ function close() {
         class="flex items-center gap-3 w-full px-4 py-2.5 text-sm transition-colors text-text-main hover:bg-black/5 dark:hover:bg-white/5"
         @click="toggleTheme(); close()"
       >
-        <span class="material-symbols-outlined text-[20px] text-text-muted">{{ isDark ? "light_mode" : "dark_mode" }}</span>
+        <AppIcon :name="isDark ? 'light_mode' : 'dark_mode'" class="text-[20px] text-text-muted" />
         <span class="flex-1 text-left">Theme</span>
       </button>
       <button
@@ -67,7 +67,7 @@ function close() {
         class="flex items-center gap-3 w-full px-4 py-2.5 text-sm transition-colors text-red-500 hover:bg-red-500/10"
         @click="close(); shutdownOpen = true"
       >
-        <span class="material-symbols-outlined text-[20px]">power_settings_new</span>
+        <AppIcon name="power_settings_new" class="text-[20px]" />
         <span class="flex-1 text-left">Shutdown</span>
       </button>
       <button
@@ -75,7 +75,7 @@ function close() {
         class="flex items-center gap-3 w-full px-4 py-2.5 text-sm transition-colors text-red-500 hover:bg-red-500/10"
         @click="close(); emit('logout')"
       >
-        <span class="material-symbols-outlined text-[20px]">logout</span>
+        <AppIcon name="logout" class="text-[20px]" />
         <span class="flex-1 text-left">Logout</span>
       </button>
     </div>

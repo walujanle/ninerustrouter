@@ -52,9 +52,9 @@ fn log_done(ctx: &ChatContext<'_>, usage: &Value, latency_ms: i64) {
 // ─── Responses output helpers ──────────────────────────────────────────────
 
 /// `textFromResponsesMessageItem(item)`.
-pub fn text_from_responses_message_item(item: &Value) -> String {
+pub fn text_from_responses_message_item(item: &Value) -> &str {
     let Some(content) = item.get("content").and_then(Value::as_array) else {
-        return String::new();
+        return "";
     };
     if let Some(text) = content
         .iter()
@@ -62,7 +62,7 @@ pub fn text_from_responses_message_item(item: &Value) -> String {
         .and_then(|c| c.get("text"))
         .and_then(Value::as_str)
     {
-        return text.to_string();
+        return text;
     }
     if let Some(text) = content
         .iter()
@@ -70,9 +70,9 @@ pub fn text_from_responses_message_item(item: &Value) -> String {
         .and_then(|c| c.get("text"))
         .and_then(Value::as_str)
     {
-        return text.to_string();
+        return text;
     }
-    String::new()
+    ""
 }
 
 /// `pickAssistantMessageForChatCompletion(output)`.
@@ -81,28 +81,24 @@ pub fn text_from_responses_message_item(item: &Value) -> String {
 /// is returned with its (empty) text.
 pub fn pick_assistant_message_for_chat_completion(
     output: &Value,
-) -> (Option<Value>, Option<String>) {
+) -> (Option<&Value>, Option<&str>) {
     let Some(items) = output.as_array() else {
         return (None, None);
     };
-    let messages: Vec<&Value> = items
+    let mut messages = items
         .iter()
-        .filter(|i| i.get("type").and_then(Value::as_str) == Some(responses_item::MESSAGE))
-        .collect();
-    if messages.is_empty() {
+        .rev()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some(responses_item::MESSAGE));
+    let Some(last) = messages.next() else {
         return (None, None);
-    }
-    for message in messages.iter().rev() {
+    };
+    for message in std::iter::once(last).chain(messages) {
         let text = text_from_responses_message_item(message);
         if !text.is_empty() {
-            return (Some((*message).clone()), Some(text));
+            return (Some(message), Some(text));
         }
     }
-    let last = messages[messages.len() - 1];
-    (
-        Some(last.clone()),
-        Some(text_from_responses_message_item(last)),
-    )
+    (Some(last), Some(text_from_responses_message_item(last)))
 }
 
 /// `chatCompletionToResponses(responseBody, customToolNames)`.
@@ -361,11 +357,13 @@ async fn handle_codex_responses_sse(
         true,
     );
 
-    let cache_read = usage_first(&usage, &["cache_read_input_tokens", "cached_tokens"]);
+    let responses_cache_read = usage
+        .get("input_tokens_details")
+        .and_then(|details| details.get("cached_tokens"))
+        .and_then(Value::as_i64);
+    let cache_read = responses_cache_read
+        .unwrap_or_else(|| usage_first(&usage, &["cache_read_input_tokens", "cached_tokens"]));
     let cache_create = usage_first(&usage, &["cache_creation_input_tokens"]);
-    let (_, text_content) = pick_assistant_message_for_chat_completion(
-        json_response.get("output").unwrap_or(&Value::Null),
-    );
 
     // A Responses client gets the decoded body as-is.
     if ctx.source_format == formats::OPENAI_RESPONSES {
@@ -375,6 +373,9 @@ async fn handle_codex_responses_sse(
         result.usage_stats = usage_stats;
         return result;
     }
+    let (_, text_content) = pick_assistant_message_for_chat_completion(
+        json_response.get("output").unwrap_or(&Value::Null),
+    );
 
     let cache_details = if cache_read > 0 || cache_create > 0 {
         let mut details = Map::new();
@@ -388,7 +389,12 @@ async fn handle_codex_responses_sse(
     } else {
         None
     };
-    let in_tokens = usage_first(&usage, &["input_tokens"]) + cache_read + cache_create;
+    let in_tokens = usage_first(&usage, &["input_tokens"])
+        + if responses_cache_read.is_some() {
+            0
+        } else {
+            cache_read + cache_create
+        };
     let out_tokens = usage_first(&usage, &["output_tokens"]);
 
     let func_call_items: Vec<&Value> = json_response
@@ -441,9 +447,8 @@ async fn handle_codex_responses_sse(
     message.insert(
         "content".into(),
         text_content
-            .clone()
             .filter(|t| !t.is_empty())
-            .map(|t| json!(t))
+            .map(|t| Value::String(t.to_string()))
             .unwrap_or_else(|| {
                 if has_tool_calls {
                     Value::Null
@@ -720,10 +725,11 @@ mod tests {
             {"type": "message", "content": [{"type": "output_text", "text": ""}]},
         ]);
         let (item, text) = pick_assistant_message_for_chat_completion(&output);
-        assert_eq!(text.as_deref(), Some("answer"));
+        assert_eq!(text, Some("answer"));
         assert_eq!(item.unwrap()["content"][0]["text"], json!("answer"));
 
-        let (none, _) = pick_assistant_message_for_chat_completion(&json!([]));
+        let empty = json!([]);
+        let (none, _) = pick_assistant_message_for_chat_completion(&empty);
         assert!(none.is_none());
     }
 

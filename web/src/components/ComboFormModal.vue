@@ -206,7 +206,7 @@ const isEdit = !!props.combo;
           v-if="models.length === 0"
           class="text-center py-4 border border-dashed border-black/10 dark:border-white/10 rounded-lg bg-black/1 dark:bg-white/1"
         >
-          <span class="material-symbols-outlined text-text-muted text-xl mb-1">layers</span>
+          <AppIcon name="layers" class="text-text-muted text-xl mb-1" />
           <p class="text-xs text-text-muted">No models added yet</p>
         </div>
         <!-- Drag handle only: the row body stays click-to-edit. `models` is the
@@ -230,7 +230,7 @@ const isEdit = !!props.combo;
               class="combo-drag-handle shrink-0 cursor-grab touch-none rounded p-0.5 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
               title="Drag to reorder"
             >
-              <span class="material-symbols-outlined text-[12px]">drag_indicator</span>
+              <AppIcon name="drag_indicator" class="text-[12px]" />
             </button>
             <span class="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{{ index + 1 }}</span>
             <input
@@ -257,7 +257,7 @@ const isEdit = !!props.combo;
                 title="Move up"
                 @click="handleMoveUp(index)"
               >
-                <span class="material-symbols-outlined text-[12px]">arrow_upward</span>
+                <AppIcon name="arrow_upward" class="text-[12px]" />
               </button>
               <button
                 type="button"
@@ -266,7 +266,7 @@ const isEdit = !!props.combo;
                 title="Move down"
                 @click="handleMoveDown(index)"
               >
-                <span class="material-symbols-outlined text-[12px]">arrow_downward</span>
+                <AppIcon name="arrow_downward" class="text-[12px]" />
               </button>
             </div>
             <button
@@ -275,7 +275,7 @@ const isEdit = !!props.combo;
               title="Remove"
               @click="handleRemoveModel(index)"
             >
-              <span class="material-symbols-outlined text-[12px]">close</span>
+              <AppIcon name="close" class="text-[12px]" />
             </button>
           </div>
         </VueDraggable>
@@ -284,7 +284,7 @@ const isEdit = !!props.combo;
           class="w-full mt-2 py-2 border border-dashed border-black/10 dark:border-white/10 rounded-lg text-xs text-primary font-medium hover:text-primary hover:border-primary/50 transition-colors flex items-center justify-center gap-1"
           @click="showModelSelect = true"
         >
-          <span class="material-symbols-outlined text-[16px]">add</span>
+          <AppIcon name="add" class="text-[16px]" />
           Add Model
         </button>
       </div>

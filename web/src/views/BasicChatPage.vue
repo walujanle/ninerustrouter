@@ -890,7 +890,7 @@ function handleKeyDown(event: KeyboardEvent) {
             <div class="min-w-0">
               <div class="flex items-center gap-2">
                 <span class="text-sm font-semibold text-white">{{ modelLabel }}</span>
-                <span class="material-symbols-outlined text-[18px] text-white/70">expand_more</span>
+                <AppIcon name="expand_more" class="text-[18px] text-white/70" />
               </div>
               <p class="truncate text-xs text-white/55">{{ modelSubLabel }}</p>
             </div>
@@ -927,10 +927,11 @@ function handleKeyDown(event: KeyboardEvent) {
                         <p class="truncate text-sm font-medium text-white">{{ model.name }}</p>
                         <p class="truncate text-[11px] text-white/45">{{ model.requestModel }}</p>
                       </div>
-                      <span
+                      <AppIcon
                         v-if="model.id === activeModelId"
-                        class="material-symbols-outlined text-[18px] text-blue-300"
-                      >check_circle</span>
+                        name="check_circle"
+                        class="text-[18px] text-blue-300"
+                      />
                     </div>
                   </button>
                 </div>
@@ -999,7 +1000,7 @@ function handleKeyDown(event: KeyboardEvent) {
         class="mt-4 rounded-[18px] border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-rose-100"
       >
         <div class="flex items-start gap-3">
-          <span class="material-symbols-outlined text-[20px]">error</span>
+          <AppIcon name="error" class="text-[20px]" />
           <p class="text-sm leading-6">{{ loadError }}</p>
         </div>
       </div>
@@ -1014,7 +1015,7 @@ function handleKeyDown(event: KeyboardEvent) {
               <div
                 class="mx-auto flex size-16 items-center justify-center rounded-[20px] border border-white/10 bg-white/5 text-white/80"
               >
-                <span class="material-symbols-outlined text-[30px]">chat</span>
+                <AppIcon name="chat" class="text-[30px]" />
               </div>
               <div class="space-y-2">
                 <h2 class="text-2xl font-semibold text-white">Start a conversation</h2>
@@ -1086,7 +1087,7 @@ function handleKeyDown(event: KeyboardEvent) {
                 aria-label="Remove attachment"
                 @click="removeAttachment(attachment.id)"
               >
-                <span class="material-symbols-outlined text-[18px]">close</span>
+                <AppIcon name="close" class="text-[18px]" />
               </button>
             </div>
           </div>
@@ -1107,11 +1108,12 @@ function handleKeyDown(event: KeyboardEvent) {
                 <div class="flex items-center gap-2">
                   <button
                     type="button"
+                    aria-label="Attach file"
                     :disabled="!activeModel || loadingData"
                     class="p-2 text-white/50 hover:text-white transition rounded-full hover:bg-white/5"
                     @click="fileInputRef?.click()"
                   >
-                    <span class="material-symbols-outlined text-[20px]">attach_file</span>
+                    <AppIcon name="attach_file" class="text-[20px]" />
                   </button>
                   <input
                     ref="fileInputRef"
@@ -1128,18 +1130,20 @@ function handleKeyDown(event: KeyboardEvent) {
                   <button
                     v-if="isSending"
                     type="button"
+                    aria-label="Stop response"
                     class="p-2 text-white bg-white/10 hover:bg-white/20 transition rounded-full h-8 w-8 flex items-center justify-center"
                     @click="handleStop"
                   >
-                    <span class="material-symbols-outlined text-[16px]">stop</span>
+                    <AppIcon name="stop" class="text-[16px]" />
                   </button>
                   <button
                     type="button"
+                    aria-label="Send message"
                     :disabled="!canSend"
                     :class="`h-8 w-8 rounded-full flex items-center justify-center transition ${canSend ? 'bg-white text-black hover:opacity-90' : 'bg-white/10 text-white/30 cursor-not-allowed'}`"
                     @click="sendMessage"
                   >
-                    <span class="material-symbols-outlined text-[16px]">arrow_upward</span>
+                    <AppIcon name="arrow_upward" class="text-[16px]" />
                   </button>
                 </div>
               </div>

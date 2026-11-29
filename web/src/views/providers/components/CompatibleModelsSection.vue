@@ -167,10 +167,11 @@ function iconName(testStatus?: "ok" | "error") {
         :key="`${model.source}-${props.providerStorageAlias}/${model.id}`"
         :class="`flex items-center gap-3 p-3 rounded-lg border ${borderColor(modelTestResults[model.id])} hover:bg-sidebar/50`"
       >
-        <span
-          class="material-symbols-outlined text-base text-text-muted"
+        <AppIcon
+          :name="iconName(modelTestResults[model.id])"
+          class="text-base text-text-muted"
           :style="iconColor(modelTestResults[model.id]) ? { color: iconColor(modelTestResults[model.id]) } : undefined"
-        >{{ iconName(modelTestResults[model.id]) }}</span>
+        />
         <div class="flex-1 min-w-0">
           <p class="text-sm font-medium truncate">{{ model.id }}</p>
           <div class="flex items-center gap-1 mt-1">
@@ -178,10 +179,11 @@ function iconName(testStatus?: "ok" | "error") {
             <div class="relative group/btn">
               <button
                 type="button"
+                aria-label="Copy model ID"
                 class="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary"
                 @click="emit('copy', `${props.providerDisplayAlias}/${model.id}`, `model-${model.id}`)"
               >
-                <span class="material-symbols-outlined text-sm">{{ props.copied === `model-${model.id}` ? "check" : "content_copy" }}</span>
+                <AppIcon :name="props.copied === `model-${model.id}` ? 'check' : 'content_copy'" class="text-sm" />
               </button>
               <span class="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
                 {{ props.copied === `model-${model.id}` ? "Copied!" : "Copy" }}
@@ -190,14 +192,16 @@ function iconName(testStatus?: "ok" | "error") {
             <div v-if="props.connections.length > 0" class="relative group/btn">
               <button
                 type="button"
+                aria-label="Test model"
                 :disabled="testingModelId === model.id"
                 class="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-colors"
                 @click="handleTestModel(model.id)"
               >
-                <span
-                  class="material-symbols-outlined text-sm"
+                <AppIcon
+                  :name="testingModelId === model.id ? 'progress_activity' : 'science'"
+                  class="text-sm"
                   :style="testingModelId === model.id ? { animation: 'spin 1s linear infinite' } : undefined"
-                >{{ testingModelId === model.id ? "progress_activity" : "science" }}</span>
+                />
               </button>
               <span class="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
                 {{ testingModelId === model.id ? "Testing..." : "Test" }}
@@ -211,7 +215,7 @@ function iconName(testStatus?: "ok" | "error") {
           title="Remove model"
           @click="model.source === 'custom' ? emit('deleteCustomModel', model.id) : emit('deleteAlias', model.alias)"
         >
-          <span class="material-symbols-outlined text-sm">delete</span>
+          <AppIcon name="delete" class="text-sm" />
         </button>
       </div>
     </div>

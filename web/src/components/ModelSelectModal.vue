@@ -614,16 +614,14 @@ function handleClose() {
   <Modal :is-open="props.isOpen" :title="props.title" :size="props.size" class-name="p-4!" @close="handleClose">
     <!-- Info bar -->
     <div class="flex items-center gap-2 mb-3 px-2.5 py-2 bg-primary/8 border border-primary/20 rounded-lg text-xs text-text-muted">
-      <span class="material-symbols-outlined text-primary shrink-0" style="font-size: 14px">info</span>
+      <AppIcon name="info" class="text-primary shrink-0" style="font-size: 14px" />
       <span>Click to add, click again to remove. Changes are saved automatically.</span>
     </div>
 
     <!-- Search - compact -->
     <div class="mb-3">
       <div class="relative">
-        <span class="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted text-[16px]">
-          search
-        </span>
+        <AppIcon name="search" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted text-[16px]" />
         <input
           v-model="searchQuery"
           type="text"
@@ -651,7 +649,7 @@ function handleClose() {
             class="flex size-5 items-center justify-center rounded text-text-muted hover:bg-black/5 hover:text-text-main dark:hover:bg-white/10"
             @click="searchQuery = ''"
           >
-            <span class="material-symbols-outlined text-[14px]">close</span>
+            <AppIcon name="close" class="text-[14px]" />
           </button>
         </div>
       </div>
@@ -686,7 +684,7 @@ function handleClose() {
       <!-- Combos section - always first -->
       <div v-if="filteredCombos.length > 0">
         <div class="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5">
-          <span class="material-symbols-outlined text-primary text-[14px]">layers</span>
+          <AppIcon name="layers" class="text-primary text-[14px]" />
           <span class="text-xs font-medium text-primary">Combos</span>
           <span class="text-[10px] text-text-muted">({{ filteredCombos.length }})</span>
         </div>
@@ -707,12 +705,12 @@ function handleClose() {
             `"
             @click="handleSelect({ id: combo.name, name: combo.name, value: combo.name })"
           >
-            <span
+            <AppIcon
               v-if="props.addedModelValues.includes(combo.name)"
-              class="material-symbols-outlined leading-none"
+              name="check"
+              class="leading-none"
               style="font-size: 10px"
-              >check</span
-            >
+            />
             {{ combo.name }}
           </button>
         </div>
@@ -754,14 +752,14 @@ function handleClose() {
             @click="handleSelect(model)"
           >
             <span class="flex items-center gap-1">
-              <span
+              <AppIcon
                 v-if="props.addedModelValues.includes(model.value) && !model.isPlaceholder"
-                class="material-symbols-outlined leading-none"
+                name="check"
+                class="leading-none"
                 style="font-size: 10px"
-                >check</span
-              >
+              />
               <template v-if="model.isPlaceholder">
-                <span class="material-symbols-outlined text-[11px]">edit</span>
+                <AppIcon name="edit" class="text-[11px]" />
                 {{ model.name }}
               </template>
               <template v-else-if="model.isCustom">
@@ -779,7 +777,7 @@ function handleClose() {
       </div>
 
       <div v-if="Object.keys(filteredGroups).length === 0 && filteredCombos.length === 0" class="text-center py-4 text-text-muted">
-        <span class="material-symbols-outlined text-2xl mb-1 block">search_off</span>
+        <AppIcon name="search_off" class="text-2xl mb-1 block" />
         <p class="text-xs">No models found</p>
       </div>
     </div>

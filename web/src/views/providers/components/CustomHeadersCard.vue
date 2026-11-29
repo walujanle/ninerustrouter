@@ -207,7 +207,7 @@ watch(() => props.providerId, load, { immediate: true });
             aria-label="Remove header"
             @click="removeRow(index)"
           >
-            <span class="material-symbols-outlined text-[18px]">delete</span>
+            <AppIcon name="delete" class="text-[18px]" />
           </button>
         </div>
       </div>

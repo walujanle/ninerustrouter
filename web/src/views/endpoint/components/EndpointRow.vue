@@ -33,7 +33,7 @@ const emit = defineEmits<{ copy: [url: string, copyId: string] }>();
       class="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-colors shrink-0"
       @click="emit('copy', url, copyId)"
     >
-      <span class="material-symbols-outlined text-[18px]">{{ copied === copyId ? "check" : "content_copy" }}</span>
+      <AppIcon :name="copied === copyId ? 'check' : 'content_copy'" class="text-[18px]" />
     </button>
     <slot />
   </div>

@@ -26,13 +26,12 @@ const active = computed(() =>
       :key="k"
       :text="`${CAPACITY_META[k as keyof typeof CAPACITY_META].label} — ${CAPACITY_META[k as keyof typeof CAPACITY_META].desc}`"
     >
-      <span
-        class="material-symbols-outlined leading-none cursor-help"
+      <AppIcon
+        :name="CAPACITY_META[k as keyof typeof CAPACITY_META].icon"
+        class="leading-none cursor-help"
         :class="props.colorOverride || CAPACITY_META[k as keyof typeof CAPACITY_META].color"
         :style="{ fontSize: `${props.size}px` }"
-      >
-        {{ CAPACITY_META[k as keyof typeof CAPACITY_META].icon }}
-      </span>
+      />
     </Tooltip>
   </span>
 </template>

@@ -626,7 +626,7 @@ impl Executor for CommandCodeExecutor {
             // deadline; this layer only adds the wrapper retry on top.
             let inner_req = ExecuteRequest {
                 model: req.model,
-                body: req.body.clone(),
+                body: std::borrow::Cow::Borrowed(req.body.as_ref()),
                 stream: req.stream,
                 credentials: req.credentials,
                 cancel: req.cancel.clone(),

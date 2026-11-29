@@ -199,7 +199,7 @@ async function onAddCustomModelSave(modelId: string) {
         class="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-black/15 dark:border-white/15 text-xs text-text-muted hover:text-primary hover:border-primary/40 transition-colors"
         @click="showAddCustomModel = true"
       >
-        <span class="material-symbols-outlined text-sm">add</span>
+        <AppIcon name="add" class="text-sm" />
         Add Model
       </button>
     </div>

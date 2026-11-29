@@ -178,7 +178,9 @@ pub async fn logout() -> Response {
 /// branch.
 pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Ok(settings) = state.read(settings::get_settings).await else {
-        return Json(fallback_status()).into_response();
+        let mut response = Json(fallback_status()).into_response();
+        no_store(&mut response);
+        return response;
     };
 
     let token = crate::middleware::cookie(&headers, "auth_token");
@@ -191,7 +193,7 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
         .is_some_and(|s| !s.is_empty());
     let authenticated = session.is_some();
 
-    Json(json!({
+    let mut response = Json(json!({
         "requireLogin": require_login,
         "authMode": settings.get("authMode").and_then(Value::as_str).unwrap_or("password"),
         "ssoType": settings.get("ssoType").and_then(Value::as_str).unwrap_or("oidc"),
@@ -210,7 +212,9 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
         "samlEmail": Value::Null,
         "samlLogin": false,
     }))
-    .into_response()
+    .into_response();
+    no_store(&mut response);
+    response
 }
 
 /// The status body returned when the settings read fails.

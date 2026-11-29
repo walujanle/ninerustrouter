@@ -21,6 +21,7 @@ pub mod responses_convert;
 pub mod sse_to_json;
 pub mod streaming;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -64,8 +65,9 @@ use crate::utils::chat_log::{fmt_think, tag_for_session};
 use crate::utils::client_detector::{detect_client_tool, is_native_passthrough};
 use crate::utils::error::{build_error_body, format_provider_error, parse_upstream_error};
 use crate::utils::fingerprint::ToolNameMap;
-use crate::utils::stream::{StreamCompleteFn, StreamHooks};
+use crate::utils::stream::{PendingRequest, StreamCompleteFn, StreamHooks};
 use crate::utils::tool_deduper::dedupe_tools;
+use crate::utils::usage_tracking::estimate_input_tokens;
 
 /// `log?.line(tag, symbol, message)` / `log?.errorLine(...)`.
 ///
@@ -92,7 +94,6 @@ pub struct ChatContext<'a> {
     /// The format we spoke to the provider in.
     pub target_format: &'a str,
     pub user_agent: Option<&'a str>,
-    pub body: &'a Value,
     pub stream: bool,
     pub request_start_time_ms: i64,
     pub connection_id: Option<&'a str>,
@@ -467,6 +468,14 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         }
     }
 
+    // Only the usage estimate and log counts are needed after translation.
+    let input_tokens = if stream {
+        estimate_input_tokens(&body)
+    } else {
+        0
+    };
+    let original_messages = array_len(body.get("messages")).max(array_len(body.get("input")));
+    let original_tools = array_len(body.get("tools"));
     let mut translated_body: Value;
     let mut tool_name_map: Option<ToolNameMap> = None;
     let mut custom_tool_names: Vec<String> = Vec::new();
@@ -480,7 +489,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 ),
             );
         }
-        translated_body = body.clone();
+        translated_body = body;
         if let Some(obj) = translated_body.as_object_mut() {
             obj.insert(
                 "model".into(),
@@ -531,7 +540,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 strip_list: &strip_list,
                 connection_id,
             },
-            body.clone(),
+            body,
             credentials,
         );
         translated_body = translated.body;
@@ -598,9 +607,8 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         let msg_n = array_len(translated_body.get("messages"))
             .max(array_len(translated_body.get("input")))
             .max(array_len(translated_body.get("contents")))
-            .max(array_len(body.get("messages")))
-            .max(array_len(body.get("input")));
-        let tool_n = array_len(translated_body.get("tools")).max(array_len(body.get("tools")));
+            .max(original_messages);
+        let tool_n = array_len(translated_body.get("tools")).max(original_tools);
         let fmt_str = if passthrough {
             format!("FMT: {source_format} (passthrough)")
         } else {
@@ -643,11 +651,10 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         obj.shift_remove("tools");
     }
 
-    let tools_value = translated_body.get("tools").cloned().unwrap_or(Value::Null);
-    if should_default_claude_tool_type(Some(provider), final_format, &tools_value)
-        && let Some(obj) = translated_body.as_object_mut()
+    if let Some(tools) = translated_body.get_mut("tools")
+        && should_default_claude_tool_type(Some(provider), final_format, tools)
     {
-        obj.insert("tools".into(), default_claude_tool_type(&tools_value));
+        *tools = default_claude_tool_type(tools);
     }
 
     let rtk_stats = compress_messages(&mut translated_body, token_saver_enabled && rtk_enabled);
@@ -686,13 +693,21 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         log.line(req_tag, "⚙", &xf.join(" · "));
     }
 
-    if passthrough && client_tool == Some("claude") {
+    if passthrough
+        && client_tool == Some("claude")
+        && !(crate::executors::default::uses_anthropic_messages_api(provider, credentials)
+            && crate::translator::formats::claude::prepare_native_anthropic_cache(
+                &mut translated_body,
+            ))
+    {
         anchor_claude_cache(&mut translated_body);
     }
 
     let executor = get_executor(provider);
+    let mut pending = hooks
+        .clone()
+        .map(|hooks| PendingRequest::start(hooks, model, provider, connection_id));
     if let Some(hooks) = &hooks {
-        hooks.track_pending_request(Some(model), Some(provider), connection_id, true, false);
         hooks.append_request_log(json!({
             "model": model,
             "provider": provider,
@@ -707,7 +722,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     let mut provider_response = match executor
         .execute(ExecuteRequest {
             model,
-            body: translated_body.clone(),
+            body: Cow::Borrowed(&translated_body),
             stream,
             credentials,
             cancel: cancel.clone(),
@@ -720,14 +735,10 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     {
         Ok(response) => response,
         Err(error) => {
+            if let Some(pending) = pending.take() {
+                pending.fail();
+            }
             if let Some(hooks) = &hooks {
-                hooks.track_pending_request(
-                    Some(model),
-                    Some(provider),
-                    connection_id,
-                    false,
-                    true,
-                );
                 let status = if matches!(error, ExecError::Cancelled) {
                     499
                 } else {
@@ -805,7 +816,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 if let Ok(retry) = executor
                     .execute(ExecuteRequest {
                         model,
-                        body: translated_body.clone(),
+                        body: Cow::Borrowed(&translated_body),
                         stream,
                         credentials,
                         cancel: cancel.clone(),
@@ -832,9 +843,11 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         }
     }
 
+    drop(translated_body);
+
     if provider_response.status >= 400 {
-        if let Some(hooks) = &hooks {
-            hooks.track_pending_request(Some(model), Some(provider), connection_id, false, true);
+        if let Some(pending) = pending.take() {
+            pending.fail();
         }
         let status = provider_response.status;
         let headers = provider_response.headers.clone();
@@ -874,9 +887,12 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         );
     }
 
-    let provider_response_format = target_format.clone();
-
-    let custom_set: HashSet<String> = custom_tool_names.iter().cloned().collect();
+    let custom_set: HashSet<String> =
+        if !stream || (!client_requested_streaming && provider_requires_streaming) {
+            custom_tool_names.iter().cloned().collect()
+        } else {
+            HashSet::new()
+        };
     let fire_success = || {
         if let Some(callback) = &on_request_success
             && let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -892,9 +908,8 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             provider,
             model,
             source_format,
-            target_format: &provider_response_format,
+            target_format: &target_format,
             user_agent,
-            body: &body,
             stream,
             request_start_time_ms,
             connection_id,
@@ -911,6 +926,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         match handle_forced_sse_to_json(provider_response, &ctx).await {
             Ok(result) => {
                 fire_success();
+                drop(pending);
                 finish_non_streaming(&result, &hooks, model, provider, connection_id);
                 return result;
             }
@@ -923,9 +939,8 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             provider,
             model,
             source_format,
-            target_format: &provider_response_format,
+            target_format: &target_format,
             user_agent,
-            body: &body,
             stream,
             request_start_time_ms,
             connection_id,
@@ -941,6 +956,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         };
         let result = handle_non_streaming_response(provider_response, &ctx).await;
         fire_success();
+        drop(pending);
         finish_non_streaming(&result, &hooks, model, provider, connection_id);
         return result;
     }
@@ -963,22 +979,19 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             provider,
             model,
             source_format,
-            target_format: &provider_response_format,
+            target_format: &target_format,
             user_agent,
-            body: &body,
-            stream,
-            request_start_time_ms,
+            input_tokens,
             connection_id,
-            api_key,
-            client_endpoint,
             tool_name_map,
             custom_tool_names,
             req_tag,
             log,
-            credentials: Some(credentials),
+            session_id: credentials.client_session_id.as_deref(),
             on_stream_complete: Some(on_stream_complete),
             on_request_success,
-            hooks: hooks.clone(),
+            hooks,
+            pending,
         },
         cancel,
     )
@@ -1002,9 +1015,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     }
 }
 
-/// The non-streaming/forced-SSE tail: `trackDone()` then
-/// `appendLog({tokens, status: "200 OK"})`. The handlers return those fields
-/// rather than calling the hooks, so the orchestrator fires them here.
+/// Appends the non-streaming result's log after pending tracking ends.
 fn finish_non_streaming(
     result: &ChatResult,
     hooks: &Option<Arc<dyn StreamHooks>>,
@@ -1015,7 +1026,6 @@ fn finish_non_streaming(
     let Some(hooks) = hooks else {
         return;
     };
-    hooks.track_pending_request(Some(model), Some(provider), connection_id, false, false);
     if let Some(log) = &result.log {
         let mut entry = json!({
             "model": model,

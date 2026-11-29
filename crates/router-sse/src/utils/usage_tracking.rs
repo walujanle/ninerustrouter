@@ -12,6 +12,8 @@
 //!   of `cached_tokens` in the input, which the folded output always sets — so
 //!   re-running the fold on its own output takes the passthrough branch.
 
+use std::io;
+
 use serde_json::{Map, Value, json};
 
 use crate::translator::formats;
@@ -365,9 +367,29 @@ pub fn estimate_input_tokens(body: &Value) -> i64 {
     if !body.is_object() {
         return 0;
     }
-    match serde_json::to_string(body) {
-        Ok(text) => (text.chars().count() as f64 / 4.0).ceil() as i64,
-        Err(_) => 0,
+    let mut count = JsonCharCount(0);
+    if serde_json::to_writer(&mut count, body).is_err() {
+        return 0;
+    }
+    count.0.div_ceil(4) as i64
+}
+
+struct JsonCharCount(usize);
+
+impl io::Write for JsonCharCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // Serialized JSON is UTF-8. A character starts at each byte that
+        // isn't a continuation, even if writes split a character.
+        self.0 += if bytes.is_ascii() {
+            bytes.len()
+        } else {
+            bytes.iter().filter(|&&byte| byte & 0xc0 != 0x80).count()
+        };
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -686,12 +708,14 @@ mod tests {
 
     #[test]
     fn estimation_uses_the_body_size_and_a_floor_of_one() {
-        let body = json!({"messages": [{"role": "user", "content": "12345678"}]});
-        let text = serde_json::to_string(&body).unwrap();
-        assert_eq!(
-            estimate_input_tokens(&body),
-            (text.chars().count() as f64 / 4.0).ceil() as i64
-        );
+        for content in ["12345678", "héllo 世界 💡🚀", "quote: \"\nbackslash: \\"] {
+            let body = json!({"messages": [{"role": "user", "content": content}]});
+            let text = serde_json::to_string(&body).unwrap();
+            assert_eq!(
+                estimate_input_tokens(&body),
+                text.chars().count().div_ceil(4) as i64
+            );
+        }
         assert_eq!(estimate_input_tokens(&json!("text")), 0);
 
         assert_eq!(estimate_output_tokens(0), 0);

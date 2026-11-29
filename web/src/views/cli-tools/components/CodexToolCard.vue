@@ -286,19 +286,22 @@ default_subagent_model = "${effectiveSubagentModel}"
           <span class="block text-xs text-text-muted truncate">{{ props.tool.description }}</span>
         </span>
       </span>
-      <span :class="`material-symbols-outlined text-text-muted text-[20px] transition-transform ${props.isExpanded ? 'rotate-180' : ''}`">expand_more</span>
+      <AppIcon
+        name="expand_more"
+        :class="`text-text-muted text-[20px] transition-transform ${props.isExpanded ? 'rotate-180' : ''}`"
+      />
     </button>
 
     <div v-if="props.isExpanded" class="mt-4 pt-4 border-t border-border flex flex-col gap-4">
       <div v-if="checkingCodex" class="flex items-center gap-2 text-text-muted">
-        <span class="material-symbols-outlined animate-spin">progress_activity</span>
+        <AppIcon name="progress_activity" class="animate-spin" />
         <span>Checking Codex CLI...</span>
       </div>
 
       <div v-if="!checkingCodex && codexStatus && !codexStatus.installed" class="flex flex-col gap-4">
         <div class="flex flex-col gap-3 p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
           <div class="flex items-start gap-3">
-            <span class="material-symbols-outlined text-yellow-500">warning</span>
+            <AppIcon name="warning" class="text-yellow-500" />
             <div class="flex-1">
               <p class="font-medium text-yellow-600 dark:text-yellow-400">Codex CLI not detected locally</p>
               <p class="text-sm text-text-muted">Manual configuration is still available if NineRustRouter is deployed on a remote server.</p>
@@ -306,11 +309,11 @@ default_subagent_model = "${effectiveSubagentModel}"
           </div>
           <div class="flex items-center gap-2 pl-9">
             <Button variant="secondary" size="sm" class="bg-yellow-500/20! border-yellow-500/40! text-yellow-700! dark:text-yellow-300! hover:bg-yellow-500/30!" @click="showManualConfigModal = true">
-              <span class="material-symbols-outlined text-[18px] mr-1">content_copy</span>
+              <AppIcon name="content_copy" class="text-[18px] mr-1" />
               Manual Config
             </Button>
             <Button variant="outline" size="sm" @click="showInstallGuide = !showInstallGuide">
-              <span class="material-symbols-outlined text-[18px] mr-1">{{ showInstallGuide ? "expand_less" : "help" }}</span>
+              <AppIcon :name="showInstallGuide ? 'expand_less' : 'help'" class="text-[18px] mr-1" />
               {{ showInstallGuide ? "Hide" : "How to Install" }}
             </Button>
           </div>
@@ -338,7 +341,7 @@ default_subagent_model = "${effectiveSubagentModel}"
           <!-- Endpoint (selector) -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Select Endpoint</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <BaseUrlSelect
               :model-value="customBaseUrl || getDisplayUrl()"
               :requires-external-url="props.tool.requiresExternalUrl"
@@ -350,7 +353,7 @@ default_subagent_model = "${effectiveSubagentModel}"
           <!-- Current configured -->
           <div v-if="codexStatus?.config && currentBaseUrl" class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Current</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <span class="min-w-0 truncate rounded bg-surface/40 px-2 py-2 text-xs text-text-muted sm:py-1.5">
               {{ currentBaseUrl }}
             </span>
@@ -359,14 +362,14 @@ default_subagent_model = "${effectiveSubagentModel}"
           <!-- API Key -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">API Key</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <ApiKeySelect :model-value="selectedApiKey" :api-keys="props.apiKeys" :cloud-enabled="props.cloudEnabled" @update:model-value="selectedApiKey = $event" />
           </div>
 
           <!-- Model -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Model</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <div class="relative w-full min-w-0">
               <input
                 type="text"
@@ -383,7 +386,7 @@ default_subagent_model = "${effectiveSubagentModel}"
                 class="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
                 @click="selectedModel = ''"
               >
-                <span class="material-symbols-outlined text-[14px]">close</span>
+                <AppIcon name="close" class="text-[14px]" />
               </button>
             </div>
             <button
@@ -399,7 +402,7 @@ default_subagent_model = "${effectiveSubagentModel}"
           <!-- Subagent Model -->
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_auto_1fr_auto] sm:items-center sm:gap-2">
             <span class="text-xs font-semibold text-text-main sm:text-right sm:text-sm">Subagent Model</span>
-            <span class="material-symbols-outlined hidden text-text-muted text-[14px] sm:inline">arrow_forward</span>
+            <AppIcon name="arrow_forward" class="hidden text-text-muted text-[14px] sm:inline" />
             <div class="relative w-full min-w-0">
               <input
                 type="text"
@@ -416,7 +419,7 @@ default_subagent_model = "${effectiveSubagentModel}"
                 class="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-red-500 rounded transition-colors"
                 @click="subagentModel = ''"
               >
-                <span class="material-symbols-outlined text-[14px]">close</span>
+                <AppIcon name="close" class="text-[14px]" />
               </button>
             </div>
             <button
@@ -431,7 +434,7 @@ default_subagent_model = "${effectiveSubagentModel}"
         </div>
 
         <div v-if="message" :class="`flex items-center gap-2 px-2 py-1.5 rounded text-xs ${message.type === 'success' ? 'bg-green-500/10 text-green-600' : 'bg-red-500/10 text-red-600'}`">
-          <span class="material-symbols-outlined text-[14px]">{{ message.type === "success" ? "check_circle" : "error" }}</span>
+          <AppIcon :name="message.type === 'success' ? 'check_circle' : 'error'" class="text-[14px]" />
           <span>{{ message.text }}</span>
         </div>
 
@@ -443,13 +446,13 @@ default_subagent_model = "${effectiveSubagentModel}"
             :loading="applying"
             @click="handleApplySettings"
           >
-            <span class="material-symbols-outlined text-[14px] mr-1">save</span>Apply
+            <AppIcon name="save" class="text-[14px] mr-1" />Apply
           </Button>
           <Button variant="outline" size="sm" :disabled="restoring" :loading="restoring" @click="handleResetSettings">
-            <span class="material-symbols-outlined text-[14px] mr-1">restore</span>Reset
+            <AppIcon name="restore" class="text-[14px] mr-1" />Reset
           </Button>
           <Button variant="ghost" size="sm" @click="showManualConfigModal = true">
-            <span class="material-symbols-outlined text-[14px] mr-1">content_copy</span>Manual Config
+            <AppIcon name="content_copy" class="text-[14px] mr-1" />Manual Config
           </Button>
         </div>
       </template>

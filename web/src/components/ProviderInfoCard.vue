@@ -72,7 +72,7 @@ const noticeText = computed(() => props.provider?.notice?.text);
         rel="noopener noreferrer"
         class="text-xs text-primary hover:underline inline-flex items-center gap-1"
       >
-        <span class="material-symbols-outlined text-sm">open_in_new</span>
+        <AppIcon name="open_in_new" class="text-sm" />
         Get API Key
       </a>
     </div>

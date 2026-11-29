@@ -33,7 +33,7 @@ const sizes: Record<string, string> = {
       )"
       @click="$emit('update:modelValue', option.value)"
     >
-      <span v-if="option.icon" class="material-symbols-outlined text-[16px] mr-1.5">{{ option.icon }}</span>
+      <AppIcon v-if="option.icon" :name="option.icon" class="text-[16px] mr-1.5" />
       {{ option.label }}
     </button>
   </div>

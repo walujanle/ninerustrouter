@@ -52,9 +52,9 @@ const sizes: Record<string, string> = {
     )"
     :disabled="props.disabled || props.loading"
   >
-    <span v-if="props.loading" class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
-    <span v-else-if="props.icon" class="material-symbols-outlined text-[18px]">{{ props.icon }}</span>
+    <AppIcon v-if="props.loading" name="progress_activity" class="animate-spin text-[18px]" />
+    <AppIcon v-else-if="props.icon" :name="props.icon" class="text-[18px]" />
     <slot />
-    <span v-if="props.iconRight && !props.loading" class="material-symbols-outlined text-[18px]">{{ props.iconRight }}</span>
+    <AppIcon v-if="props.iconRight && !props.loading" :name="props.iconRight" class="text-[18px]" />
   </button>
 </template>

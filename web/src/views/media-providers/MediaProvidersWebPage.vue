@@ -94,7 +94,7 @@ async function handleCreateCombo(kind: string) {
     <section>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-3">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="material-symbols-outlined text-primary">search</span>
+          <AppIcon name="search" class="text-primary" />
           <h2 class="text-base font-semibold">Web Search</h2>
           <span class="text-xs text-text-muted">
             ({{ searchProviders.length }} providers · {{ searchCombos.length }} combos)
@@ -170,7 +170,7 @@ async function handleCreateCombo(kind: string) {
     <section>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-3">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="material-symbols-outlined text-primary">travel_explore</span>
+          <AppIcon name="travel_explore" class="text-primary" />
           <h2 class="text-base font-semibold">Web Fetch</h2>
           <span class="text-xs text-text-muted">
             ({{ fetchProviders.length }} providers · {{ fetchCombos.length }} combos)

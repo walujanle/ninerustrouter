@@ -19,7 +19,7 @@ import BrandMark from "@/components/BrandMark.vue";
         <!-- Step 1: CLI & SDKs -->
         <div class="flex flex-col gap-6 relative group">
           <div class="w-24 h-24 rounded-2xl bg-[#181411] border border-[#3a2f27] flex items-center justify-center shadow-xl group-hover:border-gray-500 transition-colors z-10 mx-auto md:mx-0">
-            <span class="material-symbols-outlined text-4xl text-gray-300">terminal</span>
+            <AppIcon name="terminal" class="text-4xl text-gray-300" />
           </div>
           <div>
             <h3 class="text-xl font-bold mb-2">1. CLI &amp; SDKs</h3>

@@ -40,9 +40,7 @@ function copyConfig(text: string, index: number) {
         <div class="flex items-center justify-between">
           <span class="text-sm font-medium text-text-main">{{ config.filename }}</span>
           <Button variant="ghost" size="sm" @click="copyConfig(config.content, index)">
-            <span class="material-symbols-outlined text-[14px] mr-1">
-              {{ copiedIndex === index ? "check" : "content_copy" }}
-            </span>
+            <AppIcon :name="copiedIndex === index ? 'check' : 'content_copy'" class="text-[14px] mr-1" />
             {{ copiedIndex === index ? "Copied!" : "Copy" }}
           </Button>
         </div>

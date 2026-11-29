@@ -7,8 +7,6 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
 
-/// `PENDING_TIMEOUT_MS`.
-pub const PENDING_TIMEOUT_MS: i64 = 60 * 1000;
 /// `CONN_CACHE_TTL_MS`.
 pub const CONN_CACHE_TTL_MS: i64 = 30 * 1000;
 /// How long an error provider stays "recent" in the stats payload.
@@ -53,17 +51,6 @@ pub struct UsageState {
     pub last_error_provider: (String, i64),
     pub connection_map: indexmap::IndexMap<String, String>,
     pub connection_map_ts: i64,
-    /// `(deadline_ms, model_key)` pairs, swept lazily instead of held as
-    /// per-request timers.
-    ///
-    /// A deque, not a `Vec`: entries are appended in deadline order (every
-    /// request uses the same timeout), so the expired ones are always a prefix.
-    /// Draining that prefix is O(expired) instead of the O(len) full scan a
-    /// `Vec::retain` performs on *every* start and finish. At a few thousand
-    /// requests per second the `Vec` held a 60-second window of entries and
-    /// rescanned all of them twice per request, which was measurable CPU and
-    /// tens of megabytes of retained strings.
-    pub stale_deadlines: std::collections::VecDeque<(i64, String)>,
 }
 
 static STATE: OnceLock<Mutex<UsageState>> = OnceLock::new();
@@ -75,9 +62,8 @@ pub fn state() -> &'static Mutex<UsageState> {
 
 /// Record the start or end of a pending request.
 ///
-/// Each start also records a 60 s deadline; [`sweep_stale_pending`] zeroes a
-/// counter whose deadline has passed, so no timer handles are kept alive per
-/// request.
+/// The chat pipeline pairs these calls through its request guard, including
+/// when the downstream drops a stream.
 pub fn track_pending_request(
     model: &str,
     provider: Option<&str>,
@@ -120,48 +106,6 @@ pub fn track_pending_request(
     {
         st.last_error_provider = (p.to_lowercase(), now_ms);
     }
-    // Deadlines are appended in order, so the expired ones are a prefix: pop
-    // until the front is live. This is O(expired) and, on the steady-state path
-    // where nothing has expired yet, O(1).
-    while st
-        .stale_deadlines
-        .front()
-        .is_some_and(|(deadline, _)| *deadline <= now_ms)
-    {
-        st.stale_deadlines.pop_front();
-    }
-    if started {
-        st.stale_deadlines
-            .push_back((now_ms + PENDING_TIMEOUT_MS, model_key));
-    }
-}
-
-/// Zero any counter whose 60 s deadline has passed. Call before reading stats.
-pub fn sweep_stale_pending(now_ms: i64) {
-    let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
-    let mut expired: Vec<String> = Vec::new();
-    while st
-        .stale_deadlines
-        .front()
-        .is_some_and(|(deadline, _)| *deadline <= now_ms)
-    {
-        if let Some((_, key)) = st.stale_deadlines.pop_front() {
-            expired.push(key);
-        }
-    }
-
-    for model_key in expired {
-        if let Some(v) = st.pending_by_model.get_mut(&model_key)
-            && *v > 0
-        {
-            *v = 0;
-        }
-        st.pending_by_model.shift_remove(&model_key);
-        for account in st.pending_by_account.values_mut() {
-            account.shift_remove(&model_key);
-        }
-    }
-    st.pending_by_account.retain(|_, m| !m.is_empty());
 }
 
 /// The cached connection map when it is still inside `CONN_CACHE_TTL_MS`, with
@@ -292,13 +236,8 @@ mod tests {
 
     #[test]
     fn pending_counters_go_up_and_down() {
-        // Use a fresh state by exercising the public API; the global is shared
-        // across tests in one binary, so keys are namespaced per test.
-        //
-        // The timestamp is far in the future on purpose: a start also records a
-        // 60 s deadline, and a parallel test that reads usage stats sweeps every
-        // expired one. A small `now_ms` here would be swept mid-test.
-        let now = 4_000_000_000_000;
+        // Use unique keys because the state is shared with other tests.
+        let now = 1000;
         track_pending_request("t1", Some("p"), Some("c1"), true, false, now);
         track_pending_request("t1", Some("p"), Some("c1"), true, false, now);
         let snap = pending_snapshot();
@@ -313,50 +252,6 @@ mod tests {
         assert!(
             snap["byModel"].get("t1 (p)").is_none(),
             "zero keys are dropped"
-        );
-    }
-
-    /// A finished request must not leave its deadline behind, and an expired
-    /// deadline must clear the counter it was tracking.
-    ///
-    /// The deque is ordered by deadline, so the sweep is a prefix drain. If a
-    /// later append ever used a smaller deadline the order would break, so this
-    /// pins the ordering the sweep depends on.
-    #[test]
-    fn deadlines_drain_as_a_prefix_and_clear_their_counter() {
-        let now = 4_000_000_000_000;
-        track_pending_request("t4", Some("p"), Some("c4"), true, false, now);
-        {
-            let st = state().lock().unwrap_or_else(|e| e.into_inner());
-            let deadline = st
-                .stale_deadlines
-                .back()
-                .map(|(d, _)| *d)
-                .expect("a start records a deadline");
-            assert_eq!(deadline, now + PENDING_TIMEOUT_MS);
-            let ordered = st
-                .stale_deadlines
-                .iter()
-                .map(|(d, _)| *d)
-                .collect::<Vec<_>>();
-            assert!(
-                ordered.windows(2).all(|w| w[0] <= w[1]),
-                "deadlines must stay sorted for the prefix drain"
-            );
-        }
-        assert_eq!(pending_snapshot()["byModel"]["t4 (p)"], json!(1));
-
-        // Sweep at the deadline: the counter is zeroed and the entry is gone.
-        sweep_stale_pending(now + PENDING_TIMEOUT_MS);
-        assert!(pending_snapshot()["byModel"].get("t4 (p)").is_none());
-        assert!(
-            !state()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .stale_deadlines
-                .iter()
-                .any(|(_, key)| key == "t4 (p)"),
-            "an expired entry must be drained"
         );
     }
 

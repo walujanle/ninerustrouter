@@ -17,8 +17,8 @@ import BrandMark from "@/components/BrandMark.vue";
             One local endpoint for your AI providers. Route, translate, and track usage without sending anything through a third party.
           </p>
           <div class="flex gap-4">
-            <a class="text-gray-400 hover:text-white transition-colors" href="https://github.com/walujanle/ninerustrouter" target="_blank" rel="noopener noreferrer">
-              <span class="material-symbols-outlined">code</span>
+            <a aria-label="GitHub repository" class="text-gray-400 hover:text-white transition-colors" href="https://github.com/walujanle/ninerustrouter" target="_blank" rel="noopener noreferrer">
+              <AppIcon name="code" />
             </a>
           </div>
         </div>

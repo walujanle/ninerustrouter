@@ -12,7 +12,8 @@
 use std::collections::BTreeMap;
 
 use futures::StreamExt;
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json, value::RawValue};
 
 use crate::executors::executor::ByteStream;
 use crate::utils::stream_helpers::random_base36;
@@ -28,6 +29,26 @@ struct State {
     status: &'static str,
     usage: Value,
     items: BTreeMap<i64, Value>,
+    terminal_output: Vec<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Event<'a> {
+    #[serde(borrow)]
+    response: Option<&'a RawValue>,
+    output_index: Value,
+    item: Value,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Response<'a> {
+    id: Value,
+    created_at: Value,
+    usage: Value,
+    #[serde(borrow)]
+    output: Option<&'a RawValue>,
 }
 
 /// `processSSEMessage(msg, state)`.
@@ -54,42 +75,69 @@ fn process_message(msg: &str, state: &mut State) {
     let (Some(event_type), Some(data_str)) = (event_type, data_str) else {
         return;
     };
-    if data_str == "[DONE]" {
+    if !matches!(
+        event_type,
+        "response.created"
+            | "response.output_item.done"
+            | "response.completed"
+            | "response.done"
+            | "response.failed"
+            | "response.incomplete"
+    ) || data_str == "[DONE]"
+    {
         return;
     }
-    let Ok(parsed) = serde_json::from_str::<Value>(data_str) else {
+    let Ok(event) = serde_json::from_str::<Event<'_>>(data_str) else {
         return;
     };
 
     match event_type {
         "response.created" => {
-            let response = parsed.get("response");
-            if let Some(id) = response.and_then(|r| r.get("id")).filter(|v| v.is_string()) {
-                state.response_id = id.as_str().unwrap_or_default().to_string();
-            }
-            if let Some(created) = response.and_then(|r| r.get("created_at")) {
-                state.created = created.as_i64().unwrap_or(state.created);
+            if let Some(response) = event
+                .response
+                .and_then(|r| serde_json::from_str::<Response<'_>>(r.get()).ok())
+            {
+                if let Value::String(id) = response.id {
+                    state.response_id = id;
+                }
+                state.created = response.created_at.as_i64().unwrap_or(state.created);
             }
         }
         "response.output_item.done" => {
-            let index = parsed
-                .get("output_index")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let item = parsed.get("item").cloned().unwrap_or(Value::Null);
-            state.items.insert(index, item);
+            let index = event.output_index.as_i64().unwrap_or(0);
+            state.items.insert(index, event.item);
         }
-        "response.completed" | "response.done" => {
-            state.status = "completed";
-            if let Some(usage) = parsed.get("response").and_then(|r| r.get("usage"))
-                && let Some(obj) = usage.as_object()
+        "response.completed" | "response.done" | "response.incomplete" => {
+            state.status = if event_type == "response.incomplete" {
+                "incomplete"
+            } else {
+                "completed"
+            };
+            if let Some(response) = event
+                .response
+                .and_then(|r| serde_json::from_str::<Response<'_>>(r.get()).ok())
             {
-                let get = |key: &str| obj.get(key).and_then(Value::as_i64).unwrap_or(0);
-                state.usage = json!({
-                    "input_tokens": get("input_tokens"),
-                    "output_tokens": get("output_tokens"),
-                    "total_tokens": get("total_tokens"),
-                });
+                if state.response_id.is_empty()
+                    && let Value::String(id) = response.id
+                {
+                    state.response_id = id;
+                }
+                state.created = response.created_at.as_i64().unwrap_or(state.created);
+                if let Value::Object(mut usage) = response.usage {
+                    for key in ["input_tokens", "output_tokens", "total_tokens"] {
+                        if usage.get(key).and_then(Value::as_i64).is_none() {
+                            usage.insert(key.into(), json!(0));
+                        }
+                    }
+                    state.usage = Value::Object(usage);
+                }
+                if state.items.is_empty()
+                    && let Some(output) = response
+                        .output
+                        .and_then(|r| serde_json::from_str(r.get()).ok())
+                {
+                    state.terminal_output = output;
+                }
             }
         }
         "response.failed" => {
@@ -101,43 +149,53 @@ fn process_message(msg: &str, state: &mut State) {
 
 /// Fold the stream into one JSON object.
 ///
-/// Decoding the whole body once and splitting on `\n\n` is safe because a JSON
-/// string cannot contain a raw blank line (newlines are escaped).
+/// Only the unfinished event and the assembled output survive between chunks.
 pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> Value {
-    let mut bytes: Vec<u8> = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(chunk) => bytes.extend_from_slice(&chunk),
-            Err(_) => break,
-        }
-    }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-
     let mut state = State {
         response_id: String::new(),
         created: router_db::time::now_ms() / 1000,
         status: "in_progress",
         usage: empty_usage(),
         items: BTreeMap::new(),
+        terminal_output: Vec::new(),
     };
 
-    let mut messages: Vec<&str> = text.split("\n\n").collect();
-    let tail = messages.pop().unwrap_or_default();
-    for message in messages {
-        process_message(message, &mut state);
+    let mut bytes = Vec::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        // A separator that straddles two chunks can begin up to three bytes
+        // before the new one.
+        let scan_from = bytes.len().saturating_sub(3);
+        bytes.extend_from_slice(&chunk);
+        let mut consumed = 0;
+        let mut scan = scan_from;
+        while scan < bytes.len() {
+            let rest = &bytes[scan..];
+            let separator_len = if rest.starts_with(b"\n\n") {
+                2
+            } else if rest.starts_with(b"\r\n\r\n") {
+                4
+            } else {
+                scan += 1;
+                continue;
+            };
+            process_message(&String::from_utf8_lossy(&bytes[consumed..scan]), &mut state);
+            consumed = scan + separator_len;
+            scan = consumed;
+        }
+        bytes.drain(..consumed);
     }
-    if !tail.trim().is_empty() {
-        process_message(tail, &mut state);
-    }
+    process_message(&String::from_utf8_lossy(&bytes), &mut state);
 
-    let mut output: Vec<Value> = Vec::new();
+    let mut output = std::mem::take(&mut state.terminal_output);
     let max_index = state.items.keys().next_back().copied().unwrap_or(-1);
+    if max_index >= 0 {
+        output.clear();
+    }
     for i in 0..=max_index {
         output.push(
             state
                 .items
-                .get(&i)
-                .cloned()
+                .remove(&i)
                 .unwrap_or_else(|| json!({"type": "message", "content": [], "role": "assistant"})),
         );
     }
@@ -145,7 +203,7 @@ pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> Value {
     let id = if state.response_id.is_empty() {
         format!("resp_{}_{}", router_db::time::now_ms(), random_base36(6))
     } else {
-        state.response_id.clone()
+        state.response_id
     };
     let status = state.status;
 
@@ -198,5 +256,23 @@ mod tests {
         let out = convert_responses_stream_to_json(sse(body)).await;
         assert_eq!(out["status"], json!("failed"));
         assert_eq!(out["output"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn split_crlf_events_keep_terminal_output_and_cache_usage() {
+        let payload = concat!(
+            "event: response.output_text.delta\r\ndata: {\"delta\":\"ignored\"}\r\n\r\n",
+            "event: response.completed\r\ndata: ",
+            r#"{"response":{"id":"r","output":[{"type":"message","content":[{"type":"output_text","text":"héllo"}]}],"usage":{"input_tokens":1800,"output_tokens":20,"total_tokens":1820,"input_tokens_details":{"cached_tokens":1500}}}}"#,
+            "\r\n\r\n"
+        );
+        let chunks = payload
+            .bytes()
+            .map(|byte| Ok(Bytes::copy_from_slice(&[byte])));
+        let out = convert_responses_stream_to_json(Box::pin(futures::stream::iter(chunks))).await;
+        assert_eq!(out["id"], "r");
+        assert_eq!(out["usage"]["input_tokens"], 1800);
+        assert_eq!(out["usage"]["input_tokens_details"]["cached_tokens"], 1500);
+        assert_eq!(out["output"][0]["content"][0]["text"], "héllo");
     }
 }

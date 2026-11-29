@@ -5,6 +5,23 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-11-30
+
+### Added
+
+- Added an opt-in setting for five-minute prompt caching on Anthropic-compatible
+  upstreams. Responses preserve upstream cached-input and cache-creation token
+  counts where available.
+
+### Changed
+
+- Reduced router memory use during streaming, model catalog refreshes, and
+  non-streaming responses assembled from upstream streams.
+- The dashboard loads usage tabs on demand, revalidates cached registry and
+  page assets, and stops background polling and streams when their views close.
+- Replaced the Material Symbols Outlined font with inline SVG icons so dashboard
+  controls render without waiting for an icon font download.
+
 ## [0.1.7] - 2026-11-23
 
 ### Added

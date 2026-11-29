@@ -15,7 +15,5 @@ const sizes: Record<string, string> = {
 </script>
 
 <template>
-  <span :class="cn('material-symbols-outlined animate-spin text-brand-500', sizes[props.size], props.className)">
-    progress_activity
-  </span>
+  <AppIcon name="progress_activity" :class="cn('animate-spin text-brand-500', sizes[props.size], props.className)" />
 </template>

@@ -1,13 +1,13 @@
 import { defineStore } from "pinia";
+import { markRaw } from "vue";
 
 import { get } from "@/utils/api";
 
 /**
  * The static client contract, served once by `GET /api/registry` and installed
- * here at boot. The Vue app has no compile-time copy of these tables, so this
+ * here on the first dashboard visit. The Vue app has no compile-time copy of these tables, so this
  * is the one place they live client-side. Every
- * consumer reads them synchronously off the store — the boot loader awaits
- * `load()` before the router mounts.
+ * consumer reads them synchronously after the dashboard guard awaits `load()`.
  *
  * See `docs/FRONTEND.md` §"Client-side constants coupling".
  */
@@ -23,7 +23,6 @@ export interface RegistryPayload {
 export const useRegistryStore = defineStore("registry", {
 	state: () => ({
 		payload: null as RegistryPayload | null,
-		loading: false,
 	}),
 	getters: {
 		loaded: (state) => state.payload !== null,
@@ -53,13 +52,9 @@ export const useRegistryStore = defineStore("registry", {
 	},
 	actions: {
 		async load(): Promise<void> {
-			if (this.payload || this.loading) return;
-			this.loading = true;
-			try {
-				this.payload = (await get("/api/registry")) as RegistryPayload;
-			} finally {
-				this.loading = false;
-			}
+			if (this.payload) return;
+			const payload = (await get("/api/registry")) as RegistryPayload | null;
+			if (payload) this.payload = markRaw(payload);
 		},
 	},
 });

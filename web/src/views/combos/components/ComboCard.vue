@@ -70,7 +70,7 @@ function onSelectJudge(m: { value?: string } | null) {
           <span class="sr-only">Select combo</span>
         </label>
         <div class="size-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-          <span class="material-symbols-outlined text-primary text-[18px]">layers</span>
+          <AppIcon name="layers" class="text-primary text-[18px]" />
         </div>
         <div class="min-w-0 flex-1">
           <code class="block truncate font-mono text-sm font-medium">{{ props.combo.name }}</code>
@@ -106,7 +106,7 @@ function onSelectJudge(m: { value?: string } | null) {
               title="Pick the model that fuses panel answers"
               @click="showJudgeSelect = true"
             >
-              <span class="material-symbols-outlined text-[13px]">gavel</span>
+              <AppIcon name="gavel" class="text-[13px]" />
               <span class="truncate">{{ judge || `Auto — ${props.combo.models[0] || "first model"}` }}</span>
             </button>
             <button
@@ -116,7 +116,7 @@ function onSelectJudge(m: { value?: string } | null) {
               title="Reset judge to Auto"
               @click="emit('set-strategy', { judgeModel: '' })"
             >
-              <span class="material-symbols-outlined text-[13px]">close</span>
+              <AppIcon name="close" class="text-[13px]" />
             </button>
           </div>
         </div>
@@ -141,9 +141,10 @@ function onSelectJudge(m: { value?: string } | null) {
             title="Copy combo name"
             @click.stop="emit('copy', props.combo.name, `combo-${props.combo.id}`)"
           >
-            <span class="material-symbols-outlined text-[18px]">
-              {{ props.copied === `combo-${props.combo.id}` ? "check" : "content_copy" }}
-            </span>
+            <AppIcon
+              :name="props.copied === `combo-${props.combo.id}` ? 'check' : 'content_copy'"
+              class="text-[18px]"
+            />
             <span class="text-[10px] leading-tight">Copy</span>
           </button>
           <button
@@ -152,7 +153,7 @@ function onSelectJudge(m: { value?: string } | null) {
             title="Edit"
             @click="emit('edit')"
           >
-            <span class="material-symbols-outlined text-[18px]">edit</span>
+            <AppIcon name="edit" class="text-[18px]" />
             <span class="text-[10px] leading-tight">Edit</span>
           </button>
           <button
@@ -161,7 +162,7 @@ function onSelectJudge(m: { value?: string } | null) {
             title="Delete"
             @click="emit('delete')"
           >
-            <span class="material-symbols-outlined text-[18px]">delete</span>
+            <AppIcon name="delete" class="text-[18px]" />
             <span class="text-[10px] leading-tight">Delete</span>
           </button>
         </div>

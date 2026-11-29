@@ -1079,7 +1079,7 @@ impl Executor for OpenCodeExecutor {
             let result = LoopRunner(self)
                 .execute(ExecuteRequest {
                     model: req.model,
-                    body: req.body.clone(),
+                    body: std::borrow::Cow::Borrowed(req.body.as_ref()),
                     stream: req.stream,
                     credentials: &credentials,
                     cancel: req.cancel.clone(),

@@ -38,7 +38,7 @@ pub type AbortTerminalFn = Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>;
 /// watchdog and a disconnect path.
 ///
 /// `input` is the raw upstream byte stream. `transform` is the
-/// `Fn(ByteStream) -> ByteStream` lift of the SSE transform
+/// `FnOnce(ByteStream) -> ByteStream` lift of the SSE transform
 /// ([`create_sse_stream`](crate::utils::stream::create_sse_stream)), applied
 /// once. `cancel` is the
 /// disconnect signal — cancelling it ends the stream with the terminal bytes.
@@ -47,7 +47,7 @@ pub type AbortTerminalFn = Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>;
 /// comment frame is written; `0` disables it.
 pub fn pipe_with_disconnect(
     input: ByteStream,
-    transform: impl Fn(ByteStream) -> ByteStream,
+    transform: impl FnOnce(ByteStream) -> ByteStream,
     cancel: Option<CancellationToken>,
     on_abort_terminal: Option<AbortTerminalFn>,
     stall_timeout_ms: u64,
@@ -96,7 +96,10 @@ pub fn pipe_with_disconnect(
         }
     }
 
+    // A dropped downstream body may never poll the generator to completion.
+    let abort_guard = abort.clone().drop_guard();
     let stream: ByteStream = Box::pin(async_stream::stream! {
+        let _abort_guard = abort_guard;
         let mut transformed = transformed;
         let mut aborted = false;
         loop {
@@ -145,7 +148,6 @@ pub fn pipe_with_disconnect(
         if aborted && let Some(terminal) = &on_abort_terminal {
             yield Ok(Bytes::from(terminal("stream aborted")));
         }
-        abort.cancel();
     });
     stream
 }
@@ -250,6 +252,28 @@ mod tests {
         ))
         .await;
         assert_eq!(out, b"STALL");
+    }
+
+    #[tokio::test]
+    async fn dropping_an_unpolled_stream_stops_its_watchdog() {
+        let stream = pipe_with_disconnect(
+            Box::pin(futures::stream::pending()),
+            |s| s,
+            None,
+            None,
+            60_000,
+            0,
+        );
+        let runtime = tokio::runtime::Handle::current();
+        assert_eq!(runtime.metrics().num_alive_tasks(), 1);
+        drop(stream);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while runtime.metrics().num_alive_tasks() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the watchdog should exit when its body is dropped");
     }
 
     #[tokio::test]

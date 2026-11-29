@@ -119,7 +119,7 @@ function onSaved(node: Record<string, any>) {
         :to="`/dashboard/media-providers/${kind}`"
         class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary transition-colors mb-4"
       >
-        <span class="material-symbols-outlined text-lg">arrow_back</span>
+        <AppIcon name="arrow_back" class="text-lg" />
         {{ kindConfig?.label }}
       </RouterLink>
 
@@ -147,7 +147,7 @@ function onSaved(node: Record<string, any>) {
               rel="noopener noreferrer"
               class="text-xs text-primary hover:underline inline-flex items-center gap-1"
             >
-              <span class="material-symbols-outlined text-sm">open_in_new</span>
+              <AppIcon name="open_in_new" class="text-sm" />
               Get API Key
             </a>
           </div>
@@ -169,7 +169,7 @@ function onSaved(node: Record<string, any>) {
       v-if="!isCustom && provider.kindNotice?.[kind]"
       class="flex items-start gap-3 px-4 py-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400"
     >
-      <span class="material-symbols-outlined text-[20px] mt-0.5">warning</span>
+      <AppIcon name="warning" class="text-[20px] mt-0.5" />
       <p class="text-sm">{{ provider.kindNotice[kind] }}</p>
     </div>
 
@@ -177,7 +177,7 @@ function onSaved(node: Record<string, any>) {
       v-if="!isCustom && provider.notice?.text && !provider.deprecated"
       class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center"
     >
-      <span class="material-symbols-outlined text-[16px] text-blue-500 shrink-0">info</span>
+      <AppIcon name="info" class="text-[16px] text-blue-500 shrink-0" />
       <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-600 dark:text-blue-400">{{ provider.notice.text }}</p>
       <a
         v-if="provider.notice.apiKeyUrl"

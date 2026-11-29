@@ -4,7 +4,7 @@
 //! every chunk through `translate_response`, emits `[DONE]`, and synthesises a
 //! Responses terminal when one never arrived. The state machine is `SseStream`
 //! (`push`/`flush`) and `create_sse_stream` lifts it into the
-//! `Fn(ByteStream) -> ByteStream` shape
+//! `FnOnce(ByteStream) -> ByteStream` shape
 //! `stream_handler::pipe_with_disconnect` consumes.
 //!
 //! Three behaviours are load-bearing:
@@ -27,7 +27,6 @@ use bytes::Bytes;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
-use crate::credentials::Credentials;
 use crate::executors::executor::ByteStream;
 use crate::translator::concerns::primitives::js_truthy_opt;
 use crate::translator::formats;
@@ -69,11 +68,53 @@ pub trait StreamHooks: Send + Sync {
     fn append_request_log(&self, entry: Value);
 }
 
+/// Tracks live work through the upstream wait and the downstream body.
+pub struct PendingRequest {
+    hooks: Arc<dyn StreamHooks>,
+    model: String,
+    provider: String,
+    connection_id: Option<String>,
+    failed: bool,
+}
+
+impl PendingRequest {
+    pub(crate) fn start(
+        hooks: Arc<dyn StreamHooks>,
+        model: &str,
+        provider: &str,
+        connection_id: Option<&str>,
+    ) -> Self {
+        hooks.track_pending_request(Some(model), Some(provider), connection_id, true, false);
+        Self {
+            hooks,
+            model: model.into(),
+            provider: provider.into(),
+            connection_id: connection_id.map(str::to_string),
+            failed: false,
+        }
+    }
+
+    pub(crate) fn fail(mut self) {
+        self.failed = true;
+    }
+}
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        self.hooks.track_pending_request(
+            Some(&self.model),
+            Some(&self.provider),
+            self.connection_id.as_deref(),
+            false,
+            self.failed,
+        );
+    }
+}
+
 /// Called once a stream completes, with the final usage and time-to-first-token.
 pub type StreamCompleteFn = Arc<dyn Fn(Option<Value>, Option<i64>) + Send + Sync>;
 
 /// Options for building the SSE transform.
-#[derive(Clone)]
 pub struct SseStreamOptions {
     pub mode: StreamMode,
     /// Provider format (TRANSLATE mode).
@@ -95,11 +136,10 @@ pub struct SseStreamOptions {
     /// built. Holding the count instead of the body keeps a full request `Value`
     /// alive for the life of the stream.
     pub input_tokens: i64,
-    pub api_key: Option<String>,
-    pub credentials: Option<Credentials>,
     /// `credentials?._clientSessionId`, when the caller already resolved it.
     pub session_id: Option<String>,
     pub hooks: Option<Arc<dyn StreamHooks>>,
+    pub pending: Option<PendingRequest>,
     pub on_stream_complete: Option<StreamCompleteFn>,
 }
 
@@ -116,10 +156,9 @@ impl Default for SseStreamOptions {
             model: None,
             connection_id: None,
             input_tokens: 0,
-            api_key: None,
-            credentials: None,
             session_id: None,
             hooks: None,
+            pending: None,
             on_stream_complete: None,
         }
     }
@@ -175,7 +214,7 @@ pub struct SseStream {
     /// Bytes held back because they end mid-UTF-8-sequence.
     pending: Vec<u8>,
     usage: Option<Value>,
-    state: Option<ResponseState>,
+    state: Option<Box<ResponseState>>,
     total_content_length: i64,
     ttft_at: Option<i64>,
     sse_line_count: u64,
@@ -189,26 +228,20 @@ pub struct SseStream {
 }
 
 impl SseStream {
-    pub fn new(opts: SseStreamOptions) -> Self {
-        let session_id = opts.session_id.clone().or_else(|| {
-            opts.credentials
-                .as_ref()
-                .and_then(|c| c.client_session_id.clone())
-        });
+    pub fn new(mut opts: SseStreamOptions) -> Self {
+        let session_id = opts.session_id.take();
+        let tool_name_map = opts.tool_name_map.take();
+        let custom_tool_names = std::mem::take(&mut opts.custom_tool_names);
 
         let state = (opts.mode == StreamMode::Translate).then(|| {
             let mut state = init_state(&opts.source_format);
             state.provider = opts.provider.clone();
-            state.tool_name_map = opts.tool_name_map.clone();
-            state.custom_tool_names = opts
-                .custom_tool_names
-                .iter()
-                .cloned()
-                .collect::<HashSet<_>>();
+            state.tool_name_map = tool_name_map;
+            state.custom_tool_names = custom_tool_names.into_iter().collect::<HashSet<_>>();
             state.model = opts.model.clone();
             state.session_id = session_id;
             state.target_format = opts.target_format.clone();
-            state
+            Box::new(state)
         });
 
         Self {
@@ -264,32 +297,26 @@ impl SseStream {
     pub fn flush(&mut self) -> Vec<Bytes> {
         let mut out = Vec::new();
 
-        let summary = if self.event_type_counts.is_empty() {
-            "none".to_string()
-        } else {
-            self.event_type_counts
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        tracing::debug!(
-            provider = self.opts.provider.as_deref().unwrap_or("none"),
-            model = self.opts.model.as_deref().unwrap_or("none"),
-            recv_lines = self.sse_line_count,
-            emitted = self.sse_emitted_count,
-            events = %summary,
-            "SSE flush"
-        );
-        if let Some(hooks) = &self.opts.hooks {
-            hooks.track_pending_request(
-                self.opts.model.as_deref(),
-                self.opts.provider.as_deref(),
-                self.opts.connection_id.as_deref(),
-                false,
-                false,
+        if is_debug_enabled() {
+            let summary = if self.event_type_counts.is_empty() {
+                "none".to_string()
+            } else {
+                self.event_type_counts
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            tracing::debug!(
+                provider = self.opts.provider.as_deref().unwrap_or("none"),
+                model = self.opts.model.as_deref().unwrap_or("none"),
+                recv_lines = self.sse_line_count,
+                emitted = self.sse_emitted_count,
+                events = %summary,
+                "SSE flush"
             );
         }
+        drop(self.opts.pending.take());
 
         let remaining = self.decoder_flush();
         if !remaining.is_empty() {
@@ -305,15 +332,17 @@ impl SseStream {
                 .map(str::trim)
                 .is_some_and(|d| d == "[DONE]");
             if !tail_is_done && !self.buffer.is_empty() {
-                let mut output = self.buffer.clone();
-                if self.buffer.starts_with("data:") && !self.buffer.starts_with("data: ") {
-                    output = format!("data: {}", &self.buffer[5..]);
-                }
-                self.emit_raw(&output, &mut out);
+                let tail = std::mem::take(&mut self.buffer);
+                let output = if tail.starts_with("data:") && !tail.starts_with("data: ") {
+                    format!("data: {}", &tail[5..])
+                } else {
+                    tail
+                };
+                out.push(Bytes::from(output));
             }
 
             if !self.stream_done_sent {
-                self.emit_raw("data: [DONE]\n\n", &mut out);
+                out.push(Bytes::from_static(b"data: [DONE]\n\n"));
             }
 
             self.finalize_stream();
@@ -352,11 +381,11 @@ impl SseStream {
             && self.opts.source_format == formats::OPENAI_RESPONSES;
         if keeps_responses && !self.openai_responses_terminal_seen {
             let failed = format_incomplete_openai_responses_stream_failure();
-            self.emit_raw(&failed, &mut out);
+            out.push(Bytes::from(failed));
             self.openai_responses_terminal_seen = true;
         }
         if keeps_responses && !self.openai_responses_done_sent && !self.stream_done_sent {
-            self.emit_raw("data: [DONE]\n\n", &mut out);
+            out.push(Bytes::from_static(b"data: [DONE]\n\n"));
             self.openai_responses_done_sent = true;
             self.stream_done_sent = true;
         }
@@ -548,7 +577,7 @@ impl SseStream {
         }
 
         if let Some(output) = output {
-            self.emit_raw(&output, out);
+            out.push(Bytes::from(output));
         }
         if responses_terminal {
             self.finalize_stream();
@@ -586,12 +615,12 @@ impl SseStream {
         if js_truthy_opt(parsed.get("done")) {
             if keeps_responses && !self.openai_responses_terminal_seen {
                 let failed = format_incomplete_openai_responses_stream_failure();
-                self.emit_raw(&failed, out);
+                out.push(Bytes::from(failed));
                 self.openai_responses_terminal_seen = true;
                 self.sse_emitted_count += 1;
             }
             if keeps_responses && !self.stream_done_sent {
-                self.emit_raw("data: [DONE]\n\n", out);
+                out.push(Bytes::from_static(b"data: [DONE]\n\n"));
             }
             self.stream_done_sent = true;
             if keeps_responses {
@@ -612,7 +641,7 @@ impl SseStream {
                 &json!({"event": event_name, "data": parsed}),
                 Some(self.opts.source_format.as_str()),
             );
-            self.emit_raw(&output, out);
+            out.push(Bytes::from(output));
             self.current_openai_responses_event = None;
             self.sse_emitted_count += 1;
             if self.openai_responses_terminal_seen {
@@ -744,14 +773,10 @@ impl SseStream {
 
     fn emit_frame(&mut self, item: &Value, out: &mut Vec<Bytes>, count: bool) {
         let output = format_sse(item, Some(self.opts.source_format.as_str()));
-        self.emit_raw(&output, out);
+        out.push(Bytes::from(output));
         if count {
             self.sse_emitted_count += 1;
         }
-    }
-
-    fn emit_raw(&self, output: &str, out: &mut Vec<Bytes>) {
-        out.push(Bytes::from(output.to_string()));
     }
 
     fn estimate(&self, format: &str) -> Value {
@@ -911,12 +936,9 @@ fn remove_field(value: &mut Value, key: &str) {
     }
 }
 
-/// Builds the SSE transform as the `Fn(ByteStream) -> ByteStream` shape
-/// `pipe_with_disconnect` consumes. State is per-stream: the options are cloned
-/// so the returned closure is `Fn`, and a fresh `SseStream` is built per call.
-pub fn create_sse_stream(options: SseStreamOptions) -> impl Fn(ByteStream) -> ByteStream {
+/// Moves the options into the single response stream that uses them.
+pub fn create_sse_stream(options: SseStreamOptions) -> impl FnOnce(ByteStream) -> ByteStream {
     move |input| {
-        let options = options.clone();
         let stream: ByteStream = Box::pin(async_stream::stream! {
             let mut stream = SseStream::new(options);
             let mut input = input;
@@ -1210,9 +1232,12 @@ mod tests {
         opts.model = Some("m".to_string());
         opts.provider = Some("p".to_string());
         let dyn_hooks: Arc<dyn StreamHooks> = hooks.clone();
+        opts.pending = Some(PendingRequest::start(dyn_hooks.clone(), "m", "p", None));
         opts.hooks = Some(dyn_hooks);
         let mut stream = SseStream::new(opts);
         stream.flush();
+        stream.flush();
+        drop(stream);
 
         assert_eq!(
             hooks
@@ -1220,12 +1245,21 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
-            vec!["m|p|false".to_string()]
+            ["m|p|true", "m|p|false"]
         );
         // No content and no usage: a null-token 200 log is recorded.
         assert_eq!(
             hooks.logs.lock().unwrap_or_else(|e| e.into_inner()).len(),
             1
+        );
+
+        let mut opts = SseStreamOptions::new(StreamMode::Passthrough, formats::OPENAI);
+        opts.pending = Some(PendingRequest::start(hooks.clone(), "m", "p", None));
+        let stream = create_sse_stream(opts)(Box::pin(futures::stream::pending()));
+        drop(stream);
+        assert_eq!(
+            *hooks.tracked.lock().unwrap(),
+            ["m|p|true", "m|p|false", "m|p|true", "m|p|false"]
         );
     }
 }

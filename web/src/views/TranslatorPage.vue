@@ -278,7 +278,7 @@ function handleEditorChange(id: number, value: string | undefined) {
       </div>
       <div v-if="meta" class="flex items-center gap-2 flex-wrap justify-end">
         <MetaBadge label="src" :value="meta.sourceFormat" color="blue" />
-        <span class="material-symbols-outlined text-text-muted text-[14px]">arrow_forward</span>
+        <AppIcon name="arrow_forward" class="text-text-muted text-[14px]" />
         <MetaBadge label="dst" :value="meta.targetFormat" color="orange" />
         <MetaBadge label="provider" :value="meta.provider" color="green" />
         <MetaBadge label="model" :value="meta.model" color="purple" />
@@ -294,9 +294,10 @@ function handleEditorChange(id: number, value: string | undefined) {
             class="flex items-center gap-2 flex-1 text-left group"
             @click="toggle(step.id)"
           >
-            <span class="material-symbols-outlined text-[20px] text-text-muted group-hover:text-primary transition-colors">
-              {{ isExpanded(step.id) ? "expand_more" : "chevron_right" }}
-            </span>
+            <AppIcon
+              :name="isExpanded(step.id) ? 'expand_more' : 'chevron_right'"
+              class="text-[20px] text-text-muted group-hover:text-primary transition-colors"
+            />
             <span class="text-xs font-mono text-text-muted/60 w-4">{{ step.id }}</span>
             <h3 class="text-sm font-semibold text-text-main">{{ step.label }}</h3>
             <span class="text-xs text-text-muted/60 font-mono">{{ step.file }}</span>

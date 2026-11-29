@@ -172,7 +172,7 @@ const resultJson = computed(() => (result.value ? JSON.stringify(result.value.da
             class="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-primary transition-colors"
             @click="input = ''"
           >
-            <span class="material-symbols-outlined text-[14px]">close</span>
+            <AppIcon name="close" class="text-[14px]" />
           </button>
         </div>
       </Row>
@@ -197,7 +197,7 @@ const resultJson = computed(() => (result.value ? JSON.stringify(result.value.da
               class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
               @click="copyCurl(curlSnippet)"
             >
-              <span class="material-symbols-outlined text-[14px]">{{ copiedCurl ? "check" : "content_copy" }}</span>
+              <AppIcon :name="copiedCurl ? 'check' : 'content_copy'" class="text-[14px]" />
               {{ copiedCurl ? "Copied" : "Copy" }}
             </button>
             <button
@@ -206,7 +206,7 @@ const resultJson = computed(() => (result.value ? JSON.stringify(result.value.da
               class="flex w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               @click="handleRun"
             >
-              <span class="material-symbols-outlined text-[14px]">play_arrow</span>
+              <AppIcon name="play_arrow" class="text-[14px]" />
               {{ running ? "Running..." : "Run" }}
             </button>
           </div>
@@ -227,7 +227,7 @@ const resultJson = computed(() => (result.value ? JSON.stringify(result.value.da
             class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
             @click="copyRes(resultJson)"
           >
-            <span class="material-symbols-outlined text-[14px]">{{ copiedRes ? "check" : "content_copy" }}</span>
+            <AppIcon :name="copiedRes ? 'check' : 'content_copy'" class="text-[14px]" />
             {{ copiedRes ? "Copied" : "Copy" }}
           </button>
         </div>

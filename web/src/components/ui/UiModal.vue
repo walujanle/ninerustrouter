@@ -91,7 +91,10 @@ onBeforeUnmount(() => {
                   class="w-4 h-4 rounded-full bg-[#FF5F56] hover:brightness-90 transition-all cursor-pointer flex items-center justify-center group/dot"
                   @click="emit('close')"
                 >
-                  <span class="material-symbols-outlined text-[9px] font-bold text-white opacity-0 group-hover/dot:opacity-100 transition-opacity leading-none">close</span>
+                  <AppIcon
+                    name="close"
+                    class="text-[9px] font-bold text-white opacity-0 group-hover/dot:opacity-100 transition-opacity leading-none"
+                  />
                 </button>
               </Tooltip>
               <div class="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed" />
@@ -105,7 +108,7 @@ onBeforeUnmount(() => {
             class="md:hidden p-1.5 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
             @click="emit('close')"
           >
-            <span class="material-symbols-outlined text-[20px]">close</span>
+            <AppIcon name="close" class="text-[20px]" />
           </button>
         </div>
         <div class="p-6 max-h-[calc(85vh-100px)] overflow-y-auto custom-scrollbar">

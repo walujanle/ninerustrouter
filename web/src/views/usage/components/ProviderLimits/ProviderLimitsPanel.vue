@@ -699,7 +699,7 @@ onBeforeUnmount(() => {
   <!-- No eligible connections at all -->
   <Card v-if="!connectionsLoading && !hasEligibleConnections" padding="lg">
     <div class="text-center py-12">
-      <span class="material-symbols-outlined text-[64px] text-text-muted opacity-20"> cloud_off </span>
+      <AppIcon name="cloud_off" class="text-[64px] text-text-muted opacity-20" />
       <h3 class="mt-4 text-lg font-semibold text-text-primary">No Providers Connected</h3>
       <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">
         Connect to providers with OAuth to track your API quota limits and usage.
@@ -710,9 +710,7 @@ onBeforeUnmount(() => {
   <!-- Eligible but nothing on this page/filter -->
   <Card v-else-if="!connectionsLoading && !hasVisibleConnections" padding="lg">
     <div class="text-center py-12">
-      <span class="material-symbols-outlined text-[64px] text-text-muted opacity-20">
-        {{ emptyState.icon }}
-      </span>
+      <AppIcon :name="emptyState.icon" class="text-[64px] text-text-muted opacity-20" />
       <h3 class="mt-4 text-lg font-semibold text-text-primary">{{ emptyState.title }}</h3>
       <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">{{ emptyState.description }}</p>
     </div>
@@ -732,12 +730,7 @@ onBeforeUnmount(() => {
             @click="providerMenuOpen = !providerMenuOpen"
           >
             <span class="flex min-w-0 items-center gap-1.5">
-              <span
-                v-if="providerFilter === 'all'"
-                class="material-symbols-outlined text-[14px] text-text-muted"
-              >
-                apps
-              </span>
+              <AppIcon v-if="providerFilter === 'all'" name="apps" class="text-[14px] text-text-muted" />
               <ProviderIcon
                 v-else
                 :src="`/providers/${providerFilter}.png`"
@@ -748,7 +741,7 @@ onBeforeUnmount(() => {
               />
               <span class="truncate hidden lg:inline">{{ selectedProviderLabel }}</span>
             </span>
-            <span class="material-symbols-outlined text-[14px] text-text-muted"> expand_more </span>
+            <AppIcon name="expand_more" class="text-[14px] text-text-muted" />
           </button>
 
           <template v-if="providerMenuOpen">
@@ -766,14 +759,9 @@ onBeforeUnmount(() => {
                 :class="`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${providerFilter === 'all' ? 'bg-primary/10 text-primary' : 'text-text-primary hover:bg-black/5 dark:hover:bg-white/10'}`"
                 @click="selectProvider('all')"
               >
-                <span class="material-symbols-outlined text-[22px]"> apps </span>
+                <AppIcon name="apps" class="text-[22px]" />
                 <span class="font-medium">All providers</span>
-                <span
-                  v-if="providerFilter === 'all'"
-                  class="material-symbols-outlined ml-auto text-[20px]"
-                >
-                  check
-                </span>
+                <AppIcon v-if="providerFilter === 'all'" name="check" class="ml-auto text-[20px]" />
               </button>
               <div class="my-1 h-px bg-black/10 dark:bg-white/10" />
               <div class="max-h-72 overflow-y-auto pr-1">
@@ -792,12 +780,7 @@ onBeforeUnmount(() => {
                     :fallback-text="provider.slice(0, 2).toUpperCase()"
                   />
                   <span class="font-medium">{{ providerLabel(provider) }}</span>
-                  <span
-                    v-if="providerFilter === provider"
-                    class="material-symbols-outlined ml-auto text-[20px]"
-                  >
-                    check
-                  </span>
+                  <AppIcon v-if="providerFilter === provider" name="check" class="ml-auto text-[20px]" />
                 </button>
               </div>
             </div>
@@ -834,7 +817,7 @@ onBeforeUnmount(() => {
           title="Sort accounts by earliest quota reset time"
           @click="expiringFirst = !expiringFirst"
         >
-          <span class="material-symbols-outlined text-[14px]"> hourglass_top </span>
+          <AppIcon name="hourglass_top" class="text-[14px]" />
           <span class="hidden sm:inline">Expiring first</span>
         </button>
 
@@ -846,7 +829,7 @@ onBeforeUnmount(() => {
           title="Disable connections with depleted quota on the current page"
           @click="handleDisableDepleted"
         >
-          <span class="material-symbols-outlined text-[14px]"> block </span>
+          <AppIcon name="block" class="text-[14px]" />
           <span class="hidden sm:inline">Turn off Empty</span>
         </button>
 
@@ -858,7 +841,7 @@ onBeforeUnmount(() => {
           title="Enable connections that still have quota on the current page"
           @click="handleEnableAvailable"
         >
-          <span class="material-symbols-outlined text-[14px]"> check_circle </span>
+          <AppIcon name="check_circle" class="text-[14px]" />
           <span class="hidden sm:inline">Turn on Available</span>
         </button>
 
@@ -870,11 +853,10 @@ onBeforeUnmount(() => {
           :title="quotaAutoTrackerEnabled ? 'Disable auto quota tracker' : 'Enable auto quota tracker'"
           @click="toggleAutoTracker"
         >
-          <span
-            :class="`material-symbols-outlined text-[14px] ${quotaAutoTrackerEnabled ? 'text-primary' : 'text-text-muted'}`"
-          >
-            {{ quotaAutoTrackerEnabled ? "toggle_on" : "toggle_off" }}
-          </span>
+          <AppIcon
+            :name="quotaAutoTrackerEnabled ? 'toggle_on' : 'toggle_off'"
+            :class="`text-[14px] ${quotaAutoTrackerEnabled ? 'text-primary' : 'text-text-muted'}`"
+          />
           <span class="hidden text-text-primary sm:inline">Auto quota tracker</span>
         </button>
 
@@ -885,11 +867,10 @@ onBeforeUnmount(() => {
           :title="autoRefresh ? 'Disable auto-refresh' : 'Enable auto-refresh'"
           @click="autoRefresh = !autoRefresh"
         >
-          <span
-            :class="`material-symbols-outlined text-[14px] ${autoRefresh ? 'text-primary' : 'text-text-muted'}`"
-          >
-            {{ autoRefresh ? "toggle_on" : "toggle_off" }}
-          </span>
+          <AppIcon
+            :name="autoRefresh ? 'toggle_on' : 'toggle_off'"
+            :class="`text-[14px] ${autoRefresh ? 'text-primary' : 'text-text-muted'}`"
+          />
           <span class="hidden text-text-primary sm:inline">Auto-refresh</span>
           <span v-if="autoRefresh" class="text-[10px] text-text-muted tabular-nums">
             ({{ countdown }}s)
@@ -904,11 +885,7 @@ onBeforeUnmount(() => {
           title="Refresh all"
           @click="refreshAll()"
         >
-          <span
-            :class="`material-symbols-outlined text-[14px] ${refreshingAll ? 'animate-spin' : ''}`"
-          >
-            refresh
-          </span>
+          <AppIcon name="refresh" :class="`text-[14px] ${refreshingAll ? 'animate-spin' : ''}`" />
         </button>
       </div>
     </div>
@@ -992,11 +969,10 @@ onBeforeUnmount(() => {
                       }
                     "
                   >
-                    <span
-                      :class="`material-symbols-outlined text-[15px] ${resettingLimitId === conn.id ? 'animate-spin' : ''}`"
-                    >
-                      {{ resettingLimitId === conn.id ? "progress_activity" : "restart_alt" }}
-                    </span>
+                    <AppIcon
+                      :name="resettingLimitId === conn.id ? 'progress_activity' : 'restart_alt'"
+                      :class="`text-[15px] ${resettingLimitId === conn.id ? 'animate-spin' : ''}`"
+                    />
                     <span>{{ getCodexResetCreditCount(quotaData[conn.id]) }}</span>
                   </button>
                 </Tooltip>
@@ -1013,7 +989,7 @@ onBeforeUnmount(() => {
                     class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-muted transition-colors hover:bg-black/5 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:hover:bg-white/5"
                     @click="handleViewCodexResetCredits(conn)"
                   >
-                    <span class="material-symbols-outlined text-[17px]">schedule</span>
+                    <AppIcon name="schedule" class="text-[17px]" />
                   </button>
                 </Tooltip>
               </template>
@@ -1034,7 +1010,7 @@ onBeforeUnmount(() => {
                     )
                   "
                 >
-                  <span class="material-symbols-outlined text-[18px]">bolt</span>
+                  <AppIcon name="bolt" class="text-[18px]" />
                 </button>
               </Tooltip>
 
@@ -1051,11 +1027,10 @@ onBeforeUnmount(() => {
                   class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
                   @click="refreshProvider(conn.id, conn.provider ?? '')"
                 >
-                  <span
-                    :class="`material-symbols-outlined text-[18px] text-text-muted ${loading[conn.id] ? 'animate-spin' : ''}`"
-                  >
-                    refresh
-                  </span>
+                  <AppIcon
+                    name="refresh"
+                    :class="`text-[18px] text-text-muted ${loading[conn.id] ? 'animate-spin' : ''}`"
+                  />
                 </button>
               </Tooltip>
               <Tooltip text="Edit connection">
@@ -1073,7 +1048,7 @@ onBeforeUnmount(() => {
                     showEditModal = true;
                   "
                 >
-                  <span class="material-symbols-outlined text-[18px]"> edit </span>
+                  <AppIcon name="edit" class="text-[18px]" />
                 </button>
               </Tooltip>
               <Tooltip text="Delete connection">
@@ -1088,11 +1063,7 @@ onBeforeUnmount(() => {
                   class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-red-500 transition-colors disabled:opacity-50"
                   @click="handleDeleteConnection(conn.id)"
                 >
-                  <span
-                    :class="`material-symbols-outlined text-[18px] ${deletingId === conn.id ? 'animate-pulse' : ''}`"
-                  >
-                    delete
-                  </span>
+                  <AppIcon name="delete" :class="`text-[18px] ${deletingId === conn.id ? 'animate-pulse' : ''}`" />
                 </button>
               </Tooltip>
               <div
@@ -1116,10 +1087,10 @@ onBeforeUnmount(() => {
 
         <div class="px-2 py-1.5">
           <div v-if="loading[conn.id]" class="text-center py-5 text-text-muted">
-            <span class="material-symbols-outlined text-[28px] animate-spin"> progress_activity </span>
+            <AppIcon name="progress_activity" class="text-[28px] animate-spin" />
           </div>
           <div v-else-if="errors[conn.id]" class="text-center py-5">
-            <span class="material-symbols-outlined text-[28px] text-red-500"> error </span>
+            <AppIcon name="error" class="text-[28px] text-red-500" />
             <p class="mt-1.5 text-xs text-text-muted">{{ errors[conn.id] }}</p>
           </div>
           <div v-else-if="quotaData[conn.id]?.message" class="text-center py-5">
@@ -1143,7 +1114,7 @@ onBeforeUnmount(() => {
             v-if="getHiddenQuotaRows(conn.provider ?? '', quotaData[conn.id]?.quotas || [], quotaVisibility).length > 0"
             class="mt-2 flex min-w-0 items-center gap-1 border-t border-black/5 pt-2 text-[10px] text-text-muted dark:border-white/5"
           >
-            <span class="material-symbols-outlined shrink-0 text-[14px]"> visibility_off </span>
+            <AppIcon name="visibility_off" class="shrink-0 text-[14px]" />
             <span class="shrink-0">Hidden:</span>
             <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap pb-2">
               <button
@@ -1215,7 +1186,7 @@ onBeforeUnmount(() => {
             aria-label="Previous accounts page"
             @click="page = Math.max(1, page - 1)"
           >
-            <span class="material-symbols-outlined text-[16px]"> chevron_left </span>
+            <AppIcon name="chevron_left" class="text-[16px]" />
           </button>
           <button
             type="button"
@@ -1226,7 +1197,7 @@ onBeforeUnmount(() => {
             aria-label="Next accounts page"
             @click="page = Math.min(pagination.totalPages, page + 1)"
           >
-            <span class="material-symbols-outlined text-[16px]"> chevron_right </span>
+            <AppIcon name="chevron_right" class="text-[16px]" />
           </button>
           <button
             type="button"
@@ -1287,7 +1258,7 @@ onBeforeUnmount(() => {
             aria-label="Close reset credit expiry modal"
             @click="resetCreditsState = null"
           >
-            <span class="material-symbols-outlined text-[18px]">close</span>
+            <AppIcon name="close" class="text-[18px]" />
           </button>
         </div>
 
@@ -1296,7 +1267,7 @@ onBeforeUnmount(() => {
             v-if="resetCreditsState.loading"
             class="flex items-center justify-center gap-2 py-10 text-sm text-text-muted"
           >
-            <span class="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>
+            <AppIcon name="progress_activity" class="animate-spin text-[20px]" />
             Loading reset credits...
           </div>
           <div

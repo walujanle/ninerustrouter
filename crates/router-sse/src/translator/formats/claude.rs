@@ -94,13 +94,13 @@ fn valid_block(block: &Map<String, Value>) -> bool {
 /// `normalizeMessageContent(msg)`: a bare content-block object becomes a
 /// one-block array and loses any client-placed `cache_control`.
 fn normalize_message_content(msg: &mut Value) {
-    let bare = msg.get("content").is_some_and(|c| c.is_object());
-    if !bare {
-        return;
+    if let Some(content) = msg.get_mut("content").filter(|v| v.is_object()) {
+        let mut block = content.take();
+        if let Some(obj) = block.as_object_mut() {
+            obj.shift_remove("cache_control");
+        }
+        *content = Value::Array(vec![block]);
     }
-    let mut block = msg["content"].as_object().cloned().unwrap_or_default();
-    block.shift_remove("cache_control");
-    msg["content"] = Value::Array(vec![Value::Object(block)]);
 }
 
 /// `countCacheControlBlocks(body)`.
@@ -128,6 +128,28 @@ fn count_cache_control_blocks(body: &Value) -> usize {
 
 fn has_cache_control(block: &Value) -> bool {
     block.get("cache_control").is_some_and(|c| !c.is_null())
+}
+
+static ANTHROPIC_AUTO_CACHE: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("NINERUSTROUTER_ANTHROPIC_AUTO_CACHE")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+});
+
+/// Preserve client breakpoints on the official API. Only add an automatic
+/// marker to an unmarked prompt to avoid a fifth slot or mixed-TTL conflict.
+pub(crate) fn prepare_native_anthropic_cache(body: &mut Value) -> bool {
+    apply_native_anthropic_cache(body, *ANTHROPIC_AUTO_CACHE)
+}
+
+fn apply_native_anthropic_cache(body: &mut Value, automatic: bool) -> bool {
+    if body.get("cache_control").is_some() || count_cache_control_blocks(body) != 0 {
+        return true;
+    }
+    if automatic && let Some(obj) = body.as_object_mut() {
+        obj.insert("cache_control".into(), json!({"type": "ephemeral"}));
+        return true;
+    }
+    false
 }
 
 /// Where a cache-control marker lives, so the head anchors can be identified
@@ -206,71 +228,52 @@ fn cap_cache_control_blocks(body: &mut Value) {
 }
 
 /// `fixToolUseOrdering(messages)`.
-pub fn fix_tool_use_ordering(messages: &[Value]) -> Vec<Value> {
+pub fn fix_tool_use_ordering(mut messages: Vec<Value>) -> Vec<Value> {
     if messages.len() <= 1 {
-        return messages.to_vec();
+        return messages;
     }
 
     // Pass 1: drop text blocks that follow a tool_use in an assistant message.
-    let mut pass1: Vec<Value> = Vec::with_capacity(messages.len());
-    for msg in messages {
+    for msg in &mut messages {
         if msg.get("role").and_then(Value::as_str) != Some(role::ASSISTANT) {
-            pass1.push(msg.clone());
             continue;
         }
-        let Some(content) = msg.get("content").and_then(Value::as_array) else {
-            pass1.push(msg.clone());
+        let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
             continue;
         };
-        let has_tool_use = content
-            .iter()
-            .any(|b| b.get("type").and_then(Value::as_str) == Some(claude_block::TOOL_USE));
-        if !has_tool_use {
-            pass1.push(msg.clone());
-            continue;
-        }
-        let mut new_content: Vec<Value> = Vec::with_capacity(content.len());
         let mut found_tool_use = false;
-        for block in content {
-            match block.get("type").and_then(Value::as_str) {
-                Some(claude_block::TOOL_USE) => {
-                    found_tool_use = true;
-                    new_content.push(block.clone());
-                }
-                Some(claude_block::THINKING) | Some(claude_block::REDACTED_THINKING) => {
-                    new_content.push(block.clone());
-                }
-                _ if !found_tool_use => new_content.push(block.clone()),
-                _ => {}
+        content.retain(|block| match block.get("type").and_then(Value::as_str) {
+            Some(claude_block::TOOL_USE) => {
+                found_tool_use = true;
+                true
             }
-        }
-        let mut m = msg.clone();
-        m["content"] = Value::Array(new_content);
-        pass1.push(m);
+            Some(claude_block::THINKING) | Some(claude_block::REDACTED_THINKING) => true,
+            _ => !found_tool_use,
+        });
     }
 
     // Pass 2: merge consecutive same-role messages, tool_result first.
-    let mut merged: Vec<Value> = Vec::with_capacity(pass1.len());
-    for msg in pass1 {
+    let mut merged: Vec<Value> = Vec::with_capacity(messages.len());
+    for mut msg in messages {
+        let msg_content = as_block_array(msg.get_mut("content").map(Value::take));
         let msg_role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
         let last_role = merged
             .last()
             .and_then(|m| m.get("role"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let msg_content = as_block_array(msg.get("content"));
         if !merged.is_empty()
             && last_role == msg_role
             && let Some(last) = merged.last_mut()
         {
-            let last_content = as_block_array(last.get("content"));
+            let last_content = as_block_array(last.get_mut("content").map(Value::take));
             let mut tool_results: Vec<Value> = Vec::new();
             let mut other: Vec<Value> = Vec::new();
-            for block in last_content.iter().chain(msg_content.iter()) {
+            for block in last_content.into_iter().chain(msg_content) {
                 if block.get("type").and_then(Value::as_str) == Some(claude_block::TOOL_RESULT) {
-                    tool_results.push(block.clone());
+                    tool_results.push(block);
                 } else {
-                    other.push(block.clone());
+                    other.push(block);
                 }
             }
             tool_results.extend(other);
@@ -278,7 +281,7 @@ pub fn fix_tool_use_ordering(messages: &[Value]) -> Vec<Value> {
         } else {
             let mut m = Map::new();
             m.insert("role".into(), json!(msg_role));
-            m.insert("content".into(), Value::Array(msg_content.to_vec()));
+            m.insert("content".into(), Value::Array(msg_content));
             merged.push(Value::Object(m));
         }
     }
@@ -286,12 +289,19 @@ pub fn fix_tool_use_ordering(messages: &[Value]) -> Vec<Value> {
 }
 
 /// `Array.isArray(c) ? c : [{type: "text", text: c}]`.
-fn as_block_array(content: Option<&Value>) -> Vec<Value> {
+fn as_block_array(content: Option<Value>) -> Vec<Value> {
     match content {
-        Some(Value::Array(a)) => a.clone(),
-        Some(Value::String(s)) => vec![json!({"type": claude_block::TEXT, "text": s})],
+        Some(Value::Array(a)) => a,
+        Some(Value::String(s)) => vec![text_block(s)],
         _ => Vec::new(),
     }
+}
+
+fn text_block(text: String) -> Value {
+    let mut block = Map::new();
+    block.insert("type".into(), json!(claude_block::TEXT));
+    block.insert("text".into(), Value::String(text));
+    Value::Object(block)
 }
 
 /// `buildThinkingPlaceholder(provider)`.
@@ -367,15 +377,19 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
     }
 
     // 4. Fold mid-conversation system messages into the neighbouring turn.
-    if let Some(messages) = body.get("messages").and_then(Value::as_array).cloned() {
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
+        && messages
+            .iter()
+            .any(|m| m.get("role").and_then(Value::as_str) == Some(role::SYSTEM))
+    {
         let mut out: Vec<Value> = Vec::with_capacity(messages.len());
-        for msg in messages {
+        for mut msg in std::mem::take(messages) {
             if msg.get("role").and_then(Value::as_str) != Some(role::SYSTEM) {
                 out.push(msg);
                 continue;
             }
-            let text = match msg.get("content") {
-                Some(Value::String(s)) => s.clone(),
+            let text = match msg.get_mut("content").map(Value::take) {
+                Some(Value::String(s)) => s,
                 Some(Value::Array(blocks)) => blocks
                     .iter()
                     .map(|b| match b {
@@ -394,27 +408,24 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
                 continue;
             }
 
-            let block = json!({"type": claude_block::TEXT, "text": text});
+            let block = text_block(text);
             let prev_is_user = out
                 .last()
                 .and_then(|m| m.get("role"))
                 .and_then(Value::as_str)
                 == Some(role::USER);
             if prev_is_user && let Some(prev) = out.last_mut() {
-                let mut content: Vec<Value> = match prev.get("content") {
-                    Some(Value::String(s)) => {
-                        vec![json!({"type": claude_block::TEXT, "text": s})]
-                    }
-                    Some(Value::Array(a)) => a.clone(),
-                    _ => Vec::new(),
-                };
+                let mut content = as_block_array(prev.get_mut("content").map(Value::take));
                 content.push(block);
                 prev["content"] = Value::Array(content);
                 continue;
             }
-            out.push(json!({"role": role::USER, "content": [block]}));
+            let mut user = Map::new();
+            user.insert("role".into(), json!(role::USER));
+            user.insert("content".into(), Value::Array(vec![block]));
+            out.push(Value::Object(user));
         }
-        body["messages"] = Value::Array(out);
+        *messages = out;
     }
 
     // 5. Drop foreign thinking signatures and foreign server_tool_use ids.
@@ -429,13 +440,12 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
             if msg.get("role").and_then(Value::as_str) != Some(role::ASSISTANT) {
                 continue;
             }
-            let Some(content) = msg.get("content").and_then(Value::as_array).cloned() else {
+            let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
             let mut has_tool_use = false;
             let mut has_kept_thinking = false;
-            let mut kept: Vec<Value> = Vec::with_capacity(content.len());
-            for block in content {
+            content.retain(|block| {
                 let block_type = block
                     .get("type")
                     .and_then(Value::as_str)
@@ -445,27 +455,26 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
                 {
                     if is_valid_claude_signature(block.get("signature").and_then(Value::as_str)) {
                         has_kept_thinking = true;
-                        kept.push(block);
+                        return true;
                     }
-                    continue;
+                    return false;
                 }
-                if has_foreign_server_tool_use_id(&block) {
+                if has_foreign_server_tool_use_id(block) {
                     if let Some(id) = block.get("id")
                         && !id.is_null()
                     {
                         dropped_server_tool_use_ids.insert(value_to_string(id));
                     }
-                    continue;
+                    return false;
                 }
                 if block_type == claude_block::TOOL_USE {
                     has_tool_use = true;
                 }
-                kept.push(block);
-            }
+                true
+            });
             if thinking_enabled && !has_kept_thinking && has_tool_use {
-                kept.insert(0, build_thinking_placeholder(Some("claude")));
+                content.insert(0, build_thinking_placeholder(Some("claude")));
             }
-            msg["content"] = Value::Array(kept);
         }
     }
 
@@ -474,63 +483,42 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
         && let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
     {
         for msg in messages.iter_mut() {
-            let Some(content) = msg.get("content").and_then(Value::as_array).cloned() else {
+            let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
-            let kept: Vec<Value> = content
-                .into_iter()
-                .filter(|block| {
-                    let t = block
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let is_result =
-                        t == claude_block::TOOL_RESULT || t == claude_block::WEB_SEARCH_TOOL_RESULT;
-                    let id = block
-                        .get("tool_use_id")
-                        .map(value_to_string)
-                        .unwrap_or_default();
-                    !(is_result && dropped_server_tool_use_ids.contains(&id))
-                })
-                .collect();
-            msg["content"] = Value::Array(kept);
+            content.retain(|block| {
+                let t = block
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let is_result =
+                    t == claude_block::TOOL_RESULT || t == claude_block::WEB_SEARCH_TOOL_RESULT;
+                let id = block
+                    .get("tool_use_id")
+                    .map(value_to_string)
+                    .unwrap_or_default();
+                !(is_result && dropped_server_tool_use_ids.contains(&id))
+            });
         }
     }
 
     // 6. Drop empty text blocks and any message left with no content.
-    if let Some(messages) = body.get("messages").and_then(Value::as_array).cloned() {
-        let mut out: Vec<Value> = Vec::with_capacity(messages.len());
-        for mut msg in messages {
-            match msg.get("content") {
-                Some(Value::String(s)) => {
-                    if s.trim().is_empty() {
-                        continue;
-                    }
-                    out.push(msg);
-                }
-                Some(Value::Array(blocks)) => {
-                    let filtered: Vec<Value> = blocks
-                        .iter()
-                        .filter(|b| {
-                            !(b.get("type").and_then(Value::as_str) == Some(claude_block::TEXT)
-                                && b.get("text")
-                                    .map(value_to_string)
-                                    .unwrap_or_default()
-                                    .trim()
-                                    .is_empty())
-                        })
-                        .cloned()
-                        .collect();
-                    if filtered.is_empty() {
-                        continue;
-                    }
-                    msg["content"] = Value::Array(filtered);
-                    out.push(msg);
-                }
-                _ => out.push(msg),
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.retain_mut(|msg| match msg.get_mut("content") {
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            Some(Value::Array(blocks)) => {
+                blocks.retain(|b| {
+                    !(b.get("type").and_then(Value::as_str) == Some(claude_block::TEXT)
+                        && b.get("text").is_none_or(|text| match text {
+                            Value::Null => true,
+                            Value::String(text) => text.trim().is_empty(),
+                            _ => false,
+                        }))
+                });
+                !blocks.is_empty()
             }
-        }
-        body["messages"] = Value::Array(out);
+            _ => true,
+        });
     }
 }
 
@@ -731,12 +719,14 @@ pub struct PrepareClaudeArgs<'a> {
     /// reach the same lookups.
     pub raw_headers: Option<&'a std::collections::HashMap<String, String>>,
     pub session_id: Option<&'a str>,
+    pub preserve_cache_control: bool,
 }
 
 /// `prepareClaudeRequest(body, provider, apiKey, connectionId, rawHeaders,
 /// sessionId)`, in place.
 pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
     let provider = args.provider;
+    let preserve_cache = args.preserve_cache_control;
 
     // Claude Code puts a `context_management` block in every request. Only
     // Anthropic accepts it; a gateway fronting another engine answers 400
@@ -785,36 +775,32 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
     }
 
     // 1. System: drop every cache_control, re-anchor the last block at 1h.
-    if let Some(system) = body.get("system").and_then(Value::as_array).cloned() {
+    if !preserve_cache && let Some(system) = body.get_mut("system").and_then(Value::as_array_mut) {
         let last = system.len().checked_sub(1);
-        let mapped: Vec<Value> = system
-            .into_iter()
-            .enumerate()
-            .map(|(i, block)| {
-                let mut b = block;
-                if let Some(obj) = b.as_object_mut() {
-                    obj.shift_remove("cache_control");
-                    if Some(i) == last {
-                        obj.insert(
-                            "cache_control".into(),
-                            json!({"type": "ephemeral", "ttl": "1h"}),
-                        );
-                    }
+        for (i, block) in system.iter_mut().enumerate() {
+            if let Some(obj) = block.as_object_mut() {
+                obj.shift_remove("cache_control");
+                if Some(i) == last {
+                    obj.insert(
+                        "cache_control".into(),
+                        json!({"type": "ephemeral", "ttl": "1h"}),
+                    );
                 }
-                b
-            })
-            .collect();
-        body["system"] = Value::Array(mapped);
+            }
+        }
     }
 
     // 2. Messages.
-    if let Some(messages) = body.get("messages").and_then(Value::as_array).cloned() {
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        let mut messages = std::mem::take(messages);
         let len = messages.len();
-        let mut filtered: Vec<Value> = Vec::with_capacity(len);
-        for (i, msg) in messages.into_iter().enumerate() {
-            let mut msg = msg;
-            normalize_message_content(&mut msg);
-            if let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) {
+        let mut i = 0;
+        messages.retain_mut(|msg| {
+            i += 1;
+            normalize_message_content(msg);
+            if !preserve_cache
+                && let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut)
+            {
                 for block in content.iter_mut() {
                     if let Some(obj) = block.as_object_mut() {
                         obj.shift_remove("cache_control");
@@ -822,14 +808,10 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                 }
             }
             let is_final_assistant =
-                i == len - 1 && msg.get("role").and_then(Value::as_str) == Some(role::ASSISTANT);
-            if is_final_assistant || has_valid_content(&msg) {
-                filtered.push(msg);
-            }
-        }
-
-        filtered = fix_tool_use_ordering(&filtered);
-        body["messages"] = Value::Array(filtered.clone());
+                i == len && msg.get("role").and_then(Value::as_str) == Some(role::ASSISTANT);
+            is_final_assistant || has_valid_content(msg)
+        });
+        let mut filtered = fix_tool_use_ordering(messages);
 
         let last_is_user = filtered
             .last()
@@ -851,19 +833,20 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                 || (deep_seek_served && thinking_type == Some("adaptive")));
 
         let mut last_assistant_processed = false;
-        let mut filtered = filtered;
+        let handle_thinking = handles_thinking_blocks(provider) || deep_seek_served;
         for msg in filtered.iter_mut().rev() {
             if msg.get("role").and_then(Value::as_str) != Some(role::ASSISTANT) {
                 continue;
             }
-            let Some(content) = msg.get("content").and_then(Value::as_array).cloned() else {
+            let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
-            if !content.is_empty()
+            if !preserve_cache
+                && !handle_thinking
+                && !content.is_empty()
                 && !last_assistant_processed
-                && let Some(content_mut) = msg.get_mut("content").and_then(Value::as_array_mut)
             {
-                for block in content_mut.iter_mut().rev() {
+                for block in content.iter_mut().rev() {
                     let t = block
                         .get("type")
                         .and_then(Value::as_str)
@@ -878,11 +861,10 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                 last_assistant_processed = true;
             }
 
-            if handles_thinking_blocks(provider) || deep_seek_served {
+            if handle_thinking {
                 let mut has_tool_use = false;
                 let mut has_kept_thinking = false;
-                let mut kept: Vec<Value> = Vec::with_capacity(content.len());
-                for block in content {
+                content.retain_mut(|block| {
                     let t = block
                         .get("type")
                         .and_then(Value::as_str)
@@ -890,7 +872,6 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                     let is_thinking =
                         t == claude_block::THINKING || t == claude_block::REDACTED_THINKING;
                     if is_thinking {
-                        let mut block = block;
                         // An empty thinking block is rejected outright by the
                         // Messages API ("each thinking block must contain
                         // non-whitespace thinking"), and a signature does not
@@ -900,35 +881,30 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                             .and_then(Value::as_str)
                             .is_none_or(|t| t.trim().is_empty())
                         {
-                            continue;
+                            return false;
                         }
-                        if deep_seek_served {
-                            has_kept_thinking = true;
-                            kept.push(block);
-                        } else {
+                        if !deep_seek_served {
                             block["signature"] = json!(DEFAULT_THINKING_CLAUDE_SIGNATURE);
-                            has_kept_thinking = true;
-                            kept.push(block);
                         }
-                        continue;
+                        has_kept_thinking = true;
+                        return true;
                     }
                     if t == claude_block::TOOL_USE {
                         has_tool_use = true;
                     }
-                    kept.push(block);
-                }
+                    true
+                });
                 if thinking_enabled && !has_kept_thinking && has_tool_use {
-                    kept.insert(0, build_thinking_placeholder(provider));
+                    content.insert(0, build_thinking_placeholder(provider));
                 }
-                msg["content"] = Value::Array(kept);
             }
         }
         body["messages"] = Value::Array(filtered);
     }
 
     // 3. Tools.
-    if let Some(tools) = body.get("tools").and_then(Value::as_array).cloned() {
-        let mut tools = tools;
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        let mut tools = std::mem::take(tools);
         let supported_types = transport_quirk(provider, "claudeSupportedToolTypes")
             .and_then(Value::as_array)
             .cloned();
@@ -969,23 +945,20 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
             .collect();
 
         let last_cacheable = last_cacheable_tool_index_slice(&tools);
-        tools = tools
-            .into_iter()
-            .enumerate()
-            .map(|(i, tool)| {
-                let mut t = tool;
-                if let Some(obj) = t.as_object_mut() {
-                    obj.shift_remove("cache_control");
-                    if Some(i) == last_cacheable {
-                        obj.insert(
-                            "cache_control".into(),
-                            json!({"type": "ephemeral", "ttl": "1h"}),
-                        );
-                    }
+        for (i, tool) in tools.iter_mut().enumerate() {
+            let deferred = tool.get("defer_loading").and_then(Value::as_bool) == Some(true);
+            if (!preserve_cache || deferred)
+                && let Some(obj) = tool.as_object_mut()
+            {
+                obj.shift_remove("cache_control");
+                if Some(i) == last_cacheable {
+                    obj.insert(
+                        "cache_control".into(),
+                        json!({"type": "ephemeral", "ttl": "1h"}),
+                    );
                 }
-                t
-            })
-            .collect();
+            }
+        }
 
         if tools.is_empty() {
             if let Some(obj) = body.as_object_mut() {
@@ -1041,6 +1014,31 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    #[test]
+    fn official_cache_policy_preserves_client_ttls_and_opt_in() {
+        let control = json!({"type": "ephemeral", "ttl": "1h"});
+        let mut explicit =
+            json!({"system": [{"type": "text", "text": "instructions", "cache_control": control}]});
+        assert!(apply_native_anthropic_cache(&mut explicit, true));
+        assert!(explicit.get("cache_control").is_none());
+        prepare_claude_request(
+            &mut explicit,
+            &PrepareClaudeArgs {
+                preserve_cache_control: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(explicit["system"][0]["cache_control"], control);
+
+        let mut unmarked = json!({"messages": [{"role": "user", "content": "hello"}]});
+        assert!(!apply_native_anthropic_cache(&mut unmarked, false));
+        assert!(apply_native_anthropic_cache(&mut unmarked, true));
+        assert_eq!(unmarked["cache_control"], json!({"type": "ephemeral"}));
+        let mut opted_out = json!({"cache_control": null});
+        assert!(apply_native_anthropic_cache(&mut opted_out, true));
+        assert_eq!(opted_out["cache_control"], Value::Null);
+    }
+
     fn args<'a>(headers: &'a HashMap<String, String>) -> PrepareClaudeArgs<'a> {
         PrepareClaudeArgs {
             raw_headers: Some(headers),
@@ -1086,7 +1084,7 @@ mod tests {
             {"role": "user", "content": [{"type": "text", "text": "u1"}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]},
         ]);
-        let out = fix_tool_use_ordering(messages.as_array().unwrap());
+        let out = fix_tool_use_ordering(messages.as_array().unwrap().to_vec());
         assert_eq!(out.len(), 2, "two user messages merge");
         let assistant_content = out[0]["content"].as_array().unwrap();
         assert_eq!(assistant_content.len(), 2);

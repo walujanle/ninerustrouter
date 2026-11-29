@@ -176,9 +176,11 @@ function handleCancelUpdate() {
         )"
         @click="close"
       >
-        <span :class="cn('material-symbols-outlined text-[18px]', isActive(item.href) ? 'fill-1' : 'group-hover:text-primary transition-colors')">
-          {{ item.icon }}
-        </span>
+        <AppIcon
+          :name="item.icon"
+          class="text-[18px]"
+          :class="isActive(item.href) ? 'stroke-[2.5]' : 'group-hover:text-primary transition-colors'"
+        />
         <span class="text-[13px] font-medium">{{ item.label }}</span>
       </RouterLink>
 
@@ -195,7 +197,7 @@ function handleCancelUpdate() {
           )"
           @click="mediaOpen = !mediaOpen"
         >
-          <span class="material-symbols-outlined text-[18px]">perm_media</span>
+          <AppIcon name="perm_media" class="text-[18px]" />
           <span class="text-[13px] font-medium flex-1 text-left">Media Providers</span>
           <span
             v-if="hasNewMediaKind"
@@ -203,12 +205,11 @@ function handleCancelUpdate() {
           >
             NEW
           </span>
-          <span
-            class="material-symbols-outlined text-[14px] transition-transform"
+          <AppIcon
+            name="expand_more"
+            class="text-[14px] transition-transform"
             :style="{ transform: mediaOpen ? 'rotate(180deg)' : 'rotate(0deg)' }"
-          >
-            expand_more
-          </span>
+          />
         </button>
         <div v-if="mediaOpen" class="pl-4">
           <RouterLink
@@ -223,7 +224,7 @@ function handleCancelUpdate() {
             )"
             @click="close"
           >
-            <span class="material-symbols-outlined text-[16px]">{{ kind.icon }}</span>
+            <AppIcon :name="kind.icon" class="text-[16px]" />
             <span class="text-sm">{{ kind.label }}</span>
             <span
               v-if="kind.isNew"
@@ -242,7 +243,7 @@ function handleCancelUpdate() {
             )"
             @click="close"
           >
-            <span class="material-symbols-outlined text-[16px]">{{ COMBINED_WEB_ITEM.icon }}</span>
+            <AppIcon :name="COMBINED_WEB_ITEM.icon" class="text-[16px]" />
             <span class="text-sm">{{ COMBINED_WEB_ITEM.label }}</span>
           </RouterLink>
         </div>
@@ -257,9 +258,11 @@ function handleCancelUpdate() {
           )"
           @click="close"
         >
-          <span :class="cn('material-symbols-outlined text-[18px]', isActive(item.href) ? 'fill-1' : 'group-hover:text-primary transition-colors')">
-            {{ item.icon }}
-          </span>
+          <AppIcon
+            :name="item.icon"
+            class="text-[18px]"
+            :class="isActive(item.href) ? 'stroke-[2.5]' : 'group-hover:text-primary transition-colors'"
+          />
           <span class="text-[13px] font-medium">{{ item.label }}</span>
         </RouterLink>
 
@@ -273,9 +276,11 @@ function handleCancelUpdate() {
           )"
           @click="close"
         >
-          <span :class="cn('material-symbols-outlined text-[18px]', isActive(item.href) ? 'fill-1' : 'group-hover:text-primary transition-colors')">
-            {{ item.icon }}
-          </span>
+          <AppIcon
+            :name="item.icon"
+            class="text-[18px]"
+            :class="isActive(item.href) ? 'stroke-[2.5]' : 'group-hover:text-primary transition-colors'"
+          />
           <span class="text-[13px] font-medium">{{ item.label }}</span>
         </RouterLink>
 
@@ -287,9 +292,11 @@ function handleCancelUpdate() {
           )"
           @click="close"
         >
-          <span :class="cn('material-symbols-outlined text-[18px]', isActive('/dashboard/profile') ? 'fill-1' : 'group-hover:text-primary transition-colors')">
-            settings
-          </span>
+          <AppIcon
+            name="settings"
+            class="text-[18px]"
+            :class="isActive('/dashboard/profile') ? 'stroke-[2.5]' : 'group-hover:text-primary transition-colors'"
+          />
           <span class="text-[13px] font-medium">Settings</span>
         </RouterLink>
       </div>
@@ -311,7 +318,7 @@ function handleCancelUpdate() {
     <div class="w-full max-w-lg rounded-xl bg-neutral-900/95 border border-white/10 p-6 text-white">
       <div class="flex items-center gap-3 mb-4">
         <div class="flex items-center justify-center size-11 rounded-full bg-amber-500/20 text-amber-400">
-          <span class="material-symbols-outlined text-[24px]">download</span>
+          <AppIcon name="download" class="text-[24px]" />
         </div>
         <div>
           <h2 class="text-lg font-semibold">Update NineRustRouter{{ updateInfo?.latestVersion ? ` to v${updateInfo.latestVersion}` : "" }}</h2>

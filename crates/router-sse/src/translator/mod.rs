@@ -301,6 +301,10 @@ pub fn translate_request(
     }
 
     if args.target_format == formats::CLAUDE {
+        let preserve_cache_control = args.provider.is_some_and(|provider| {
+            crate::executors::default::uses_anthropic_messages_api(provider, credentials)
+                && crate::translator::formats::claude::prepare_native_anthropic_cache(&mut body)
+        });
         prepare_claude_request(
             &mut body,
             &PrepareClaudeArgs {
@@ -309,6 +313,7 @@ pub fn translate_request(
                 connection_id: args.connection_id,
                 raw_headers: Some(&credentials.raw_headers),
                 session_id: Some(&client_session_id),
+                preserve_cache_control,
             },
         );
     }
@@ -335,13 +340,9 @@ pub fn translate_response(
     chunk: &Value,
     state: &mut ResponseState,
 ) -> TranslatedResponse {
-    // Cloned: the response translators take `state` mutably, so a borrow of
-    // `state.tool_name_map` cannot span the calls below.
-    let map = state.tool_name_map.clone();
-
     if source_format == target_format {
         let mut c = chunk.clone();
-        restore_tool_names(&mut c, map.as_ref());
+        restore_tool_names(&mut c, state.tool_name_map.as_ref());
         return TranslatedResponse {
             chunks: vec![c],
             openai_intermediate: None,
@@ -351,7 +352,7 @@ pub fn translate_response(
     if let Some(direct) = registry().response_fn(target_format, source_format) {
         let mut results = direct(chunk, state);
         for r in results.iter_mut() {
-            restore_tool_names(r, map.as_ref());
+            restore_tool_names(r, state.tool_name_map.as_ref());
         }
         return TranslatedResponse {
             chunks: results,
@@ -380,7 +381,7 @@ pub fn translate_response(
     }
 
     for r in results.iter_mut() {
-        restore_tool_names(r, map.as_ref());
+        restore_tool_names(r, state.tool_name_map.as_ref());
     }
 
     // The intermediate is only meaningful when both ends are non-OpenAI.

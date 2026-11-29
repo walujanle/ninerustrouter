@@ -2,7 +2,7 @@
 
 `web/` is a Vue 3 + Vite single-page app: vue-router in history mode, Pinia for state, Tailwind v4 for styling, Biome for lint and format, and a fetch wrapper in `src/utils/api.ts`. It is client-rendered end to end — every page is a component that fetches from the Rust API on mount. The release build embeds `web/dist` into the binary (see Serving).
 
-For orientation: 105 `.vue` files — 71 under `src/views`, 33 under `src/components`, plus `App.vue` — 5 Pinia stores, and a 753-line `src/style.css`.
+For orientation: 105 `.vue` files — 71 under `src/views`, 33 under `src/components`, plus `App.vue` — and 5 Pinia stores.
 
 ## Libraries
 
@@ -13,7 +13,7 @@ For orientation: 105 `.vue` files — 71 under `src/views`, 33 under `src/compon
 | `vue-chartjs` ^5 + `chart.js` ^4 | 3 charts (`UsageChart`, `TopModelsChart`, `ProviderBarChart`) |
 | `@vue-flow/core` ^1 | `ProviderTopology`, `UsageStats` |
 | `vue-draggable-plus` ^0.6 | `ComboFormModal` |
-| `material-symbols` ^0.47.5 | icon font (CSS + woff2 only) |
+| `@lucide/vue` ^1 | inline SVG icons |
 
 ## Library notes
 
@@ -27,13 +27,14 @@ For orientation: 105 `.vue` files — 71 under `src/views`, 33 under `src/compon
 
 **`vite.config.ts`**: `resolve.alias` maps `@` → `src`, and `server.proxy` maps `/api` and `/v1` to `http://localhost:20129` for `vite dev`. The release build is embedded into that same server, so production needs no proxy. A `htmlOneLine` plugin's `transformIndexHtml` post hook emits `dist/index.html` on one line: it masks the `<script>`/`<style>` bodies, collapses every other run of whitespace, drops comments, folds the inline scripts through rolldown's `minifySync` (the same oxc pass Vite runs on the bundles, so newlines inside JS fold without breaking automatic semicolon insertion), then restores the blocks. Vite minifies the JS and CSS but writes the entry HTML verbatim, so without this the comments and 76 newlines ship.
 
-**`index.html`**: the app shell. It carries the pre-paint theme script, the fonts-loaded script, and a `<noscript>` fallback that says the dashboard needs JS while `/v1/*` keeps working without a browser.
+**`index.html`** is the app shell. It carries the pre-paint theme script and a `<noscript>` fallback that says the dashboard needs JS while `/v1/*` keeps working without a browser.
 
 The pre-paint script does `JSON.parse(localStorage.getItem('theme')).state.theme` and mirrors the `dark` class it finds. The Pinia theme store (`src/stores/theme.ts`) writes that exact `{state:{theme}}` envelope, so the two must change together. Getting this wrong flashes the wrong theme on every reload.
 
-**`src/style.css`**: the whole stylesheet, 753 lines. `@import "tailwindcss" source("../")` sets the Tailwind scan base to `web/`. Getting this wrong produces an empty utility sheet and a completely unstyled app **that still builds successfully**. Silent failure, high blast radius.
+**`src/style.css`** holds the global stylesheet. `@import "tailwindcss" source("../")` sets the Tailwind scan base to `web/`. Getting this wrong produces an empty utility sheet and a completely unstyled app **that still builds successfully**. Silent failure, high blast radius.
 
-**`main.ts`**: loads the registry store, initialises the theme, then mounts the app with Pinia and the router.
+**`main.ts`**: initialises the theme and mounts the app with Pinia and the router. The first dashboard
+navigation loads the registry and checks the session in parallel. Public pages can render immediately.
 
 **`npm run build` is the whole frontend gate**, in order: `vue-tsc -b`, then `biome check`, then `vite build`. Biome runs `check`, never `--write`, so a release build cannot rewrite source files or leave the working tree dirty.
 
@@ -45,19 +46,22 @@ Verified against the installed 2.5.14 binary: `biome format --stdin-file-path=x.
 
 ## API client (`src/utils/api.ts`)
 
-Every dashboard fetch goes through this wrapper. Four behaviours matter:
+The wrapper provides shared GETs, request timeouts and consistent error handling.
 
 - **A 30 s default timeout** via an `AbortController` (overridable per request). The router guard
   awaits a probe on every `/dashboard/*` navigation, so a backend that accepts the socket and stalls
   would otherwise blank the SPA with no error and no recovery.
 - **The body is read as text and then parsed.** A non-JSON body (an HTML error page from a proxy)
   becomes `{ error: text }` rather than throwing inside `response.json()`.
-- **Concurrent identical GETs share one in-flight request** (`inflight` map). A layout and its page
-  mounting in the same tick otherwise fire the same call twice and the second response races the
-  first.
-- **A GET may opt into a TTL cache** with `cacheMs`; `invalidateCache(prefix)` drops entries after a
-  mutation. The router guard caches `/api/settings/require-login` for 30 s; `/api/auth/status` is
-  deliberately uncached so a logout is seen on the next navigation.
+- **Plain GETs share one in-flight request** per URL. Requests with their own options, including an
+  `AbortSignal`, are independent. The timeout and caller cancellation both release the fetch.
+- **The browser revalidates the static registry using an ETag.** Pinia holds one raw registry snapshot
+  for dashboard pages in the current document. The session endpoint uses `no-store`.
+
+The dashboard shares one sidebar across screen sizes. The usage route loads its Overview and Logs
+tabs on demand. Overview closes its SSE connection on exit and aborts old queries when the reporting
+period changes. Logs allow one poll at a time, pause scheduled polls while the tab is hidden, and
+abort a pending request on exit. OAuth poll timers, ports and listeners follow the open modal.
 
 ## Overlay stack (`src/utils/overlayStack.ts`)
 
@@ -111,7 +115,10 @@ Six views carry most of the frontend complexity; budget accordingly before touch
 
 ## Client-side constants coupling
 
-The provider registry is served once by `GET /api/registry` and installed into `useRegistryStore` at boot, before the router mounts. The payload is `providers` (four category maps: `free`, `freeTier`, `oauth`, `apikey`), `mediaProviderKinds`, `usageSupportedProviders`, `usageApikeyProviders`, `providerModels` and `providerIdToAlias`. Every consumer reads those tables synchronously off the store: `src/constants/providers.ts` and `src/constants/models.ts` are thin accessors over it, and there is no compile-time copy client-side. The store is the single source of truth for provider lists, model lists and aliases — add a field to the registry response, not to a client constant.
+The dashboard guard loads `GET /api/registry` into `useRegistryStore` before dashboard components
+mount. The payload contains the provider categories, media kinds, usage provider IDs, model tables
+and aliases. `src/constants/providers.ts` and `src/constants/models.ts` read these tables synchronously
+from the store.
 
 `ProvidersPage` renders one section per category that has entries — Free, Free Tier, OAuth and API
 Key. A category the page does not render is a provider no user can reach, so a new category needs a
@@ -131,7 +138,9 @@ User-visible strings read "NineRustRouter": the page title, the sidebar/login/la
 
 ## Auth boundary
 
-Client-side route guards are cosmetic. The Rust backend owns the 401 and the redirect to `/login`; the Vue `beforeEach` guard in `src/router/index.ts` only mirrors that decision so the SPA does not flash a dashboard it cannot populate. A `/dashboard/*` navigation probes `GET /api/settings/require-login` (cached 30s) and then `GET /api/auth/status`. This is a security boundary, not a frontend detail.
+The Rust backend owns the authorization decision. The Vue guard mirrors it using
+`GET /api/auth/status`, which supplies both the login requirement and the session state for each
+dashboard navigation.
 
 ## Static assets
 
@@ -143,7 +152,10 @@ Client-side route guards are cosmetic. The Rust backend owns the 401 and the red
 
 ## Serving
 
-`vite build` → `dist/`, embedded into the Rust binary with `rust-embed` and served from the axum router on 20129 (`crates/router-server/src/static_assets.rs`). Route order: register `/api/*`, `/v1/*`, `/v1beta/*`, `/codex`, `/responses`, `/systemone` first, then a fallback serving the embedded asset by path with an `index.html` fallback for non-file paths, so client routes like `/dashboard/providers/abc` survive a hard refresh. Hashed assets under `assets/` are immutable, unhashed files get a day, and `index.html` is `no-cache`.
+`vite build` produces `dist/`, which the Rust binary embeds and serves on 20129. Frontend routes
+fall back to `index.html`, and missing bundles under `assets/` return 404. Hashed assets are
+immutable, unhashed files get a day, and `index.html` is revalidated with an ETag. Embedded file
+responses share the binary's static bytes.
 
 **The dashboard is kept out of search indexes.** `index.html` carries
 `<meta name="robots" content="noindex, nofollow">` and `public/robots.txt` is
@@ -152,13 +164,15 @@ not discoverable. Both are needed: the meta tag covers a page that is linked
 directly, the robots file covers a crawl that starts at the root. Do not remove
 either as part of an SEO pass.
 
-`web/dist` is ~5.5 MB. The Material Symbols variable woff2 (`dist/assets/material-symbols-outlined-*.woff2`) is 4.0 MB, about 72% of it. The rest is ~1.2 MB JS, ~121 KB CSS, ~300 KB provider icons, ~72 KB fonts. The icon font is the one lever left: a subsetted build (only the ligature glyphs the app names) would cut most of the payload, at the cost of a build step to regenerate it when an icon is added.
-
 Use `vite dev` with `server.proxy` during development; the Rust rebuild loop is far slower than HMR.
 
-## Material Symbols
+## Icons
 
-Icons are font ligatures. They are hidden until the font loads via `opacity:0` plus a `.fonts-loaded` class toggled by an inline script in `index.html` that calls `document.fonts.load('24px "Material Symbols Outlined"')` with a 3s timeout. If the font fails, every icon in the app is invisible and the script has no error surface — keep the timeout and verify the font ships. `material-symbols/outlined.css` is imported from the JS entry (`main.ts`), not `@import`'d in CSS.
+`AppIcon` renders inline Lucide SVGs and maps the names used by UI components and the provider
+registry. Import new glyphs by name in `src/components/ui/AppIcon.ts` to keep the bundle scoped to
+the icons the app uses. The SVG is decorative and uses the caller's text color and size.
+Give icon-only buttons and links accessible names. The Lucide and Feather licenses ship in
+`public/LICENSE-lucide.txt`.
 
 ## Accessibility
 

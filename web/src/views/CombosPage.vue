@@ -330,7 +330,7 @@ function onConfirmAction() {
     <Card v-if="combos.length === 0">
       <div class="text-center py-12">
         <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary mb-4">
-          <span class="material-symbols-outlined text-[32px]">layers</span>
+          <AppIcon name="layers" class="text-[32px]" />
         </div>
         <p class="text-text-main font-medium mb-1">No combos yet</p>
         <p class="text-sm text-text-muted mb-4">Create model combos with fallback support</p>

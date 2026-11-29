@@ -34,7 +34,7 @@ const { copied, copy } = useCopyToClipboard(2000);
             skill.isEntry ? 'bg-primary text-white' : 'bg-primary/10 text-primary',
           ]"
         >
-          <span class="material-symbols-outlined text-[18px]">{{ skill.icon }}</span>
+          <AppIcon :name="skill.icon" class="text-[18px]" />
         </div>
 
         <div class="min-w-0 flex-1">
@@ -53,7 +53,7 @@ const { copied, copy } = useCopyToClipboard(2000);
             class="text-[11px] text-text-muted hover:text-primary mt-1 inline-flex items-center gap-1 break-all"
           >
             {{ getSkillUrl(skill.id) }}
-            <span class="material-symbols-outlined text-[12px]">open_in_new</span>
+            <AppIcon name="open_in_new" class="text-[12px]" />
           </a>
         </div>
 
@@ -63,9 +63,7 @@ const { copied, copy } = useCopyToClipboard(2000);
           class="px-2 py-1 rounded-md bg-primary text-white text-[11px] font-medium hover:bg-primary/90 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
           @click="copy(getSkillUrl(skill.id), skill.id)"
         >
-          <span class="material-symbols-outlined text-[12px]">
-            {{ copied === skill.id ? "check" : "content_copy" }}
-          </span>
+          <AppIcon :name="copied === skill.id ? 'check' : 'content_copy'" class="text-[12px]" />
           {{ copied === skill.id ? "Copied!" : "Copy link" }}
         </button>
       </div>

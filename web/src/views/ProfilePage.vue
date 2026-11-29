@@ -487,7 +487,7 @@ async function handleLogout(): Promise<void> {
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
           <div class="flex items-center gap-3 sm:gap-4">
             <div class="size-10 sm:size-12 rounded-lg bg-green-500/10 text-green-500 flex items-center justify-center shrink-0">
-              <span class="material-symbols-outlined text-xl sm:text-2xl">computer</span>
+              <AppIcon name="computer" class="text-xl sm:text-2xl" />
             </div>
             <div>
               <h2 class="text-lg sm:text-xl font-semibold">Local Mode</h2>
@@ -507,9 +507,10 @@ async function handleLogout(): Promise<void> {
               )"
               @click="setTheme(option)"
             >
-              <span class="material-symbols-outlined text-[18px]">
-                {{ option === "light" ? "light_mode" : option === "dark" ? "dark_mode" : "contrast" }}
-              </span>
+              <AppIcon
+                :name="option === 'light' ? 'light_mode' : option === 'dark' ? 'dark_mode' : 'contrast'"
+                class="text-[18px]"
+              />
               <span class="capitalize text-xs sm:text-sm">{{ option }}</span>
             </button>
           </div>
@@ -570,7 +571,7 @@ async function handleLogout(): Promise<void> {
       <Card>
         <div class="flex items-center gap-3 mb-4">
           <div class="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
-            <span class="material-symbols-outlined text-[20px]">shield</span>
+            <AppIcon name="shield" class="text-[20px]" />
           </div>
           <h3 class="text-base sm:text-lg font-semibold">Security</h3>
         </div>
@@ -646,7 +647,7 @@ async function handleLogout(): Promise<void> {
       <Card>
         <div class="flex items-center gap-3 mb-4">
           <div class="p-2 rounded-lg bg-blue-500/10 text-blue-500 shrink-0">
-            <span class="material-symbols-outlined text-[20px]">route</span>
+            <AppIcon name="route" class="text-[20px]" />
           </div>
           <h3 class="text-base sm:text-lg font-semibold">Routing Strategy</h3>
         </div>
@@ -738,7 +739,7 @@ async function handleLogout(): Promise<void> {
       <Card>
         <div class="flex items-center gap-3 mb-4">
           <div class="p-2 rounded-lg bg-purple-500/10 text-purple-500 shrink-0">
-            <span class="material-symbols-outlined text-[20px]">wifi</span>
+            <AppIcon name="wifi" class="text-[20px]" />
           </div>
           <h3 class="text-base sm:text-lg font-semibold">Network</h3>
         </div>
@@ -813,7 +814,7 @@ async function handleLogout(): Promise<void> {
       <Card>
         <div class="flex items-center gap-3 mb-4">
           <div class="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
-            <span class="material-symbols-outlined text-[20px]">system_update</span>
+            <AppIcon name="system_update" class="text-[20px]" />
           </div>
           <h3 class="text-base sm:text-lg font-semibold">Updates</h3>
         </div>

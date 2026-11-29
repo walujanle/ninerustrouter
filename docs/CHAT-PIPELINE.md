@@ -140,6 +140,11 @@ gateway timeout instead of holding the task open forever.
 `utils/stream_handler.rs` owns `pipe_with_disconnect` — abort, disconnect detection, the stall
 watchdog and the idle keepalive frame.
 
+**Pending counts follow the request lifetime.** The guard starts before the upstream call and moves
+into the SSE body when streaming. Completion, errors and disconnects release it. The dashboard can
+keep showing a live request past 60 seconds, and recent completed requests consume no tracking
+memory. Dropping the SSE body also cancels its stall watchdog.
+
 **`SseStream::push` splits lines in place.** It used to collect the whole buffer into a fresh
 `Vec<String>` and rebuild it from the remainder, allocating one `String` per line plus a new buffer on
 every chunk; `decode` separately allocated a `String` that was appended to that buffer. It now takes
@@ -327,6 +332,20 @@ Bypass handling runs **before** combo rotation so naming/warmup requests do not 
 
 Claude Code marks a 1M-context request as `<model>[1m]`; `strip_model_context_marker` removes the
 marker before resolution (`utils/model_markers.rs`).
+
+## Provider prompt caching
+
+Codex derives a cache-routing key from the conversation when the client omits one. The key and
+the upstream session header come from the same request. Per-request correlation IDs are excluded
+from cache routing, and concurrent compact requests each keep their own upstream path.
+
+Direct Anthropic Messages requests preserve the client's cache controls. Set
+`NINERUSTROUTER_ANTHROPIC_AUTO_CACHE=1` to opt unmarked requests into Anthropic's automatic
+five-minute prompt cache. The provider applies cache-write pricing. Block-level anchors apply to
+compatible gateways.
+
+Responses SSE is folded one event at a time when the caller requests JSON. The terminal usage
+preserves the provider's cached-input details. OpenAI-style totals already include this subset.
 
 ## Token savers
 

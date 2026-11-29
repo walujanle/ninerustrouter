@@ -96,7 +96,7 @@ function handleToggle(active: boolean) {
               <template v-if="props.stats.allDisabled">
                 <Badge variant="default" size="sm">
                   <span class="flex items-center gap-1">
-                    <span class="material-symbols-outlined text-[12px]">pause_circle</span>
+                    <AppIcon name="pause_circle" class="text-[12px]" />
                     Disabled
                   </span>
                 </Badge>

@@ -5,7 +5,7 @@
 //! * [`build_transform_stream`] picks the transform — a Responses-provider
 //!   (Codex) source is decoded into the client's format, a format mismatch goes
 //!   through `translate_response`, everything else passes through. It returns
-//!   the `Fn(ByteStream) -> ByteStream` shape `utils/stream.rs` produces.
+//!   the `FnOnce(ByteStream) -> ByteStream` shape `utils/stream.rs` produces.
 //! * [`handle_streaming_response`] guards against a non-SSE upstream body
 //!   (an HTML error page) by converting it to a sanitised JSON error, then
 //!   pipes the stream through `pipe_with_disconnect` with the terminal bytes
@@ -28,7 +28,6 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::credentials::Credentials;
 use crate::executors::executor::{ByteStream, UpstreamResponse};
 use crate::handlers::chat_core::non_streaming::upstream_response_headers;
 use crate::handlers::chat_core::request_detail::{format_done_line, save_usage_stats};
@@ -40,11 +39,10 @@ use crate::translator::{formats, needs_translation};
 use crate::utils::responses_stream_helpers::build_aborted_responses_terminal_bytes;
 use crate::utils::sse::SSE_HEADERS_CORS;
 use crate::utils::stream::{
-    SseStreamOptions, StreamCompleteFn, StreamHooks, StreamMode, create_sse_stream,
+    PendingRequest, SseStreamOptions, StreamCompleteFn, StreamHooks, StreamMode, create_sse_stream,
 };
 use crate::utils::stream_handler::{AbortTerminalFn, pipe_with_disconnect};
 use crate::utils::stream_helpers::build_stream_error_bytes;
-use crate::utils::usage_tracking::estimate_input_tokens;
 
 /// `CODEX_SOURCE_TO_TARGET`: which client format a Responses-provider stream is
 /// translated into, by the request's source format. An unknown source falls back
@@ -71,12 +69,12 @@ pub fn build_transform_stream(
     custom_tool_names: Vec<String>,
     model: Option<&str>,
     connection_id: Option<&str>,
-    body: Option<&Value>,
+    input_tokens: i64,
     on_stream_complete: Option<StreamCompleteFn>,
-    api_key: Option<&str>,
-    credentials: Option<&Credentials>,
+    session_id: Option<&str>,
     hooks: Option<Arc<dyn StreamHooks>>,
-) -> impl Fn(ByteStream) -> ByteStream {
+    pending: Option<PendingRequest>,
+) -> impl FnOnce(ByteStream) -> ByteStream {
     let lower = user_agent.unwrap_or("").to_lowercase();
     let is_droid_cli = lower.contains("droid") || lower.contains("codex-cli");
     // Responses-API providers (e.g. codex) emit Responses SSE, so the stream is
@@ -112,11 +110,11 @@ pub fn build_transform_stream(
         custom_tool_names,
         model: model.map(str::to_string),
         connection_id: connection_id.map(str::to_string),
-        input_tokens: body.map(estimate_input_tokens).unwrap_or(0),
-        api_key: api_key.map(str::to_string),
-        credentials: credentials.cloned(),
+        input_tokens,
+        session_id: session_id.map(str::to_string),
         on_stream_complete,
         hooks,
+        pending,
         ..options
     };
     create_sse_stream(options)
@@ -144,21 +142,18 @@ pub struct StreamingRequest<'a> {
     pub source_format: &'a str,
     pub target_format: &'a str,
     pub user_agent: Option<&'a str>,
-    pub body: &'a Value,
-    pub stream: bool,
-    pub request_start_time_ms: i64,
+    pub input_tokens: i64,
     pub connection_id: Option<&'a str>,
-    pub api_key: Option<&'a str>,
-    pub client_endpoint: Option<&'a str>,
     pub tool_name_map: Option<HashMap<String, String>>,
     pub custom_tool_names: Vec<String>,
     pub req_tag: &'a str,
     pub log: Option<Arc<dyn ChatLog>>,
-    pub credentials: Option<&'a Credentials>,
+    pub session_id: Option<&'a str>,
     pub on_stream_complete: Option<StreamCompleteFn>,
     pub on_request_success: Option<RequestSuccessFn>,
-    /// `trackPendingRequest` / `appendRequestLog` from the streaming flush.
+    /// `appendRequestLog` from the streaming flush.
     pub hooks: Option<Arc<dyn StreamHooks>>,
+    pub pending: Option<PendingRequest>,
 }
 
 /// `handleStreamingResponse({…})`.
@@ -252,15 +247,15 @@ pub async fn handle_streaming_response(
         request.source_format,
         request.target_format,
         request.user_agent,
-        request.tool_name_map.clone(),
-        request.custom_tool_names.clone(),
+        request.tool_name_map,
+        request.custom_tool_names,
         Some(request.model),
         request.connection_id,
-        Some(request.body),
-        request.on_stream_complete.clone(),
-        request.api_key,
-        request.credentials,
-        request.hooks.clone(),
+        request.input_tokens,
+        request.on_stream_complete,
+        request.session_id,
+        request.hooks,
+        request.pending,
     );
 
     // Terminal bytes when the stream aborts after HTTP 200 was already sent, so
@@ -419,27 +414,24 @@ mod tests {
         }
     }
 
-    fn guard_request<'a>(body: &'a Value) -> StreamingRequest<'a> {
+    fn guard_request() -> StreamingRequest<'static> {
         StreamingRequest {
             provider: "cloudflare",
             model: "gpt",
             source_format: formats::OPENAI,
             target_format: formats::OPENAI,
             user_agent: None,
-            body,
-            stream: true,
-            request_start_time_ms: 0,
+            input_tokens: 0,
             connection_id: None,
-            api_key: None,
-            client_endpoint: None,
             tool_name_map: None,
             custom_tool_names: Vec::new(),
             req_tag: "🟢",
             log: None,
-            credentials: None,
+            session_id: None,
             on_stream_complete: None,
             on_request_success: None,
             hooks: None,
+            pending: None,
         }
     }
 
@@ -450,8 +442,7 @@ mod tests {
             "text/html",
             "<html><head><title>  Cloudflare\nError  </title></head><body><p>x</p></body></html>",
         );
-        let body = json!({"model": "gpt"});
-        let result = handle_streaming_response(response, guard_request(&body), None).await;
+        let result = handle_streaming_response(response, guard_request(), None).await;
         assert!(!result.success);
         assert_eq!(result.status, 502);
         match result.body {
@@ -468,8 +459,7 @@ mod tests {
     #[tokio::test]
     async fn non_sse_guard_strips_tags_from_a_short_body() {
         let response = text_response(503, "text/plain", "<b>oops</b> upstream");
-        let body = json!({});
-        let result = handle_streaming_response(response, guard_request(&body), None).await;
+        let result = handle_streaming_response(response, guard_request(), None).await;
         match result.body {
             StreamingBody::Bytes(bytes) => {
                 assert_eq!(
@@ -485,8 +475,7 @@ mod tests {
     async fn non_sse_guard_falls_back_for_a_long_body_without_a_title() {
         let long = "x".repeat(300);
         let response = text_response(500, "text/html", &long);
-        let body = json!({});
-        let result = handle_streaming_response(response, guard_request(&body), None).await;
+        let result = handle_streaming_response(response, guard_request(), None).await;
         match result.body {
             StreamingBody::Bytes(bytes) => {
                 assert_eq!(

@@ -192,7 +192,7 @@ const canSave = computed(() => isCustom.value && (customInput.value || "").trim(
         class="p-1 text-text-muted hover:text-red-500 rounded transition-colors shrink-0"
         @click="handleDeleteSaved"
       >
-        <span class="material-symbols-outlined text-[14px]">delete</span>
+        <AppIcon name="delete" class="text-[14px]" />
       </button>
     </div>
     <input

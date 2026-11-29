@@ -47,7 +47,7 @@ const dotColor: Record<string, string> = {
     )"
   >
     <span v-if="props.dot" :class="cn('size-1.5 rounded-full', dotColor[props.variant])" />
-    <span v-if="props.icon" class="material-symbols-outlined text-[14px]">{{ props.icon }}</span>
+    <AppIcon v-if="props.icon" :name="props.icon" class="text-[14px]" />
     <slot />
   </span>
 </template>

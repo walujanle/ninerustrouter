@@ -28,7 +28,7 @@ import { APP_CONFIG } from "@/constants/config";
           to="/dashboard"
           class="h-12 px-8 rounded-lg bg-[#f97815] hover:bg-[#e0650a] text-[#181411] text-base font-bold transition-all shadow-[0_0_15px_rgba(249,120,21,0.4)] flex items-center gap-2"
         >
-          <span class="material-symbols-outlined">rocket_launch</span>
+          <AppIcon name="rocket_launch" />
           Get Started
         </RouterLink>
         <a
@@ -37,7 +37,7 @@ import { APP_CONFIG } from "@/constants/config";
           rel="noopener noreferrer"
           class="h-12 px-8 rounded-lg border border-[#3a2f27] bg-[#23180f] hover:bg-[#3a2f27] text-white text-base font-bold transition-all flex items-center gap-2"
         >
-          <span class="material-symbols-outlined">code</span>
+          <AppIcon name="code" />
           View on GitHub
         </a>
       </div>

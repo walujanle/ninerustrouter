@@ -28,9 +28,10 @@ const props = defineProps<{
               decoding="async"
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
-            <span
+            <AppIcon
               v-else-if="props.tool.color"
-              class="material-symbols-outlined text-[28px]"
+              name="terminal"
+              class="text-[28px]"
               :style="{ color: props.tool.color }"
             />
           </div>
@@ -38,7 +39,7 @@ const props = defineProps<{
             <h3 class="font-medium text-sm truncate">{{ props.tool.name }}</h3>
             <p class="text-xs text-text-muted truncate">{{ props.tool.description }}</p>
           </div>
-          <span class="material-symbols-outlined text-text-muted text-[18px] shrink-0">chevron_right</span>
+          <AppIcon name="chevron_right" class="text-text-muted text-[18px] shrink-0" />
         </div>
       </div>
     </Card>

@@ -185,6 +185,14 @@ fn header_value(headers: &HashMap<String, String>, key: &str) -> Option<String> 
 
 /// `extractClientSessionId(headers, body)`.
 fn extract_client_session_id(headers: &HashMap<String, String>, body: &Value) -> Option<String> {
+    client_session_id(headers, body, true)
+}
+
+fn client_session_id(
+    headers: &HashMap<String, String>,
+    body: &Value,
+    use_request_id: bool,
+) -> Option<String> {
     let claude = extract_claude_code_session(
         body.get("metadata")
             .and_then(|m| m.get("user_id"))
@@ -199,7 +207,7 @@ fn extract_client_session_id(headers: &HashMap<String, String>, body: &Value) ->
             return Some(v);
         }
     }
-    if let Some(v) = header_value(headers, "x-client-request-id") {
+    if use_request_id && let Some(v) = header_value(headers, "x-client-request-id") {
         return Some(v);
     }
 
@@ -232,18 +240,24 @@ fn request_messages(body: &Value) -> &[Value] {
 /// `accumulateAssistantText(body)` — capped at 50 chars.
 fn accumulate_assistant_text(body: &Value) -> String {
     let mut text = String::new();
+    let mut remaining = ASSISTANT_CAP_LEN;
     for item in request_messages(body) {
         if item.get("role").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
         match item.get("content") {
-            Some(Value::String(s)) => text.push_str(s),
+            Some(Value::String(s)) => append_prefix(&mut text, s, &mut remaining),
             Some(Value::Array(parts)) => {
                 for c in parts {
-                    if let Some(t) = c.get("text").and_then(Value::as_str) {
-                        text.push_str(t);
-                    } else if let Some(o) = c.get("output").and_then(Value::as_str) {
-                        text.push_str(o);
+                    if let Some(part) = c
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .or_else(|| c.get("output").and_then(Value::as_str))
+                    {
+                        append_prefix(&mut text, part, &mut remaining);
+                    }
+                    if remaining == 0 {
+                        break;
                     }
                 }
             }
@@ -256,16 +270,20 @@ fn accumulate_assistant_text(body: &Value) -> String {
     text
 }
 
+fn append_prefix(text: &mut String, part: &str, remaining: &mut usize) {
+    for ch in part.chars().take(*remaining) {
+        text.push(ch);
+        *remaining -= 1;
+    }
+}
+
 /// `assistantTextSessionId(scope, body)`.
 fn assistant_text_session_id(scope: &str, body: &Value) -> Option<String> {
     let text = accumulate_assistant_text(body);
     if text.len() < ASSISTANT_MIN_LEN {
         return None;
     }
-    // Slicing a Rust `String` by byte would panic mid-codepoint, so cut on a
-    // char boundary.
-    let capped: String = text.chars().take(ASSISTANT_CAP_LEN).collect();
-    let hash = sha16(&format!("{scope}:{capped}"));
+    let hash = sha16(&format!("{scope}:{text}"));
     let mut store = ASSISTANT_STORE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = store.get(&hash) {
         return Some(existing);
@@ -302,7 +320,19 @@ impl Default for SessionIdentityInput<'_> {
 /// `resolveSessionIdentity({headers, body, connectionId, workspaceId, scope})`.
 /// Returns `(session_id, ephemeral)`.
 pub fn resolve_session_identity(input: &SessionIdentityInput<'_>) -> (String, bool) {
-    if let Some(client) = extract_client_session_id(input.headers, input.body) {
+    resolve_with_client_session(input, extract_client_session_id(input.headers, input.body))
+}
+
+/// Per-request correlation IDs change on every turn and fragment the cache.
+pub(crate) fn resolve_prompt_cache_session_id(input: &SessionIdentityInput<'_>) -> String {
+    resolve_with_client_session(input, client_session_id(input.headers, input.body, false)).0
+}
+
+fn resolve_with_client_session(
+    input: &SessionIdentityInput<'_>,
+    client: Option<String>,
+) -> (String, bool) {
+    if let Some(client) = client {
         return (client, false);
     }
     let scope_key = format!("{}:{}", input.scope, input.connection_id.unwrap_or(""));
@@ -363,6 +393,31 @@ pub fn to_numeric_session_id(session_id: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_cache_keys_ignore_per_request_ids_and_bound_the_hashed_text() {
+        let body = json!({"messages": [{"role": "assistant", "content": "é".repeat(100_000)}]});
+        assert_eq!(
+            accumulate_assistant_text(&body),
+            "é".repeat(ASSISTANT_CAP_LEN)
+        );
+        let first = HashMap::from([("x-client-request-id".into(), "first".into())]);
+        let second = HashMap::from([("x-client-request-id".into(), "second".into())]);
+        let input = SessionIdentityInput {
+            headers: &first,
+            body: &body,
+            ..Default::default()
+        };
+        let next = SessionIdentityInput {
+            headers: &second,
+            ..input.clone()
+        };
+        assert_eq!(resolve_session_id(&input), "first");
+        assert_eq!(
+            resolve_prompt_cache_session_id(&input),
+            resolve_prompt_cache_session_id(&next)
+        );
+    }
     use serde_json::json;
 
     fn no_headers() -> HashMap<String, String> {

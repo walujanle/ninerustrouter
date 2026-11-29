@@ -783,9 +783,7 @@ function handleConfirm() {
             @click="showRelayMenu = !showRelayMenu"
           >
             Deploy Relay
-            <span class="material-symbols-outlined ml-1 text-[18px]">
-              {{ showRelayMenu ? "expand_less" : "expand_more" }}
-            </span>
+            <AppIcon :name="showRelayMenu ? 'expand_less' : 'expand_more'" class="ml-1 text-[18px]" />
           </Button>
 
           <div
@@ -797,7 +795,7 @@ function handleConfirm() {
               class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
               @click="openCloudflareModal(); showRelayMenu = false"
             >
-              <span class="material-symbols-outlined text-[20px] text-orange-500">cloud</span>
+              <AppIcon name="cloud" class="text-[20px] text-orange-500" />
               Cloudflare Relay
             </button>
             <button
@@ -805,7 +803,7 @@ function handleConfirm() {
               class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
               @click="openVercelModal(); showRelayMenu = false"
             >
-              <span class="material-symbols-outlined text-[20px] text-blue-500">cloud_upload</span>
+              <AppIcon name="cloud_upload" class="text-[20px] text-blue-500" />
               Vercel Relay
             </button>
             <button
@@ -813,7 +811,7 @@ function handleConfirm() {
               class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
               @click="openDenoModal(); showRelayMenu = false"
             >
-              <span class="material-symbols-outlined text-[20px] text-green-500">terminal</span>
+              <AppIcon name="terminal" class="text-[20px] text-green-500" />
               Deno Relay
             </button>
             <button
@@ -821,7 +819,7 @@ function handleConfirm() {
               class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
               @click="openNetlifyModal(); showRelayMenu = false"
             >
-              <span class="material-symbols-outlined text-[20px] text-teal-500">dns</span>
+              <AppIcon name="dns" class="text-[20px] text-teal-500" />
               Netlify Relay
             </button>
           </div>
@@ -872,7 +870,7 @@ function handleConfirm() {
         v-if="selectedVisibleIds.length > 0 || healthChecking"
         class="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2"
       >
-        <span class="material-symbols-outlined text-[18px] text-primary">checklist</span>
+        <AppIcon name="checklist" class="text-[18px] text-primary" />
         <span class="text-xs font-medium text-primary">
           {{ selectedVisibleIds.length > 0 ? `${selectedVisibleIds.length} selected` : "Visible pools" }}
         </span>
@@ -992,12 +990,11 @@ function handleConfirm() {
               :disabled="testingId === pool.id"
               @click="handleTest(pool.id)"
             >
-              <span
-                class="material-symbols-outlined text-[18px]"
+              <AppIcon
+                :name="testingId === pool.id ? 'progress_activity' : 'science'"
+                class="text-[18px]"
                 :style="testingId === pool.id ? { animation: 'spin 1s linear infinite' } : undefined"
-              >
-                {{ testingId === pool.id ? "progress_activity" : "science" }}
-              </span>
+              />
             </button>
             <button
               type="button"
@@ -1005,7 +1002,7 @@ function handleConfirm() {
               title="Edit"
               @click="openEditModal(pool)"
             >
-              <span class="material-symbols-outlined text-[18px]">edit</span>
+              <AppIcon name="edit" class="text-[18px]" />
             </button>
             <button
               type="button"
@@ -1013,7 +1010,7 @@ function handleConfirm() {
               title="Delete"
               @click="handleDelete(pool)"
             >
-              <span class="material-symbols-outlined text-[18px]">delete</span>
+              <AppIcon name="delete" class="text-[18px]" />
             </button>
           </div>
         </div>

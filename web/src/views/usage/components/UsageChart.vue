@@ -9,17 +9,18 @@ import {
 	LineElement,
 	PointElement,
 } from "chart.js";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { Line } from "vue-chartjs";
 
 import Card from "@/components/ui/UiCard.vue";
+import { get } from "@/utils/api";
 import { fmtCompactTokens } from "@/utils/formatTokens";
 
 ChartJS.register(CategoryScale, LinearScale, LineElement, PointElement, ChartTooltip, Legend, Filler);
 
 const props = withDefaults(defineProps<{ period?: string }>(), { period: "7d" });
 
-const data = ref<Array<Record<string, any>>>([]);
+const data = shallowRef<Array<Record<string, any>>>([]);
 const loading = ref(true);
 const viewMode = ref("tokens");
 
@@ -39,20 +40,20 @@ const VIEW_CONFIG: Record<string, { dataKey: string; color: string; formatter: (
 	cost: { dataKey: "cost", color: "#f59e0b", formatter: fmtCost, label: "Cost" },
 };
 
-async function fetchData() {
+watch(() => props.period, async (period, _oldPeriod, onCleanup) => {
+	const controller = new AbortController();
+	const { signal } = controller;
+	onCleanup(() => controller.abort());
 	loading.value = true;
 	try {
-		const res = await fetch(`/api/usage/chart?period=${props.period}`);
-		if (res.ok) data.value = await res.json();
+		const next = (await get(`/api/usage/chart?period=${period}`, { signal })) as Array<Record<string, any>>;
+		if (!signal.aborted && Array.isArray(next)) data.value = next;
 	} catch (e) {
-		console.error("Failed to fetch chart data:", e);
+		if (!signal.aborted) console.error("Failed to fetch chart data:", e);
 	} finally {
-		loading.value = false;
+		if (!signal.aborted) loading.value = false;
 	}
-}
-
-onMounted(fetchData);
-watch(() => props.period, fetchData);
+}, { immediate: true });
 
 const cfg = computed(() => VIEW_CONFIG[viewMode.value]);
 const hasData = computed(() => data.value.some((d) => (d[cfg.value.dataKey] || 0) > 0));

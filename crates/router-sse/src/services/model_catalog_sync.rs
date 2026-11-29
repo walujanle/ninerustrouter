@@ -8,12 +8,15 @@
 //! per-request capability lookup picks up the synced values.
 
 use std::collections::HashMap;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+use indexmap::IndexMap;
+use serde::Deserialize;
+use serde_json::{Map, Value, json, value::RawValue};
 use tokio::sync::Mutex;
 
 use crate::catalog::catalog::{self, Capabilities};
@@ -72,46 +75,110 @@ fn base_id(model_id: &str) -> String {
         .to_string()
 }
 
-fn write_atomic(file: &Path, contents: &str) -> std::io::Result<()> {
+fn write_atomic(file: &Path, contents: &Value) -> io::Result<u64> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, file)
+    let mut writer = BufWriter::new(std::fs::File::create(&tmp)?);
+    serde_json::to_writer(&mut writer, contents)?;
+    writer.flush()?;
+    let bytes = writer.get_ref().metadata()?.len();
+    drop(writer);
+    std::fs::rename(&tmp, file)?;
+    Ok(bytes)
+}
+
+type Catalog = IndexMap<String, IndexMap<String, CatalogModel>>;
+type RawObject<'a> = IndexMap<String, &'a RawValue>;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CatalogModel {
+    modalities: Value,
+    limit: Value,
+    #[serde(deserialize_with = "present_value")]
+    reasoning: Option<Value>,
+}
+
+fn present_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+fn parse_catalog(text: &str) -> serde_json::Result<Catalog> {
+    let raw = serde_json::from_str::<RawObject<'_>>(text)?;
+    Ok(raw
+        .into_iter()
+        .map(|(id, provider)| {
+            let models = serde_json::from_str::<RawObject<'_>>(provider.get())
+                .ok()
+                .and_then(|fields| fields.get("models").copied())
+                .and_then(|models| serde_json::from_str::<RawObject<'_>>(models.get()).ok())
+                .unwrap_or_default();
+            let models = models
+                .into_iter()
+                .map(|(id, model)| (id, parse_catalog_model(model.get())))
+                .collect();
+            (id, models)
+        })
+        .collect())
+}
+
+fn parse_catalog_model(text: &str) -> CatalogModel {
+    if !text.starts_with('{') {
+        return CatalogModel::default();
+    }
+    // Project these fields during parsing so metadata such as cost, names and
+    // release dates never becomes an allocated JSON tree.
+    serde_json::from_str(text).unwrap_or_else(|_| {
+        // Keep the permissive last-value behavior for duplicate JSON keys.
+        let mut value = serde_json::from_str::<Value>(text).unwrap_or_default();
+        CatalogModel {
+            modalities: value
+                .get_mut("modalities")
+                .map(Value::take)
+                .unwrap_or_default(),
+            limit: value.get_mut("limit").map(Value::take).unwrap_or_default(),
+            reasoning: value.get_mut("reasoning").map(Value::take),
+        }
+    })
 }
 
 /// `slim(catalog)`: the trimmed copy the add-models skill reads.
-fn slim(catalog: &Map<String, Value>) -> Value {
+fn slim(catalog: &Catalog) -> Value {
     let mut out = Map::new();
-    for (provider_id, provider) in catalog {
+    for (provider_id, entries) in catalog {
         let mut models = Map::new();
-        if let Some(entries) = provider.get("models").and_then(Value::as_object) {
-            for (model_id, model) in entries {
-                let mut row = Map::new();
-                let inputs = model
-                    .get("modalities")
-                    .and_then(|m| m.get("input"))
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter(|x| x.as_str() != Some("text"))
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                row.insert("i".into(), Value::Array(inputs));
-                if let Some(c) = model.get("limit").and_then(|l| l.get("context")) {
-                    row.insert("c".into(), c.clone());
-                }
-                if let Some(o) = model.get("limit").and_then(|l| l.get("output")) {
-                    row.insert("o".into(), o.clone());
-                }
-                if let Some(r) = model.get("reasoning").filter(|v| **v != Value::Bool(false)) {
-                    row.insert("r".into(), r.clone());
-                }
-                models.insert(model_id.clone(), Value::Object(row));
+        for (model_id, model) in entries {
+            let mut row = Map::new();
+            let inputs = model
+                .modalities
+                .get("input")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter(|x| x.as_str() != Some("text"))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            row.insert("i".into(), Value::Array(inputs));
+            if let Some(c) = model.limit.get("context") {
+                row.insert("c".into(), c.clone());
             }
+            if let Some(o) = model.limit.get("output") {
+                row.insert("o".into(), o.clone());
+            }
+            if let Some(reasoning) = model
+                .reasoning
+                .as_ref()
+                .filter(|r| **r != Value::Bool(false))
+            {
+                row.insert("r".into(), reasoning.clone());
+            }
+            models.insert(model_id.clone(), Value::Object(row));
         }
         out.insert(provider_id.clone(), Value::Object(models));
     }
@@ -158,10 +225,7 @@ fn collect_entries() -> Vec<Entry> {
 }
 
 /// `build(catalog, entries)`: the models and providers delta tables.
-pub fn build(
-    catalog: &Map<String, Value>,
-    entries: &[Entry],
-) -> (Map<String, Value>, Map<String, Value>) {
+fn build(catalog: &Catalog, entries: &[Entry]) -> (Map<String, Value>, Map<String, Value>) {
     // Upstream id -> the local ids it backs.
     let mut local_ids: HashMap<String, Vec<String>> = HashMap::new();
     for e in entries {
@@ -174,44 +238,38 @@ pub fn build(
         }
     }
 
-    let mut by_provider: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut by_provider = HashMap::new();
     let mut models: Map<String, Value> = Map::new();
-    for (provider_id, provider) in catalog {
+    for (provider_id, entries) in catalog {
         let fallback = vec![provider_id.clone()];
         let locals = local_ids.get(provider_id).unwrap_or(&fallback);
-        let mut models_by_id = Map::new();
+        let mut models_by_id = HashMap::new();
         let mut seen = std::collections::HashSet::new();
-        if let Some(entries) = provider.get("models").and_then(Value::as_object) {
-            for (model_id, model) in entries {
-                let id = base_id(model_id);
-                models_by_id.insert(id.clone(), model.clone());
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                let mut declared = Map::new();
-                if let Some(inputs) = model
-                    .get("modalities")
-                    .and_then(|m| m.get("input"))
-                    .and_then(Value::as_array)
-                {
-                    for input in inputs {
-                        if let Some(key) = input.as_str().and_then(modality_key) {
-                            declared.insert(key.into(), Value::Bool(true));
-                        }
-                    }
-                }
-                if !declared.is_empty() {
-                    let declared = Value::Object(declared);
-                    for local in locals {
-                        models.insert(format!("{local}:{id}"), declared.clone());
-                    }
-                    if !locals.contains(provider_id) {
-                        models.insert(format!("{provider_id}:{id}"), declared);
+        for (model_id, model) in entries {
+            let id = base_id(model_id);
+            models_by_id.insert(id.clone(), model);
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let mut declared = Map::new();
+            if let Some(inputs) = model.modalities.get("input").and_then(Value::as_array) {
+                for input in inputs {
+                    if let Some(key) = input.as_str().and_then(modality_key) {
+                        declared.insert(key.into(), Value::Bool(true));
                     }
                 }
             }
+            if !declared.is_empty() {
+                let declared = Value::Object(declared);
+                for local in locals {
+                    models.insert(format!("{local}:{id}"), declared.clone());
+                }
+                if !locals.contains(provider_id) {
+                    models.insert(format!("{provider_id}:{id}"), declared);
+                }
+            }
         }
-        by_provider.insert(provider_id.clone(), models_by_id);
+        by_provider.insert(provider_id.as_str(), models_by_id);
     }
 
     let mut providers: Map<String, Value> = Map::new();
@@ -231,14 +289,8 @@ pub fn build(
         };
 
         let mut delta = Map::new();
-        let context = entry
-            .get("limit")
-            .and_then(|l| l.get("context"))
-            .and_then(Value::as_f64);
-        let output = entry
-            .get("limit")
-            .and_then(|l| l.get("output"))
-            .and_then(Value::as_f64);
+        let context = entry.limit.get("context").and_then(Value::as_f64);
+        let output = entry.limit.get("output").and_then(Value::as_f64);
         // Absent or 0 context length is the guard: a hand table that already
         // names a context length keeps it.
         let has_context_length = e.context_length.is_some_and(|v| v != 0);
@@ -368,31 +420,30 @@ async fn run_sync() -> Option<Value> {
         let Ok(text) = response.text().await else {
             return fail("failed to read body".to_string()).await;
         };
-        let Ok(Value::Object(catalog)) = serde_json::from_str::<Value>(&text) else {
+        let Ok(catalog) = parse_catalog(&text) else {
             return fail("invalid catalog JSON".to_string()).await;
         };
+        drop(text);
 
         let entries = collect_entries();
         let (models, providers) = build(&catalog, &entries);
-        let serialized = json!({
+        let (model_count, provider_count) = (models.len(), providers.len());
+        let mut serialized = json!({
             "v": CATALOG_VERSION,
             "etag": new_etag,
             "syncedAt": now_ms(),
-            "models": models,
-            "providers": providers,
         });
-        let text = serde_json::to_string(&serialized).ok()?;
-        let bytes = text.len();
+        serialized["models"] = Value::Object(models);
+        serialized["providers"] = Value::Object(providers);
+        let Ok(bytes) = write_atomic(&catalog_file(), &serialized) else {
+            return fail("failed to write catalog".to_string()).await;
+        };
+        drop(serialized);
 
-        if write_atomic(&catalog_file(), &text).is_err()
-            || write_atomic(
-                &catalog_raw_file(),
-                &serde_json::to_string(&slim(&catalog)).unwrap_or_default(),
-            )
-            .is_err()
-        {
+        if write_atomic(&catalog_raw_file(), &slim(&catalog)).is_err() {
             return fail("failed to write catalog".to_string()).await;
         }
+        drop(catalog);
 
         *INNER.etag.lock().await = new_etag.clone();
         INNER.file_version.store(CATALOG_VERSION, Ordering::SeqCst);
@@ -405,8 +456,8 @@ async fn run_sync() -> Option<Value> {
             "status": "updated",
             "etag": new_etag,
             "bytes": bytes,
-            "models": models.len(),
-            "providers": providers.len(),
+            "models": model_count,
+            "providers": provider_count,
         })
     };
 
@@ -656,13 +707,11 @@ mod tests {
 
     #[test]
     fn build_files_modalities_under_local_and_upstream_ids() {
-        let catalog = json!({
+        let catalog = parse_catalog(&json!({
             "moonshotai": { "models": {
                 "kimi-k3": { "modalities": { "input": ["text", "image"] }, "limit": { "context": 200000, "output": 32000 } }
             }}
-        })
-        .as_object()
-        .cloned()
+        }).to_string())
         .unwrap();
         let entries = vec![Entry {
             provider: "kimi".into(),
@@ -698,15 +747,24 @@ mod tests {
 
     #[test]
     fn slim_drops_text_and_shortens_keys() {
-        let catalog = json!({
-            "p": { "models": { "m": { "modalities": { "input": ["text", "image"] }, "limit": { "context": 10, "output": 5 }, "reasoning": true } } }
-        })
-        .as_object()
-        .cloned()
-        .unwrap();
+        let catalog = parse_catalog(r#"{
+            "p": {"models": {
+                "m": {"modalities": {"input": ["text", "image"]}, "limit": {"context": 10, "output": 5}, "reasoning": true},
+                "explicit-null": {"reasoning": null},
+                "missing": {},
+                "duplicate": {"reasoning": false, "reasoning": true},
+                "invalid-model": ["ignored"]
+            }},
+            "empty-provider": null
+        }"#).unwrap();
         let out = slim(&catalog);
         assert_eq!(out["p"]["m"]["i"], json!(["image"]));
         assert_eq!(out["p"]["m"]["c"], json!(10));
         assert_eq!(out["p"]["m"]["r"], json!(true));
+        assert_eq!(out["p"]["explicit-null"].get("r"), Some(&Value::Null));
+        assert_eq!(out["p"]["missing"].get("r"), None);
+        assert_eq!(out["p"]["duplicate"]["r"], json!(true));
+        assert_eq!(out["p"]["invalid-model"], json!({"i": []}));
+        assert_eq!(out["empty-provider"], json!({}));
     }
 }

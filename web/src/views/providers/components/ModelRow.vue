@@ -66,10 +66,7 @@ const copyId = computed(() => `model-${props.model.id}`);
 <template>
   <div :class="`group min-w-0 max-w-full rounded-lg border px-3 py-2 ${borderColor} hover:bg-sidebar/50`">
     <div class="flex min-w-0 items-start gap-2 sm:items-center">
-      <span
-        class="material-symbols-outlined shrink-0 text-base"
-        :style="iconColor ? { color: iconColor } : undefined"
-      >{{ iconName }}</span>
+      <AppIcon :name="iconName" class="shrink-0 text-base" :style="iconColor ? { color: iconColor } : undefined" />
       <div class="flex min-w-0 flex-1 flex-col gap-1">
         <code class="max-w-[72vw] truncate rounded bg-sidebar px-1.5 py-0.5 font-mono text-xs text-text-muted sm:max-w-90">{{ displayModel }}</code>
         <span class="flex min-w-0 items-center text-[9px] gap-1 pl-1">
@@ -86,10 +83,11 @@ const copyId = computed(() => `model-${props.model.id}`);
           :class="`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar hover:text-primary ${props.isTesting ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100'}`"
           @click="emit('test')"
         >
-          <span
-            class="material-symbols-outlined text-sm"
+          <AppIcon
+            :name="props.isTesting ? 'progress_activity' : 'science'"
+            class="text-sm"
             :style="props.isTesting ? { animation: 'spin 1s linear infinite' } : undefined"
-          >{{ props.isTesting ? "progress_activity" : "science" }}</span>
+          />
         </button>
         <span class="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
           {{ props.isTesting ? "Testing..." : "Test" }}
@@ -103,7 +101,7 @@ const copyId = computed(() => `model-${props.model.id}`);
           class="rounded p-0.5 text-text-muted hover:bg-sidebar hover:text-primary"
           @click="emit('copy', displayModel, copyId)"
         >
-          <span class="material-symbols-outlined text-sm">{{ props.copied === copyId ? "check" : "content_copy" }}</span>
+          <AppIcon :name="props.copied === copyId ? 'check' : 'content_copy'" class="text-sm" />
         </button>
         <span class="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
           {{ props.copied === copyId ? "Copied!" : "Copy" }}
@@ -117,7 +115,7 @@ const copyId = computed(() => `model-${props.model.id}`);
         title="Remove custom model"
         @click="emit('deleteAlias')"
       >
-        <span class="material-symbols-outlined text-sm">close</span>
+        <AppIcon name="close" class="text-sm" />
       </button>
       <button
         v-else-if="props.hasDisable"
@@ -126,7 +124,7 @@ const copyId = computed(() => `model-${props.model.id}`);
         title="Disable this model"
         @click="emit('disable')"
       >
-        <span class="material-symbols-outlined text-sm">close</span>
+        <AppIcon name="close" class="text-sm" />
       </button>
     </div>
   </div>

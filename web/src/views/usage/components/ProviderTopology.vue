@@ -439,6 +439,7 @@ const edgeTypes = { topology: TopologyEdge } as unknown as EdgeTypesObject;
 const fitOpts = { padding: 0.2, duration: 200 };
 const flow = ref<VueFlowStore | null>(null);
 let resizeObserver: ResizeObserver | null = null;
+let fitTimer: ReturnType<typeof setTimeout> | undefined;
 
 function fit() {
 	flow.value?.fitView(fitOpts);
@@ -446,11 +447,12 @@ function fit() {
 
 function onFlowInit(instance: VueFlowStore) {
 	flow.value = instance;
-	setTimeout(fit, 50);
+	refit();
 }
 
 function refit() {
-	setTimeout(fit, 50);
+	clearTimeout(fitTimer);
+	fitTimer = setTimeout(fit, 50);
 }
 
 onMounted(() => {
@@ -458,13 +460,14 @@ onMounted(() => {
 	startTick();
 	const el = containerRef.value;
 	if (el) {
-		resizeObserver = new ResizeObserver(fit);
+		resizeObserver = new ResizeObserver(refit);
 		resizeObserver.observe(el);
 	}
 });
 
 onBeforeUnmount(() => {
 	stopTick();
+	clearTimeout(fitTimer);
 	resizeObserver?.disconnect();
 });
 

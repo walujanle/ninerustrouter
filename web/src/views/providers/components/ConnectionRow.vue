@@ -276,7 +276,7 @@ async function handleSelectProxy(poolId: string) {
           title="Move up"
           @click="emit('moveUp')"
         >
-          <span class="material-symbols-outlined text-sm">keyboard_arrow_up</span>
+          <AppIcon name="keyboard_arrow_up" class="text-sm" />
         </button>
         <button
           type="button"
@@ -286,10 +286,10 @@ async function handleSelectProxy(poolId: string) {
           title="Move down"
           @click="emit('moveDown')"
         >
-          <span class="material-symbols-outlined text-sm">keyboard_arrow_down</span>
+          <AppIcon name="keyboard_arrow_down" class="text-sm" />
         </button>
       </div>
-      <span class="material-symbols-outlined shrink-0 text-base text-text-muted">{{ authIcon }}</span>
+      <AppIcon :name="authIcon" class="shrink-0 text-base text-text-muted" />
       <div class="flex-1 min-w-0">
         <p class="text-sm font-medium truncate">{{ displayName }}</p>
         <p v-if="secondaryDisplayName" class="text-xs text-text-muted truncate">{{ secondaryDisplayName }}</p>
@@ -334,7 +334,7 @@ async function handleSelectProxy(poolId: string) {
             ref="proxyButtonRef"
             @click="showProxyDropdown = !showProxyDropdown"
           >
-            <span class="material-symbols-outlined text-[18px]">{{ updatingProxy ? "progress_activity" : "lan" }}</span>
+            <AppIcon :name="updatingProxy ? 'progress_activity' : 'lan'" class="text-[18px]" />
             <span class="text-[10px] leading-tight">Proxy</span>
           </button>
           <Teleport to="body">
@@ -369,7 +369,7 @@ async function handleSelectProxy(poolId: string) {
             :class="`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${props.autoPing.on ? 'text-primary' : 'text-text-muted hover:text-primary'}`"
             @click="props.autoPing.onToggle(!props.autoPing.on)"
           >
-            <span class="material-symbols-outlined text-[18px]">bolt</span>
+            <AppIcon name="bolt" class="text-[18px]" />
             <span class="text-[10px] leading-tight">Auto-ping</span>
           </button>
         </Tooltip>
@@ -378,7 +378,7 @@ async function handleSelectProxy(poolId: string) {
           class="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
           @click="emit('edit')"
         >
-          <span class="material-symbols-outlined text-[18px]">edit</span>
+          <AppIcon name="edit" class="text-[18px]" />
           <span class="text-[10px] leading-tight">Edit</span>
         </button>
         <button
@@ -386,7 +386,7 @@ async function handleSelectProxy(poolId: string) {
           class="flex flex-col items-center rounded px-2 py-1 text-red-500 hover:bg-red-500/10"
           @click="emit('delete')"
         >
-          <span class="material-symbols-outlined text-[18px]">delete</span>
+          <AppIcon name="delete" class="text-[18px]" />
           <span class="text-[10px] leading-tight">Delete</span>
         </button>
       </div>

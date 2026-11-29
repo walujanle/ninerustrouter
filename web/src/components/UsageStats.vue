@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import Badge from "@/components/ui/UiBadge.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { useProviders } from "@/constants/providers";
+import { get } from "@/utils/api";
 import OverviewCards from "@/views/usage/components/OverviewCards.vue";
 import ProviderBarChart from "@/views/usage/components/ProviderBarChart.vue";
 import ProviderTopology from "@/views/usage/components/ProviderTopology.vue";
@@ -12,33 +13,23 @@ import TopModelsChart from "@/views/usage/components/TopModelsChart.vue";
 import UsageChart from "@/views/usage/components/UsageChart.vue";
 import UsageTable, { fmt, fmtTime } from "@/views/usage/components/UsageTable.vue";
 
+const now = shallowRef(Date.now());
+let clock: ReturnType<typeof setInterval> | undefined;
+
 function timeAgo(timestamp: string | number): string {
-	const diff = Math.floor((Date.now() - new Date(timestamp).getTime()) / 1000);
+	const diff = Math.floor((now.value - new Date(timestamp).getTime()) / 1000);
 	if (diff < 60) return `${diff}s ago`;
 	if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
 	if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
 	return `${Math.floor(diff / 86400)}d ago`;
 }
 
-// Auto-update time display every second without re-rendering parent
+// A single clock updates the visible rows without re-rendering the parent.
 const TimeAgo = defineComponent({
 	name: "TimeAgo",
 	props: { timestamp: { type: [String, Number], required: true } },
 	setup(taProps) {
-		const tick = ref(0);
-		let timer: ReturnType<typeof setInterval> | null = null;
-		onMounted(() => {
-			timer = setInterval(() => {
-				tick.value += 1;
-			}, 1000);
-		});
-		onBeforeUnmount(() => {
-			if (timer) clearInterval(timer);
-		});
-		return () => {
-			void tick.value;
-			return timeAgo(taProps.timestamp);
-		};
+		return () => timeAgo(taProps.timestamp);
 	},
 });
 
@@ -54,7 +45,7 @@ const { AI_PROVIDERS, FREE_PROVIDERS } = useProviders();
 const sortBy = computed(() => (route.query.sortBy as string) || "rawModel");
 const sortOrder = computed(() => (route.query.sortOrder as string) || "asc");
 
-const stats = ref<Record<string, any> | null>(null);
+const stats = shallowRef<Record<string, any> | null>(null);
 const loading = ref(true);
 const fetching = ref(false);
 const tableView = ref("model");
@@ -207,12 +198,15 @@ function groupDataByKey(data: any, keyField: string) {
 	return Object.values(groups);
 }
 
+const providersRequest = new AbortController();
 onMounted(() => {
+	const { signal } = providersRequest;
 	Promise.all([
-		fetch("/api/providers").then((r) => (r.ok ? r.json() : null)),
-		fetch("/api/provider-nodes").then((r) => (r.ok ? r.json() : null)),
+		fetch("/api/providers", { signal }).then((r) => (r.ok ? r.json() : null)),
+		fetch("/api/provider-nodes", { signal }).then((r) => (r.ok ? r.json() : null)),
 	])
 		.then(([d, nodesData]) => {
+			if (signal.aborted) return;
 			const nodeNameMap: Record<string, string> = {};
 			for (const node of nodesData?.nodes || []) {
 				nodeNameMap[node.id] = node.name;
@@ -235,7 +229,10 @@ onMounted(() => {
 		.catch(() => {});
 });
 
-async function fetchStats() {
+watch(period, async (value, _oldValue, onCleanup) => {
+	const controller = new AbortController();
+	const { signal } = controller;
+	onCleanup(() => controller.abort());
 	if (isInitialLoad) {
 		isInitialLoad = false;
 		loading.value = true;
@@ -243,19 +240,20 @@ async function fetchStats() {
 		fetching.value = true;
 	}
 	try {
-		const r = await fetch(`/api/usage/stats?period=${period.value}`);
-		const data = r.ok ? await r.json() : null;
-		if (data) {
+		const data = (await get(`/api/usage/stats?period=${value}`, { signal })) as Record<string, any> | null;
+		if (data && !signal.aborted) {
 			hasLoadedStats = true;
 			stats.value = { ...(stats.value || {}), ...data };
 		}
 	} catch {
 		/* keep last stats */
 	} finally {
-		loading.value = false;
-		fetching.value = false;
+		if (!signal.aborted) {
+			loading.value = false;
+			fetching.value = false;
+		}
 	}
-}
+}, { immediate: true });
 
 // SSE connection - real-time updates for activeRequests + recentRequests only
 let eventSource: EventSource | null = null;
@@ -284,14 +282,15 @@ function connectStream() {
 }
 
 onMounted(() => {
-	fetchStats();
+	clock = setInterval(() => {
+		now.value = Date.now();
+	}, 1000);
 	connectStream();
 });
 
-// Refetch when the period changes.
-watch(period, fetchStats);
-
 onBeforeUnmount(() => {
+	clearInterval(clock);
+	providersRequest.abort();
 	eventSource?.close();
 });
 
@@ -373,18 +372,18 @@ const activeTableConfig = computed(() => {
           {{ p.label }}
         </button>
       </div>
-      <span v-if="fetching" class="material-symbols-outlined text-[16px] text-text-muted animate-spin">progress_activity</span>
+      <AppIcon v-if="fetching" name="progress_activity" class="text-[16px] text-text-muted animate-spin" />
     </div>
 
     <!-- Overview cards -->
     <div v-if="loading" class="flex items-center justify-center py-12 text-text-muted">
-      <span class="material-symbols-outlined text-[32px] animate-spin">progress_activity</span>
+      <AppIcon name="progress_activity" class="text-[32px] animate-spin" />
     </div>
     <OverviewCards v-else-if="stats" :stats="stats" />
 
     <!-- Provider topology + Recent Requests -->
     <div v-if="loading" class="flex items-center justify-center py-12 text-text-muted">
-      <span class="material-symbols-outlined text-[32px] animate-spin">progress_activity</span>
+      <AppIcon name="progress_activity" class="text-[32px] animate-spin" />
     </div>
     <div v-else-if="stats" class="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
       <ProviderTopology
@@ -438,7 +437,7 @@ const activeTableConfig = computed(() => {
 
     <!-- Token / Cost chart - sync period -->
     <div v-if="loading" class="flex items-center justify-center py-12 text-text-muted">
-      <span class="material-symbols-outlined text-[32px] animate-spin">progress_activity</span>
+      <AppIcon name="progress_activity" class="text-[32px] animate-spin" />
     </div>
     <UsageChart v-else :period="period" />
 
@@ -477,7 +476,7 @@ const activeTableConfig = computed(() => {
         </div>
       </div>
       <div v-if="loading" class="flex items-center justify-center py-12 text-text-muted">
-        <span class="material-symbols-outlined text-[32px] animate-spin">progress_activity</span>
+        <AppIcon name="progress_activity" class="text-[32px] animate-spin" />
       </div>
       <UsageTable
         v-else-if="activeTableConfig"

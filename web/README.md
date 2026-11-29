@@ -32,7 +32,5 @@ local binary instead.
   `@import "tailwindcss" source(...)` scan base is `source("../")` — the `web/`
   root — so both `src/` and `index.html` are scanned. Get it wrong and the
   utility sheet comes out empty and the app builds unstyled.
-- Icons are Material Symbols ligatures. They stay hidden until the font loads;
-  the inline script in `index.html` flips the `.fonts-loaded` class and has a 3s
-  timeout, which is the only error surface.
+- `AppIcon` renders the dashboard's Lucide icons as inline SVGs.
 - Design decisions are in `../docs/FRONTEND.md`.

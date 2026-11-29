@@ -7,7 +7,7 @@
 //! generic helper, which Kiro deliberately skips (it cannot consume OpenAI
 //! `role: tool` messages).
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::translator::formats;
 use crate::translator::schema::{claude_block, role};
@@ -201,31 +201,40 @@ pub fn has_tool_results(msg: &Value, tool_call_ids: &[String]) -> bool {
 
 /// `fixMissingToolResponses(body)`, in place.
 pub fn fix_missing_tool_responses(body: &mut Value) {
-    let Some(messages) = body.get("messages").and_then(Value::as_array).cloned() else {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
 
-    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    let mut missing = Vec::new();
     for (i, msg) in messages.iter().enumerate() {
-        out.push(msg.clone());
         let ids = get_tool_call_ids(msg);
-        if ids.is_empty() {
-            continue;
-        }
         let answered = messages
             .get(i + 1)
-            .is_some_and(|next| has_tool_results(next, &ids));
-        if !answered {
-            for id in ids {
-                let mut stub = Map::new();
-                stub.insert("role".into(), json!(role::TOOL));
-                stub.insert("tool_call_id".into(), json!(id));
-                stub.insert("content".into(), json!(""));
-                out.push(Value::Object(stub));
-            }
+            .is_some_and(|next| !ids.is_empty() && has_tool_results(next, &ids));
+        if !ids.is_empty() && !answered {
+            missing.push((i, ids));
         }
     }
-    body["messages"] = Value::Array(out);
+    if missing.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(
+        messages.len() + missing.iter().map(|(_, ids)| ids.len()).sum::<usize>(),
+    );
+    let mut missing = missing.into_iter().peekable();
+    for (i, message) in std::mem::take(messages).into_iter().enumerate() {
+        out.push(message);
+        if missing.peek().is_some_and(|(index, _)| *index == i)
+            && let Some((_, ids)) = missing.next()
+        {
+            out.extend(ids.into_iter().map(|id| {
+                json!({
+                    "role": role::TOOL, "tool_call_id": id, "content": ""
+                })
+            }));
+        }
+    }
+    *messages = out;
 }
 
 /// `defaultClaudeToolType(tools)`: default `type: "custom"` on tools that carry

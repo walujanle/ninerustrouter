@@ -305,7 +305,7 @@ onMounted(() => {
       <!-- Endpoint Card -->
       <Card>
         <h2 class="text-lg font-semibold mb-4 flex items-center gap-2">
-          <span class="material-symbols-outlined text-primary">api</span>
+          <AppIcon name="api" class="text-primary" />
           API Endpoint
         </h2>
 
@@ -326,7 +326,7 @@ onMounted(() => {
       <Card id="require-api-key">
         <div class="flex items-center justify-between mb-4">
           <h2 class="text-lg font-semibold flex items-center gap-2">
-            <span class="material-symbols-outlined text-primary">vpn_key</span>
+            <AppIcon name="vpn_key" class="text-primary" />
             API Keys
           </h2>
           <Button icon="add" @click="showAddModal = true">Create Key</Button>
@@ -346,7 +346,7 @@ onMounted(() => {
 
         <div v-if="keys.length === 0" class="text-center py-12">
           <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary mb-4">
-            <span class="material-symbols-outlined text-[32px]">vpn_key</span>
+            <AppIcon name="vpn_key" class="text-[32px]" />
           </div>
           <p class="text-text-main font-medium mb-1">No API keys yet</p>
           <p class="text-sm text-text-muted mb-4">Create your first API key to get started</p>
@@ -370,9 +370,7 @@ onMounted(() => {
                   :title="visibleKeys.has(apiKey.id) ? 'Hide key' : 'Show key'"
                   @click="toggleKeyVisibility(apiKey.id)"
                 >
-                  <span class="material-symbols-outlined text-[14px]">
-                    {{ visibleKeys.has(apiKey.id) ? "visibility_off" : "visibility" }}
-                  </span>
+                  <AppIcon :name="visibleKeys.has(apiKey.id) ? 'visibility_off' : 'visibility'" class="text-[14px]" />
                 </button>
                 <button
                   type="button"
@@ -381,9 +379,7 @@ onMounted(() => {
                   class="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
                   @click="copy(apiKey.key, apiKey.id)"
                 >
-                  <span class="material-symbols-outlined text-[14px]">
-                    {{ copied === apiKey.id ? "check" : "content_copy" }}
-                  </span>
+                  <AppIcon :name="copied === apiKey.id ? 'check' : 'content_copy'" class="text-[14px]" />
                 </button>
               </div>
               <p class="text-xs text-text-muted mt-1">
@@ -420,7 +416,7 @@ onMounted(() => {
                 class="p-2 hover:bg-red-500/10 rounded text-red-500 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
                 @click="handleDeleteKey(apiKey.id)"
               >
-                <span class="material-symbols-outlined text-[18px]">delete</span>
+                <AppIcon name="delete" class="text-[18px]" />
               </button>
             </div>
           </div>
@@ -468,7 +464,7 @@ onMounted(() => {
                 class="text-text-muted hover:text-red-500"
                 @click="accessAllow = accessAllow.filter((e) => e !== entry)"
               >
-                <span class="material-symbols-outlined text-[12px]">close</span>
+                <AppIcon name="close" class="text-[12px]" />
               </button>
             </span>
           </div>

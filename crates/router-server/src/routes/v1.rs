@@ -156,8 +156,8 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 /// Parse a JSON body, or a 400 `"Invalid JSON body"`.
 #[allow(clippy::result_large_err)] // `Response` is the natural error here.
-fn parse_json(bytes: &Bytes) -> Result<Value, Response> {
-    serde_json::from_slice(bytes).map_err(|_| json_err(400, "Invalid JSON body"))
+fn parse_json(bytes: Bytes) -> Result<Value, Response> {
+    serde_json::from_slice(&bytes).map_err(|_| json_err(400, "Invalid JSON body"))
 }
 
 fn one_chunk_stream(bytes: Vec<u8>) -> ByteStream {
@@ -341,7 +341,7 @@ async fn chat_route(
     headers: &HeaderMap,
     query_key: Option<&str>,
     endpoint: &str,
-    body: &Bytes,
+    body: Bytes,
 ) -> Response {
     let Ok(body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
@@ -377,7 +377,7 @@ pub async fn chat_completions(
         &headers,
         params.get("key").map(String::as_str),
         "/v1/chat/completions",
-        &body,
+        body,
     )
     .await
 }
@@ -393,7 +393,7 @@ pub async fn messages(
         &headers,
         params.get("key").map(String::as_str),
         "/v1/messages",
-        &body,
+        body,
     )
     .await
 }
@@ -409,7 +409,7 @@ pub async fn responses(
         &headers,
         params.get("key").map(String::as_str),
         "/v1/responses",
-        &body,
+        body,
     )
     .await
 }
@@ -426,7 +426,7 @@ pub async fn codex(
         &headers,
         params.get("key").map(String::as_str),
         "/v1/responses",
-        &body,
+        body,
     )
     .await
 }
@@ -438,7 +438,7 @@ pub async fn responses_compact(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let Ok(mut body) = parse_json(&body) else {
+    let Ok(mut body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
     };
     if let Some(obj) = body.as_object_mut() {
@@ -476,13 +476,14 @@ pub async fn ollama_chat(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let model = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| "llama3.2".to_string());
-    let Ok(body) = parse_json(&body) else {
+    let Ok(body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
     };
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("llama3.2")
+        .to_string();
 
     let api_key = handler_api_key(&headers);
     if let Some(response) = gate_chat_target(
@@ -894,7 +895,7 @@ pub async fn embeddings(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Ok(body) = parse_json(&body) else {
+    let Ok(body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
     };
     let api_key = handler_api_key(&headers);
@@ -1060,7 +1061,7 @@ pub async fn systemone(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let Ok(body) = parse_json(&body) else {
+    let Ok(body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
     };
     let api_key = handler_api_key(&headers);
@@ -1164,7 +1165,7 @@ pub async fn search(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let Ok(body) = parse_json(&body) else {
+    let Ok(body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
     };
     let api_key = handler_api_key(&headers);
@@ -1314,7 +1315,7 @@ pub async fn web_fetch(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let Ok(body) = parse_json(&body) else {
+    let Ok(body) = parse_json(body) else {
         return json_err(400, "Invalid JSON body");
     };
     let api_key = handler_api_key(&headers);

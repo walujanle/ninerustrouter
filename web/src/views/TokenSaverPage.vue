@@ -121,7 +121,7 @@ onMounted(async () => {
     <Card id="rtk">
       <div class="flex items-center justify-between mb-2">
         <h2 class="text-lg font-semibold flex items-center gap-2">
-          <span class="material-symbols-outlined text-primary"> bolt </span>
+          <AppIcon name="bolt" class="text-primary" />
           Token Saver
         </h2>
       </div>

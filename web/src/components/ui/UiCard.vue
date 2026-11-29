@@ -36,7 +36,7 @@ const paddings: Record<string, string> = {
     <div v-if="props.title || $slots.action" class="flex items-center justify-between mb-4">
       <div class="flex items-center gap-3">
         <div v-if="props.icon" class="p-2 rounded-[10px] bg-bg text-text-muted">
-          <span class="material-symbols-outlined text-[20px]">{{ props.icon }}</span>
+          <AppIcon :name="props.icon" class="text-[20px]" />
         </div>
         <div>
           <h3 v-if="props.title" class="text-text-main font-semibold">{{ props.title }}</h3>

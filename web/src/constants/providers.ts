@@ -1,5 +1,5 @@
 // Provider definitions — served by `GET /api/registry` via the registry store.
-// The store is loaded before the router mounts, so every accessor reads
+// The store is loaded before the dashboard mounts, so every accessor reads
 // synchronously.
 import { useRegistryStore } from "@/stores/registry";
 

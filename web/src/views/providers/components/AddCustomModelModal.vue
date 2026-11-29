@@ -134,11 +134,11 @@ function handleKeyDown(e: KeyboardEvent) {
 
       <!-- Test result -->
       <div v-if="testStatus === 'ok'" class="flex items-center gap-2 text-sm text-green-600">
-        <span class="material-symbols-outlined text-base">check_circle</span>
+        <AppIcon name="check_circle" class="text-base" />
         Model is reachable
       </div>
       <div v-if="testStatus === 'error'" class="flex items-start gap-2 text-sm text-red-500">
-        <span class="material-symbols-outlined text-base shrink-0">cancel</span>
+        <AppIcon name="cancel" class="text-base shrink-0" />
         <span>{{ testError || "Model not reachable" }}</span>
       </div>
 

@@ -26,8 +26,7 @@
 //! URL, the session and account headers, and the whole body transform.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -35,7 +34,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use futures::future::join_all;
 use regex::Regex;
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value, json};
 
 use crate::catalog::get_thinking_levels;
@@ -52,7 +51,7 @@ use crate::executors::retry::RetryConfig;
 use crate::providers::lookup::model_upstream_id;
 use crate::providers::model::Transport;
 use crate::runtime_config::http_status;
-use crate::session_manager::{SessionIdentityInput, now_ms, resolve_session_id};
+use crate::session_manager::{SessionIdentityInput, now_ms, resolve_prompt_cache_session_id};
 use crate::translator::concerns::image::fetch_image_as_base64;
 use crate::translator::concerns::primitives::js_truthy;
 use crate::translator::formats::responses_api::normalize_responses_input;
@@ -387,7 +386,7 @@ fn normalize_codex_tools(body: &mut Value) {
 /// Resolve the conversation-stable session id: client session, then
 /// assistant-text hash, then workspace, then connection.
 fn resolve_cache_session_id(body: &Value, credentials: &Credentials) -> String {
-    resolve_session_id(&SessionIdentityInput {
+    resolve_prompt_cache_session_id(&SessionIdentityInput {
         headers: &credentials.raw_headers,
         body,
         connection_id: credentials.connection_id.as_deref(),
@@ -687,28 +686,13 @@ pub struct CodexExecutor {
     /// Used for the transport, the URL and the OAuth refresh. The body and
     /// header hooks are this executor's own.
     inner: DefaultExecutor,
-    /// Set by `transform_request`, read by `build_url`.
-    is_compact: AtomicBool,
-    /// Set by `transform_request`, read by `build_headers`. The base loop calls
-    /// the two hooks in that order.
-    session_id: Mutex<Option<String>>,
 }
 
 impl CodexExecutor {
     pub fn new() -> Self {
         Self {
             inner: DefaultExecutor::new("codex"),
-            is_compact: AtomicBool::new(false),
-            session_id: Mutex::new(None),
         }
-    }
-
-    fn current_session_id(&self) -> Option<String> {
-        self.session_id
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .filter(|s| !s.is_empty())
     }
 }
 
@@ -728,7 +712,6 @@ impl Executor for CodexExecutor {
         self.inner.config()
     }
 
-    /// `/compact` is a separate endpoint rather than a body flag.
     fn build_url(
         &self,
         model: &str,
@@ -736,18 +719,10 @@ impl Executor for CodexExecutor {
         url_index: usize,
         credentials: &Credentials,
     ) -> Result<String, ExecError> {
-        let base = self
-            .inner
-            .build_url(model, stream, url_index, credentials)?;
-        Ok(if self.is_compact.load(Ordering::Relaxed) {
-            format!("{base}/compact")
-        } else {
-            base
-        })
+        self.inner.build_url(model, stream, url_index, credentials)
     }
 
-    /// Adds the Codex identity headers. `transform_request` runs BEFORE
-    /// `build_headers`, which is what makes the session id available here.
+    /// The transformed body carries this request's cache-routing key.
     fn build_headers(
         &self,
         credentials: &Credentials,
@@ -760,11 +735,17 @@ impl Executor for CodexExecutor {
             .inner
             .build_headers(credentials, stream, url, model, body)?;
 
-        let session_id = self
-            .current_session_id()
-            .or_else(|| credentials.connection_id.clone().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "default".to_string());
-        insert_header(&mut headers, "session_id", &session_id)?;
+        let session_id = body
+            .and_then(|body| body.get("prompt_cache_key"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256 && HeaderValue::from_str(s).is_ok())
+            .or(credentials
+                .connection_id
+                .as_deref()
+                .filter(|s| !s.is_empty()))
+            .unwrap_or("default");
+        insert_header(&mut headers, "session_id", session_id)?;
 
         // Identify the client type to the Codex backend (matches the official
         // codex CLI).
@@ -858,21 +839,23 @@ impl Executor for CodexExecutor {
         _stream: bool,
         credentials: &Credentials,
     ) -> Value {
-        let compact = body.get("_compact").is_some_and(js_truthy);
-        self.is_compact.store(compact, Ordering::Relaxed);
-        if let Some(obj) = body.as_object_mut() {
-            obj.shift_remove("_compact");
-        }
         if !body.is_object() {
             return body;
         }
-
-        let session_id = resolve_cache_session_id(&body, credentials);
-        if let Ok(mut guard) = self.session_id.lock() {
-            *guard = Some(session_id.clone());
+        if let Some(obj) = body.as_object_mut() {
+            obj.shift_remove("_compact");
+        }
+        if !body.get("prompt_cache_key").is_some_and(js_truthy) {
+            let session = resolve_cache_session_id(&body, credentials);
+            body["prompt_cache_key"] = Value::String(session);
         }
 
-        if let Some(normalized) = normalize_responses_input(body.get("input")) {
+        if !body
+            .get("input")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+            && let Some(normalized) = normalize_responses_input(body.get("input"))
+        {
             body["input"] = Value::Array(normalized);
         }
 
@@ -906,11 +889,6 @@ impl Executor for CodexExecutor {
         }
 
         body["store"] = json!(false);
-
-        let has_cache_key = body.get("prompt_cache_key").is_some_and(js_truthy);
-        if !has_cache_key && !session_id.is_empty() {
-            body["prompt_cache_key"] = json!(session_id);
-        }
 
         // Map the virtual Codex review models onto the upstream model before
         // the suffix parsing below.
@@ -1037,12 +1015,9 @@ impl Executor for CodexExecutor {
     /// Prefetch images once, then run the base loop wrapped in the SSE-level
     /// retry.
     async fn execute(&self, req: ExecuteRequest<'_>) -> Result<UpstreamResponse, ExecError> {
-        // The request is rebuilt per SSE retry rather than consumed once: the
-        // base loop takes the body and the transformed copy, and only the
-        // prefetched bytes must survive into the next attempt.
         let ExecuteRequest {
             model,
-            mut body,
+            body,
             stream,
             credentials,
             cancel,
@@ -1058,17 +1033,19 @@ impl Executor for CodexExecutor {
             .and_then(Value::as_array)
             .map(Vec::len)
             .unwrap_or(0);
-        let session = self
-            .current_session_id()
-            .unwrap_or_else(|| "pending".to_string());
+        let base_loop = BaseLoop {
+            outer: self,
+            compact: body.get("_compact").is_some_and(js_truthy),
+        };
         tracing::debug!(
             target: "router_sse::executor",
-            "CODEX execute start | inputItems={input_len} | images={image_count} | sessionId={session}"
+            "CODEX execute start | inputItems={input_len} | images={image_count}"
         );
 
-        let started = Instant::now();
-        prefetch_images(&mut body).await;
+        let mut body = body;
         if image_count > 0 {
+            let started = Instant::now();
+            prefetch_images(body.to_mut()).await;
             tracing::debug!(
                 target: "router_sse::executor",
                 "CODEX prefetchImages done | {}ms",
@@ -1087,7 +1064,7 @@ impl Executor for CodexExecutor {
         loop {
             let attempt_req = ExecuteRequest {
                 model,
-                body: body.clone(),
+                body: std::borrow::Cow::Borrowed(body.as_ref()),
                 stream,
                 credentials,
                 cancel: cancel.clone(),
@@ -1096,7 +1073,7 @@ impl Executor for CodexExecutor {
                 provider_session_id,
                 client_tool,
             };
-            let mut result = BaseLoop { outer: self }.execute(attempt_req).await?;
+            let mut result = base_loop.execute(attempt_req).await?;
 
             let peek = peek_sse_transient_error(result.take_body()).await;
             let Some(matched) = peek.matched.clone() else {
@@ -1163,6 +1140,7 @@ impl Executor for CodexExecutor {
 /// inherits the trait's default `execute`.
 struct BaseLoop<'a> {
     outer: &'a CodexExecutor,
+    compact: bool,
 }
 
 impl Executor for BaseLoop<'_> {
@@ -1181,7 +1159,13 @@ impl Executor for BaseLoop<'_> {
         url_index: usize,
         credentials: &Credentials,
     ) -> Result<String, ExecError> {
-        self.outer.build_url(model, stream, url_index, credentials)
+        let mut url = self
+            .outer
+            .build_url(model, stream, url_index, credentials)?;
+        if self.compact {
+            url.push_str("/compact");
+        }
+        Ok(url)
     }
 
     fn build_headers(
@@ -1215,6 +1199,47 @@ impl Executor for BaseLoop<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_routing_and_compact_urls_belong_to_the_request() {
+        let executor = CodexExecutor::new();
+        let credentials = Credentials::default();
+        let normal = BaseLoop {
+            outer: &executor,
+            compact: false,
+        };
+        let compact = BaseLoop {
+            outer: &executor,
+            compact: true,
+        };
+        let first = normal.transform_request(
+            "gpt-5.4",
+            json!({"input": "hello", "prompt_cache_key": "first"}),
+            false,
+            &credentials,
+        );
+        let second = compact.transform_request(
+            "gpt-5.4",
+            json!({"input": "summarize", "_compact": true, "prompt_cache_key": "second"}),
+            false,
+            &credentials,
+        );
+        let normal_url = normal.build_url("gpt-5.4", false, 0, &credentials).unwrap();
+        let compact_url = compact
+            .build_url("gpt-5.4", false, 0, &credentials)
+            .unwrap();
+        assert!(normal_url.ends_with("/responses"));
+        assert_eq!(compact_url, format!("{normal_url}/compact"));
+        assert!(second.get("_compact").is_none());
+        let first_headers = normal
+            .build_headers(&credentials, false, &normal_url, "gpt-5.4", Some(&first))
+            .unwrap();
+        let second_headers = compact
+            .build_headers(&credentials, false, &compact_url, "gpt-5.4", Some(&second))
+            .unwrap();
+        assert_eq!(first_headers["session_id"], "first");
+        assert_eq!(second_headers["session_id"], "second");
+    }
 
     #[test]
     fn property_escapes_are_detected_only_with_an_odd_backslash_run() {

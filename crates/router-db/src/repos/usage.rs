@@ -473,8 +473,6 @@ pub struct StatsContext<'a> {
 
 /// The full usage stats payload for a period.
 pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) -> DbResult<Value> {
-    stats::sweep_stale_pending(ctx.now_ms);
-
     let mut by_provider = Map::new();
     let mut by_model = Map::new();
     let mut by_account = Map::new();

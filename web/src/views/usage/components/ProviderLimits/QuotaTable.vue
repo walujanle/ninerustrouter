@@ -179,13 +179,13 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
       >
         <!-- Name -->
         <div class="flex w-36 min-w-0 items-center gap-1.5">
-          <span
-            class="material-symbols-outlined text-[13px] shrink-0"
+          <AppIcon
+            :name="getColorClasses(quota.remaining).icon"
+            class="text-[13px] shrink-0"
             :class="getColorClasses(quota.remaining).text"
             :title="getColorClasses(quota.remaining).status"
             aria-hidden="true"
-            >{{ getColorClasses(quota.remaining).icon }}</span
-          >
+          />
           <span class="sr-only">{{ getColorClasses(quota.remaining).status }}</span>
           <span :class="`${nameText} font-medium text-text-primary truncate`">
             {{ quota.name }}
@@ -291,7 +291,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
           :aria-label="`Hide quota ${quota.name}`"
           @click="props.onHideQuota?.(quota)"
         >
-          <span class="material-symbols-outlined text-[15px]"> visibility_off </span>
+          <AppIcon name="visibility_off" class="text-[15px]" />
         </button>
       </div>
     </div>

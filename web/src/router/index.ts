@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
 
+import { useRegistryStore } from "@/stores/registry";
 import { get } from "@/utils/api";
 
 // Dashboard routes render inside `DashboardLayout`; the auth routes render bare.
@@ -181,24 +182,23 @@ router.afterEach((to) => {
  * not flash a dashboard it cannot populate. It is not a security control.
  */
 router.beforeEach(async (to) => {
-	if (!to.path.startsWith("/dashboard")) return true;
+	if (to.matched[0]?.path !== "/dashboard") return true;
+
+	// Start the static registry and auth probe together. Public routes can
+	// mount without waiting for the registry, and an auth redirect is immediate.
+	const registry = useRegistryStore()
+		.load()
+		.catch(() => {});
+	const login = { name: "login", query: { redirect: to.fullPath } };
 	try {
-		// `requireLogin` is a settings value that changes only when the user
-		// edits it, so it is cached across navigations; `auth/status` is not —
-		// a logout must be seen on the next navigation, not after a TTL.
-		const { requireLogin } = (await get("/api/settings/require-login", {
-			cacheMs: 30_000,
-		})) as {
-			requireLogin: boolean;
-		};
-		if (!requireLogin) return true;
 		const status = (await get("/api/auth/status")) as {
 			authenticated?: boolean;
+			requireLogin?: boolean;
 		};
-		if (status?.authenticated) return true;
-		return { name: "login", query: { redirect: to.fullPath } };
+		if (status?.requireLogin !== false && !status?.authenticated) return login;
 	} catch {
-		// A 401 from either probe means the session is gone.
-		return { name: "login", query: { redirect: to.fullPath } };
+		return login;
 	}
+	await registry;
+	return true;
 });

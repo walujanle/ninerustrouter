@@ -62,7 +62,7 @@ const FEATURES = [
           <div
             class="w-10 h-10 rounded-lg flex items-center justify-center mb-4 bg-[#f97815]/10 text-[#f97815] group-hover:scale-110 transition-transform duration-300"
           >
-            <span class="material-symbols-outlined">{{ feature.icon }}</span>
+            <AppIcon :name="feature.icon" />
           </div>
           <h3 class="text-lg font-bold mb-2 transition-colors group-hover:text-[#f97815]">
             {{ feature.title }}

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, defineAsyncComponent, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import RequestLogger from "@/components/RequestLogger.vue";
-import UsageStats from "@/components/UsageStats.vue";
 import SegmentedControl from "@/components/ui/SegmentedControl.vue";
+
+const UsageStats = defineAsyncComponent(() => import("@/components/UsageStats.vue"));
+const RequestLogger = defineAsyncComponent(() => import("@/components/RequestLogger.vue"));
 
 const PERIODS = [
 	{ value: "today", label: "Today" },

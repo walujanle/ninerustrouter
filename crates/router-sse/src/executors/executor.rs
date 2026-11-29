@@ -36,16 +36,11 @@ pub trait ExecutorLog: Send + Sync {
     fn error(&self, tag: &str, message: &str);
 }
 
-/// `tracing`'s own level filter decides whether this shows.
-fn dbg_fetch(message: &str) {
-    tracing::debug!(target: "router_sse::executor", "{message}");
-}
-
-/// Everything `execute` needs. `body` is owned so each URL attempt transforms a
-/// fresh copy, since `transform_request` runs once per iteration.
+/// Everything `execute` needs. The caller can keep the body for account or auth
+/// retries while each URL attempt transforms its own copy.
 pub struct ExecuteRequest<'a> {
     pub model: &'a str,
-    pub body: Value,
+    pub body: std::borrow::Cow<'a, Value>,
     pub stream: bool,
     pub credentials: &'a Credentials,
     pub cancel: Option<CancellationToken>,
@@ -69,7 +64,7 @@ impl<'a> ExecuteRequest<'a> {
     ) -> Self {
         Self {
             model,
-            body,
+            body: std::borrow::Cow::Owned(body),
             stream,
             credentials,
             cancel: None,
@@ -403,24 +398,30 @@ pub trait Executor: Send + Sync {
 
         while url_index < fallback_count {
             let url = self.build_url(req.model, req.stream, url_index, req.credentials)?;
-            let mut transformed =
-                self.transform_request(req.model, req.body.clone(), req.stream, req.credentials);
-            // The fingerprint pass parks the rename map on the body for the
-            // orchestrator to pick up; the wire body must not carry it.
-            if let Some(obj) = transformed.as_object_mut() {
-                obj.remove(crate::utils::fingerprint::RENAMED_TOOL_NAMES_FIELD);
-            }
-            let mut headers = self.build_headers(
-                req.credentials,
-                req.stream,
-                &url,
-                req.model,
-                Some(&transformed),
-            )?;
-            apply_header_overrides(&mut headers, &req.credentials.header_overrides)?;
-            let body_bytes = Bytes::from(
-                serde_json::to_vec(&transformed).map_err(|e| ExecError::Build(e.to_string()))?,
-            );
+            let (headers, body_bytes) = {
+                let mut transformed = self.transform_request(
+                    req.model,
+                    req.body.as_ref().clone(),
+                    req.stream,
+                    req.credentials,
+                );
+                // The rename map is for the orchestrator, so it stays off the wire.
+                if let Some(obj) = transformed.as_object_mut() {
+                    obj.remove(crate::utils::fingerprint::RENAMED_TOOL_NAMES_FIELD);
+                }
+                let mut headers = self.build_headers(
+                    req.credentials,
+                    req.stream,
+                    &url,
+                    req.model,
+                    Some(&transformed),
+                )?;
+                apply_header_overrides(&mut headers, &req.credentials.header_overrides)?;
+                let body_bytes = serde_json::to_vec(&transformed)
+                    .map_err(|e| ExecError::Build(e.to_string()))?;
+                // Free the transformed JSON ahead of the network wait.
+                (headers, body_bytes)
+            };
 
             let target = prepare_send(&url, &req.proxy_options).await?;
             let mut builder = target.client.post(&target.url);
@@ -430,16 +431,16 @@ pub trait Executor: Send + Sync {
             for (name, value) in &target.extra_headers {
                 builder = builder.header(name.as_str(), value.as_str());
             }
-            let request = builder
-                .body(body_bytes.clone())
-                .build()
-                .map_err(ExecError::Request)?;
-
-            dbg_fetch(&format!(
+            tracing::debug!(
+                target: "router_sse::executor",
                 "{} -> {url} | body={}B | connectTimeout={timeout_ms}ms",
                 self.provider().to_uppercase(),
                 body_bytes.len()
-            ));
+            );
+            let request = builder
+                .body(body_bytes)
+                .build()
+                .map_err(ExecError::Request)?;
 
             let send = target.client.execute(request);
             let outcome = match req.cancel.as_ref() {
@@ -455,7 +456,7 @@ pub trait Executor: Send + Sync {
                 Ok(Ok(response)) => {
                     let status = response.status().as_u16();
                     let response_headers = response.headers().clone();
-                    dbg_fetch(&format!("{} <- {status}", self.provider().to_uppercase()));
+                    tracing::debug!(target: "router_sse::executor", "{} <- {status}", self.provider().to_uppercase());
 
                     let attempts = attempts_by_url.get(&url_index).copied().unwrap_or(0);
                     let entry = retry_config.entry(status);
@@ -489,14 +490,15 @@ pub trait Executor: Send + Sync {
                     });
                 }
                 Ok(Err(error)) => {
-                    dbg_fetch(&format!("{} x {error}", self.provider().to_uppercase()));
+                    tracing::debug!(target: "router_sse::executor", "{} x {error}", self.provider().to_uppercase());
                     last_error = Some(ExecError::Request(error));
                 }
                 Err(_elapsed) => {
-                    dbg_fetch(&format!(
+                    tracing::debug!(
+                        target: "router_sse::executor",
                         "{} x connect timeout",
                         self.provider().to_uppercase()
-                    ));
+                    );
                     last_error = Some(ExecError::ConnectTimeout);
                 }
             }

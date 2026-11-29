@@ -26,7 +26,8 @@ const isDeviceCode = ref(false);
 const deviceData = ref<Record<string, any> | null>(null);
 const polling = ref(false);
 
-let pollingAborted = false;
+let devicePoll: AbortController | null = null;
+let flowRequest: AbortController | null = null;
 let opened = false;
 let callbackProcessed = false;
 // Proxy-flow session ledger: which provider's proxy THIS modal session started,
@@ -74,6 +75,19 @@ async function exchangeTokens(code: string, state: string | null) {
 }
 
 // Poll for device code token
+function waitForPoll(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, ms);
+		if (signal.aborted) finish();
+		else signal.addEventListener("abort", finish, { once: true });
+	});
+}
+
 async function startPolling(
 	deviceCode: string,
 	codeVerifier: string,
@@ -81,7 +95,10 @@ async function startPolling(
 	extraData: Record<string, any> | null,
 	deadlineMs?: number,
 ) {
-	pollingAborted = false;
+	devicePoll?.abort();
+	devicePoll = new AbortController();
+	const { signal } = devicePoll;
+	const provider = props.provider;
 	polling.value = true;
 	// Honor the upstream's expires_in when supplied so we don't time out earlier
 	// than the device code itself. Default 120s for providers that surface none.
@@ -91,32 +108,23 @@ async function startPolling(
 	const deadline =
 		startedAt + (typeof deadlineMs === "number" && Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs : 120_000);
 
-	while (Date.now() < deadline) {
-		if (pollingAborted) {
-			console.log("[OAuthModal] Polling aborted");
-			polling.value = false;
-			return;
-		}
-
-		await new Promise((r) => setTimeout(r, interval * 1000));
-
-		if (pollingAborted) {
-			console.log("[OAuthModal] Polling aborted after sleep");
-			polling.value = false;
-			return;
-		}
+	while (!signal.aborted && Date.now() < deadline) {
+		await waitForPoll(Math.min(interval * 1000, deadline - Date.now()), signal);
+		if (signal.aborted) return;
+		if (Date.now() >= deadline) break;
 
 		try {
-			const res = await fetch(`/api/oauth/${props.provider}/poll`, {
+			const res = await fetch(`/api/oauth/${provider}/poll`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ deviceCode, codeVerifier, extraData }),
+				signal,
 			});
 
 			const data = await res.json();
+			if (signal.aborted) return;
 
 			if (data.success) {
-				pollingAborted = true;
 				step.value = "success";
 				polling.value = false;
 				emit("success");
@@ -131,6 +139,7 @@ async function startPolling(
 				interval = Math.min(interval + 5, 30);
 			}
 		} catch (err) {
+			if (signal.aborted) return;
 			error.value = (err as Error).message;
 			step.value = "error";
 			polling.value = false;
@@ -138,6 +147,7 @@ async function startPolling(
 		}
 	}
 
+	if (signal.aborted) return;
 	error.value = "Authorization timeout";
 	step.value = "error";
 	polling.value = false;
@@ -152,7 +162,11 @@ function stopOwnedProxy() {
 }
 
 async function startOAuthFlow() {
-	if (!props.provider) return;
+	if (!props.isOpen || !props.provider) return;
+	flowRequest?.abort();
+	const controller = new AbortController();
+	flowRequest = controller;
+	const { signal } = controller;
 	try {
 		error.value = null;
 
@@ -162,8 +176,9 @@ async function startOAuthFlow() {
 			step.value = "waiting";
 
 			const deviceCodeUrl = new URL(`/api/oauth/${props.provider}/device-code`, window.location.origin);
-			const res = await fetch(deviceCodeUrl.toString());
+			const res = await fetch(deviceCodeUrl.toString(), { signal });
 			const data = await res.json();
+			if (signal.aborted) return;
 			if (!res.ok) throw new Error(data.error);
 
 			deviceData.value = data;
@@ -197,8 +212,9 @@ async function startOAuthFlow() {
 				if (v) authorizeUrl.searchParams.set(k, v as string);
 			});
 		}
-		const res = await fetch(authorizeUrl.toString());
+		const res = await fetch(authorizeUrl.toString(), { signal });
 		const data = await res.json();
+		if (signal.aborted) return;
 		if (!res.ok) throw new Error(data.error);
 
 		// Codex: start proxy with server-side session (auto-exchange) + fallback to channels
@@ -220,6 +236,7 @@ async function startOAuthFlow() {
 			}
 		}
 
+		if (signal.aborted) return;
 		authData.value = { ...data, redirectUri, codexServerSide };
 
 		// Take ownership of the server-side proxy so close stops it exactly once.
@@ -253,8 +270,11 @@ async function startOAuthFlow() {
 			if (!window.open(data.authUrl, "oauth_popup", "width=600,height=700")) step.value = "input";
 		}
 	} catch (err) {
+		if (signal.aborted) return;
 		error.value = (err as Error).message;
 		step.value = "error";
+	} finally {
+		if (flowRequest === controller) flowRequest = null;
 	}
 }
 
@@ -271,7 +291,7 @@ watch(
 		isDeviceCode.value = false;
 		deviceData.value = null;
 		polling.value = false;
-		pollingAborted = false;
+		callbackProcessed = false;
 		flow.proxyStarted = false;
 		flow.proxyProvider = null;
 		flow.stopSent = false;
@@ -285,7 +305,10 @@ watch(
 	() => props.isOpen,
 	(open) => {
 		if (open) return;
-		pollingAborted = true;
+		flowRequest?.abort();
+		devicePoll?.abort();
+		devicePoll = null;
+		authData.value = null;
 		opened = false;
 		stopOwnedProxy();
 		flow.proxyStarted = false;
@@ -298,25 +321,33 @@ watch(
 // Server-side proxy mode (codex fixed-port): poll status until the proxy
 // auto-exchanges and saves the connection.
 watch(
-	authData,
-	(data) => {
+	[() => props.isOpen, authData],
+	([open, data], _previous, onCleanup) => {
+		if (!open) return;
 		const pollProvider = data?.codexServerSide ? "codex" : data?.proxyProvider ? data.proxyProvider : null;
 		if (!pollProvider || !data?.state) return;
 		if (callbackProcessed) return;
-		let cancelled = false;
+		const controller = new AbortController();
+		const { signal } = controller;
+		let timer: ReturnType<typeof setTimeout>;
+		onCleanup(() => {
+			clearTimeout(timer);
+			controller.abort();
+		});
 		const POLL_INTERVAL_MS = 1500;
 		const MAX_ATTEMPTS = 200; // ~5 minutes
 		let attempts = 0;
 
 		const tick = async () => {
-			if (cancelled || callbackProcessed) return;
+			if (signal.aborted || callbackProcessed) return;
 			attempts += 1;
 			try {
 				const res = await fetch(
 					`/api/oauth/${pollProvider}/poll-status?state=${encodeURIComponent(data.state)}`,
+					{ signal },
 				);
 				const payload = await res.json();
-				if (cancelled || callbackProcessed) return;
+				if (signal.aborted || callbackProcessed) return;
 				if (payload.status === "done") {
 					callbackProcessed = true;
 					step.value = "success";
@@ -332,25 +363,21 @@ watch(
 			} catch {
 				// Network error, keep polling
 			}
+			if (signal.aborted || callbackProcessed) return;
 			if (attempts >= MAX_ATTEMPTS) {
 				callbackProcessed = true;
 				error.value = "Authentication timeout";
 				step.value = "error";
 				return;
 			}
-			setTimeout(tick, POLL_INTERVAL_MS);
+			timer = setTimeout(tick, POLL_INTERVAL_MS);
 		};
-		setTimeout(tick, POLL_INTERVAL_MS);
-		return () => {
-			cancelled = true;
-		};
+		timer = setTimeout(tick, POLL_INTERVAL_MS);
 	},
 	{ immediate: true },
 );
 
 // Listen for the OAuth callback via multiple methods.
-let channel: BroadcastChannel | null = null;
-
 function handleCallback(data: Record<string, any>) {
 	if (callbackProcessed) return;
 
@@ -394,10 +421,16 @@ function handleStorage(event: StorageEvent) {
 }
 
 watch(
-	authData,
-	(data) => {
-		if (!data) return;
+	[() => props.isOpen, authData],
+	([open, data], _previous, onCleanup) => {
+		if (!open || !data) return;
 		callbackProcessed = false; // Reset when authData changes
+		let channel: BroadcastChannel | null = null;
+		onCleanup(() => {
+			window.removeEventListener("message", handleMessage);
+			window.removeEventListener("storage", handleStorage);
+			channel?.close();
+		});
 
 		window.addEventListener("message", handleMessage);
 
@@ -428,9 +461,9 @@ watch(
 );
 
 onBeforeUnmount(() => {
-	window.removeEventListener("message", handleMessage);
-	window.removeEventListener("storage", handleStorage);
-	channel?.close();
+	flowRequest?.abort();
+	devicePoll?.abort();
+	stopOwnedProxy();
 });
 
 // Handle manual URL input
@@ -500,7 +533,7 @@ function copyAuthUrl() {
       <template v-if="(step === 'waiting' || step === 'input') && !isDeviceCode">
         <!-- Option A: Auto via popup -->
         <div class="flex items-center gap-2 px-3 py-2 border border-border rounded-lg bg-sidebar/50">
-          <span class="material-symbols-outlined text-base text-primary animate-spin">progress_activity</span>
+          <AppIcon name="progress_activity" class="text-base text-primary animate-spin" />
           <span class="text-sm">Waiting for popup authorization…</span>
         </div>
 
@@ -583,7 +616,7 @@ function copyAuthUrl() {
           </div>
         </div>
         <div v-if="polling" class="flex items-center justify-center gap-2 text-sm text-text-muted">
-          <span class="material-symbols-outlined animate-spin">progress_activity</span>
+          <AppIcon name="progress_activity" class="animate-spin" />
           Waiting for authorization...
         </div>
       </template>
@@ -591,7 +624,7 @@ function copyAuthUrl() {
       <!-- Success Step -->
       <div v-if="step === 'success'" class="text-center py-6">
         <div class="size-16 mx-auto mb-4 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-          <span class="material-symbols-outlined text-3xl text-green-600">check_circle</span>
+          <AppIcon name="check_circle" class="text-3xl text-green-600" />
         </div>
         <h3 class="text-lg font-semibold mb-2">Connected Successfully!</h3>
         <p class="text-sm text-text-muted mb-4">
@@ -603,7 +636,7 @@ function copyAuthUrl() {
       <!-- Error Step -->
       <div v-if="step === 'error'" class="text-center py-6">
         <div class="size-16 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
-          <span class="material-symbols-outlined text-3xl text-red-600">error</span>
+          <AppIcon name="error" class="text-3xl text-red-600" />
         </div>
         <h3 class="text-lg font-semibold mb-2">Connection Failed</h3>
         <p class="text-sm text-red-600 mb-4">{{ error }}</p>

@@ -4,9 +4,13 @@
 //! embedded. Unmatched client routes fall back to `index.html`, which is what
 //! keeps a hard reload on `/dashboard/keys` working.
 
+use std::borrow::Cow;
+
 use axum::body::Body;
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
 use rust_embed::RustEmbed;
 
 /// `web/dist` relative to this crate. `AGENTS.md` states the release build
@@ -22,20 +26,20 @@ use rust_embed::RustEmbed;
 struct Assets;
 
 /// Serve one embedded file, or the SPA shell, or a 404.
-pub async fn serve(uri: Uri) -> Response {
+pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 
-    if let Some(response) = file(path) {
+    if let Some(response) = file(path, &headers) {
         return response;
     }
     // An unmatched API path is a 404, not the SPA shell; only client routes
     // get the shell.
-    if path.starts_with("api/") || path.starts_with("v1") {
+    if path.starts_with("api/") || path.starts_with("v1") || path.starts_with("assets/") {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
     // A client-side route (`/dashboard`, `/login`, …) has no file of its own.
-    match file("index.html") {
+    match file("index.html", &headers) {
         Some(response) => response,
         None => missing_shell(),
     }
@@ -61,14 +65,55 @@ max-width:40rem;margin:4rem auto;padding:0 1.5rem;line-height:1.6;\">\
         .into_response()
 }
 
-fn file(path: &str) -> Option<Response> {
+fn file(path: &str, headers: &HeaderMap) -> Option<Response> {
     let asset = Assets::get(path)?;
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    Response::builder()
-        .header(header::CONTENT_TYPE, mime.as_ref())
-        .header(header::CACHE_CONTROL, cache_control(path))
-        .body(Body::from(asset.data.into_owned()))
-        .ok()
+    let etag = weak_etag(&asset.metadata.sha256_hash());
+    Some(revalidated(
+        headers,
+        &etag,
+        cache_control(path),
+        mime.as_ref(),
+        || match asset.data {
+            Cow::Borrowed(data) => Bytes::from_static(data),
+            Cow::Owned(data) => Bytes::from(data),
+        },
+    ))
+}
+
+/// A weak validator can match responses served with different encodings.
+pub(crate) fn weak_etag(digest: &[u8]) -> String {
+    format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(digest))
+}
+
+pub(crate) fn revalidated(
+    headers: &HeaderMap,
+    etag: &str,
+    cache_control: &str,
+    content_type: &str,
+    bytes: impl FnOnce() -> Bytes,
+) -> Response {
+    let matches = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|tag| {
+            let tag = tag.trim();
+            tag == "*" || tag.trim_start_matches("W/") == etag.trim_start_matches("W/")
+        });
+    let builder = Response::builder()
+        .header(header::ETAG, etag)
+        .header(header::VARY, "accept-encoding")
+        .header(header::CACHE_CONTROL, cache_control);
+    if matches {
+        builder.status(StatusCode::NOT_MODIFIED).body(Body::empty())
+    } else {
+        builder
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(bytes()))
+    }
+    .expect("browser asset response headers are valid")
 }
 
 /// The `Cache-Control` for an embedded asset.
@@ -116,6 +161,26 @@ mod tests {
         assert_eq!(
             cache_control("providers/openai.png"),
             "public, max-age=86400"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_validated_asset_returns_304_without_building_the_body() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::IF_NONE_MATCH,
+            "W/\"old\", \"current\"".parse().unwrap(),
+        );
+        let response = revalidated(&headers, "W/\"current\"", "no-cache", "text/html", || {
+            panic!("a 304 has no body")
+        });
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[header::ETAG], "W/\"current\"");
+        assert_eq!(
+            serve("/assets/old.js".parse().unwrap(), HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
         );
     }
 }

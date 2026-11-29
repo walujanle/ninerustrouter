@@ -426,7 +426,7 @@ const testModeLabel = computed(() => {
     </div>
 
     <div v-if="!hasAnyResult" class="text-center py-8 border border-dashed border-border rounded-xl">
-      <span class="material-symbols-outlined text-[32px] text-text-muted mb-2">search_off</span>
+      <AppIcon name="search_off" class="text-[32px] text-text-muted mb-2" />
       <p class="text-text-muted text-sm">No providers match your search or filters</p>
     </div>
 
@@ -442,7 +442,7 @@ const testModeLabel = computed(() => {
             class="inline-flex h-7 items-center justify-center gap-2 rounded-lg bg-brand-500 px-3 text-xs font-semibold text-white shadow-sm transition-all duration-150 ease-out hover:bg-brand-600 active:scale-[0.97] w-full sm:w-auto"
             @click="showAddAnthropicCompatibleModal = true"
           >
-            <span class="material-symbols-outlined text-[18px]">add</span>
+            <AppIcon name="add" class="text-[18px]" />
             Add Anthropic Compatible
           </button>
           <button
@@ -450,7 +450,7 @@ const testModeLabel = computed(() => {
             class="inline-flex h-7 items-center justify-center gap-2 rounded-lg bg-surface-2 px-3 text-xs font-semibold text-text-main border border-border transition-all duration-150 ease-out hover:bg-surface-3 active:scale-[0.97] w-full sm:w-auto"
             @click="showAddCompatibleModal = true"
           >
-            <span class="material-symbols-outlined text-[18px]">add</span>
+            <AppIcon name="add" class="text-[18px]" />
             Add OpenAI Compatible
           </button>
         </div>
@@ -459,7 +459,7 @@ const testModeLabel = computed(() => {
         v-if="compatibleProviders.length === 0 && anthropicCompatibleProviders.length === 0"
         class="flex items-center justify-center gap-2 py-2 border border-dashed border-border rounded-xl text-text-muted text-sm"
       >
-        <span class="material-symbols-outlined text-[18px]">extension</span>
+        <AppIcon name="extension" class="text-[18px]" />
         <span>No custom providers — use buttons above to add OpenAI/Anthropic compatible endpoints</span>
       </div>
       <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
@@ -495,9 +495,7 @@ const testModeLabel = computed(() => {
             aria-label="Test all OAuth connections"
             @click="handleBatchTest('oauth')"
           >
-            <span :class="`material-symbols-outlined text-[14px]${testingMode === 'oauth' ? ' animate-spin' : ''}`">
-              play_arrow
-            </span>
+            <AppIcon name="play_arrow" :class="`text-[14px]${testingMode === 'oauth' ? ' animate-spin' : ''}`" />
             {{ testingMode === "oauth" ? "Testing..." : "Test All" }}
           </button>
         </div>
@@ -532,9 +530,7 @@ const testModeLabel = computed(() => {
           aria-label="Test all Free provider connections"
           @click="handleBatchTest('free')"
         >
-          <span :class="`material-symbols-outlined text-[14px]${testingMode === 'free' ? ' animate-spin' : ''}`">
-            play_arrow
-          </span>
+          <AppIcon name="play_arrow" :class="`text-[14px]${testingMode === 'free' ? ' animate-spin' : ''}`" />
           {{ testingMode === "free" ? "Testing..." : "Test All" }}
         </button>
       </div>
@@ -577,9 +573,7 @@ const testModeLabel = computed(() => {
           aria-label="Test all API Key connections"
           @click="handleBatchTest('apikey')"
         >
-          <span :class="`material-symbols-outlined text-[14px]${testingMode === 'apikey' ? ' animate-spin' : ''}`">
-            play_arrow
-          </span>
+          <AppIcon name="play_arrow" :class="`text-[14px]${testingMode === 'apikey' ? ' animate-spin' : ''}`" />
           {{ testingMode === "apikey" ? "Testing..." : "Test All" }}
         </button>
       </div>
@@ -600,7 +594,7 @@ const testModeLabel = computed(() => {
         class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2.5 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
         @click="showAllApikey = true"
       >
-        <span class="material-symbols-outlined text-[16px]">expand_more</span>
+        <AppIcon name="expand_more" class="text-[16px]" />
         Show all {{ apikeyEntries.length }} providers
       </button>
     </div>
@@ -640,12 +634,12 @@ const testModeLabel = computed(() => {
             aria-label="Close test results"
             @click="testResults = null"
           >
-            <span class="material-symbols-outlined text-lg">close</span>
+            <AppIcon name="close" class="text-lg" />
           </button>
         </div>
         <div class="p-5">
           <div v-if="testResults.error && !testResults.results" class="text-center py-6">
-            <span class="material-symbols-outlined text-red-500 text-[32px] mb-2 block">error</span>
+            <AppIcon name="error" class="text-red-500 text-[32px] mb-2 block" />
             <p class="text-sm text-red-400">{{ testResults.error }}</p>
           </div>
           <div v-else class="flex min-w-0 flex-col gap-3">
@@ -670,11 +664,10 @@ const testModeLabel = computed(() => {
               :key="r.connectionId || i"
               class="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-black/3 px-3 py-2 text-xs dark:bg-white/3 sm:flex-nowrap"
             >
-              <span
-                :class="`material-symbols-outlined text-[16px] ${r.valid ? 'text-emerald-500' : 'text-red-500'}`"
-              >
-                {{ r.valid ? "check_circle" : "error" }}
-              </span>
+              <AppIcon
+                :name="r.valid ? 'check_circle' : 'error'"
+                :class="`text-[16px] ${r.valid ? 'text-emerald-500' : 'text-red-500'}`"
+              />
               <div class="min-w-0 flex-[1_1_160px]">
                 <span class="block truncate font-medium sm:inline">{{ r.connectionName }}</span>
                 <span class="block truncate text-text-muted sm:ml-1.5 sm:inline">({{ r.provider }})</span>

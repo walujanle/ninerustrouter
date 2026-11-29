@@ -103,6 +103,8 @@ the same usage read and is the piece that acts on an exhausted window.
 
 **3. Model catalog sync.** `services/model_catalog_sync.rs` downloads
 `https://models.dev/api.json` and writes `DATA_DIR/model-catalog.json`. `CATALOG_VERSION` is 2.
+The refresh parses model modalities, limits and reasoning fields and streams its JSON files through
+buffered writers. The refresh can run while the gateway is serving requests.
 
 ## Ephemeral in-memory state
 
