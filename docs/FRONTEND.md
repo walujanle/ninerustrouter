@@ -36,7 +36,9 @@ The pre-paint script does `JSON.parse(localStorage.getItem('theme')).state.theme
 **`main.ts`**: initialises the theme and mounts the app with Pinia and the router. The first dashboard
 navigation loads the registry and checks the session in parallel. Public pages can render immediately.
 
-**`npm run build` is the whole frontend gate**, in order: `vue-tsc -b`, then `biome check`, then `vite build`. Biome runs `check`, never `--write`, so a release build cannot rewrite source files or leave the working tree dirty.
+**`npm run build`** runs the frontend type checks, `biome check`, and `vite build`. The type check
+uses `vue-tsc` with TypeScript 6 for the Vue application and the Vite config. Biome checks source
+formatting without rewriting files.
 
 Colour utilities resolve only through the tokens declared in `@theme inline` in `src/style.css`: `bg-surface`, `bg-surface-2`, `bg-surface-3`. A class naming a token that does not exist (`bg-bg-base`, `bg-bg-subtle`, `bg-background`) compiles to nothing and the element falls through to whatever sits behind it — a silent failure, not a build error.
 

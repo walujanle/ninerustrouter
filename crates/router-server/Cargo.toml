@@ -13,7 +13,7 @@ base64.workspace = true
 bcrypt = "0.19.3"
 bytes.workspace = true
 chrono.workspace = true
-crc32fast = "1.5.2"
+crc32fast = "1.5.6"
 dashmap.workspace = true
 dirs.workspace = true
 futures.workspace = true
@@ -24,14 +24,14 @@ regex.workspace = true
 reqwest = { workspace = true, default-features = false, features = ["rustls", "http2", "json", "multipart", "socks", "stream", "charset", "gzip", "brotli", "deflate", "zstd", "cookies", "system-proxy"] }
 router-db.workspace = true
 router-sse.workspace = true
-rust-embed = "8.12.0"
+rust-embed = "8.14.0"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1 = "0.11.0"
-sha2 = "0.11.1"
+sha2 = "0.11.2"
 subtle.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "fs", "process", "net", "time", "sync"] }
-toml_edit = "0.25.15"
+toml_edit = "0.25.21"
 tower-http = { version = "0.7.1", features = ["fs", "trace", "cors", "compression-gzip", "compression-br", "compression-zstd", "compression-deflate", "decompression-gzip", "decompression-br", "decompression-zstd", "decompression-deflate", "limit", "timeout", "request-id", "catch-panic", "set-header", "normalize-path"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "json"] }

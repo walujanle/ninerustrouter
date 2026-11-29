@@ -61,8 +61,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "node_modules" (
-    echo       node_modules missing, running npm ci ...
+call npm ls --depth=0 >nul 2>&1
+if errorlevel 1 (
+    echo       Frontend dependencies need installation. Running npm ci ...
     call npm ci
     if errorlevel 1 (
         echo [ERROR] npm ci failed.

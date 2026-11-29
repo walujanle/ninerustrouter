@@ -5,6 +5,12 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-11-30
+
+### Security
+
+- Updated the transitive `cookie` dependency to 0.18.3 (RUSTSEC-2026-0594).
+
 ## [0.1.8] - 2026-11-30
 
 ### Added

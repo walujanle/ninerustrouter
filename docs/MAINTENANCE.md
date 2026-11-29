@@ -29,10 +29,8 @@ A dependency that is held back by a range in `Cargo.toml` or `package.json`
 needs the manifest edited, not `update`. Widen the range deliberately, as its
 own commit, so a bisect can find it.
 
-**A major bump is not a routine bump.** Read its changelog first. Two are
-pinned on purpose and move only together with something else: TypeScript at 6.x
-(`vue-tsc` needs its `./lib/tsc` export) and the compiler in
-`rust-toolchain.toml`.
+Read upstream release notes before a major bump. Check the compiler pins in
+`web/package.json` and `rust-toolchain.toml` when updating build tooling.
 
 ## Cutting a release
 
@@ -89,25 +87,12 @@ caught it as a red build. The floor moved with it, because 1.89 is the last
 release from before this project's own history and holding a core data-layer
 dependency for one patch release costs more than the floor does.
 
-### 4. TypeScript 7, and the `vue-tsc` pin
+### 4. TypeScript and Vue tooling
 
-Two frontend packages are pinned exactly rather than by caret, and they are
-pinned for two different reasons.
-
-**TypeScript is held at 6.x.** TypeScript 7 removes the `./lib/tsc` export that
-`vue-tsc` reads, so `npm run build` fails with `Package subpath './lib/tsc' is
-not defined by "exports"`. Both were tested; there is no way to move TypeScript
-alone today.
-
-**`vue-tsc` is held at 3.3.13.** Version 3.3.14 mis-binds a property access
-after a bare identifier inside a template interpolation, so
-`{{ APP_CONFIG.version }}` type-checks as a property of the string `v` and
-`vue-tsc` errors with `Property 'value' does not exist`. Nothing in the source
-changed; the same code passes on 3.3.13. Do not "fix" the templates to satisfy
-3.3.14 — the templates are correct and the bug is upstream.
-
-When a `vue-tsc` release fixes that, move the pair together and confirm with
-`npm run build`. The CI frontend job fails loudly if either moves alone.
+`npm run typecheck` runs `vue-tsc` 3.3.13 with TypeScript 6.0.3 for the Vue app and
+Vite config. The checker loads the JavaScript compiler through `typescript/lib/tsc`. Version 3.3.14 reports
+false type errors in existing template expressions in `ProfilePage.vue`.
+Run `npm run build` when updating TypeScript or `vue-tsc` to verify both projects.
 
 ### 5. A provider is retired, or a new one is wanted
 

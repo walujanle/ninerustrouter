@@ -96,7 +96,7 @@ cargo fmt --all --check
 cargo audit
 node scripts/set-version.mjs --check
 
-cd web && npm run build              # vue-tsc -b && biome check && vite build
+cd web && npm run build              # typecheck, Biome, then Vite
 cd web && ./node_modules/.bin/biome ci
 cd web && npm test                   # node --test test/*.test.ts
 cd web && npm audit --audit-level=high
@@ -129,6 +129,6 @@ No such test ships today; the executor tests use local inputs.
 
 ## Coverage gaps
 
-- The frontend has a small unit suite (`web/test/*.test.ts`, run by node's built-in test runner via `npm test`, 14 cases over the bulk-import parser and the model search filter). There is no component test runner and no DOM environment, so component behaviour is verified by hand. `npm run build` type-checks with `vue-tsc -b` and lints with Biome; `npm test` is a separate CI step.
+- The frontend unit suite (`web/test/*.test.ts`) runs via `npm test` in Node's built-in test runner. Check component behavior in a browser. `npm run build` checks both TypeScript projects with `vue-tsc`, then runs Biome and Vite.
 - There is no integration test crate. Every test is in-crate `#[cfg(test)]`, so a cross-crate flow is exercised only where a `router-server` route test assembles the full router.
 - The DB round trip and the differential harness are not automated. The DB tests use in-memory SQLite, so opening a real shared file from two processes stays a manual check.

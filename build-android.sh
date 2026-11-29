@@ -201,8 +201,8 @@ need() {
 	}
 }
 need cargo
-need node "Install Node.js 18+ (pkg install nodejs-lts)."
-need npm "Install Node.js 18+ (pkg install nodejs-lts)."
+need node "Install a Vite-compatible Node.js version (pkg install nodejs-lts)."
+need npm "Install a Vite-compatible Node.js version (pkg install nodejs-lts)."
 
 echo "============================================================"
 echo " ninerustrouter production build - Android aarch64 (Termux)"
@@ -339,8 +339,8 @@ if [ "$BUILD_FRONTEND" -eq 1 ]; then
 	echo "[1/3] Building frontend ..."
 	[ -f "$WEB/package.json" ] || { echo "[ERROR] web/package.json not found - run from the repo root."; exit 1; }
 	cd "$WEB"
-	if [ ! -d node_modules ]; then
-		echo "      node_modules missing, running npm ci ..."
+	if ! npm ls --depth=0 >/dev/null 2>&1; then
+		echo "      Frontend dependencies need installation. Running npm ci ..."
 		npm ci
 	fi
 	# Vite is memory-hungry; cap Node's heap to half of free, clamped.

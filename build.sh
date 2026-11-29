@@ -174,8 +174,8 @@ need() {
 	}
 }
 need cargo
-need node "Install Node.js 18+."
-need npm "Install Node.js 18+."
+need node "Install Node.js 20.19+ on the 20.x line, or 22.12+."
+need npm "Install Node.js 20.19+ on the 20.x line, or 22.12+."
 
 # ─── memory plan ──────────────────────────────────────────────────────────
 
@@ -236,8 +236,8 @@ if [ "$BUILD_FRONTEND" -eq 1 ]; then
 	echo "[1/3] Building frontend ..."
 	[ -f "$WEB/package.json" ] || { echo "[ERROR] web/package.json not found - run from the repo root."; exit 1; }
 	cd "$WEB"
-	if [ ! -d node_modules ]; then
-		echo "      node_modules missing, running npm ci ..."
+	if ! npm ls --depth=0 >/dev/null 2>&1; then
+		echo "      Frontend dependencies need installation. Running npm ci ..."
 		npm ci
 	fi
 	# Vite also gets OOM-killed on a small machine; cap Node's heap to a slice

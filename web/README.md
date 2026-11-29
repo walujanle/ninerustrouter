@@ -16,7 +16,7 @@ Run `ninerustrouter serve` in another terminal so the proxy has a backend to tal
 ## Build and check
 
 ```bash
-npm run build      # vue-tsc -b && biome check && vite build
+npm run build      # typecheck, Biome, then Vite
 ./node_modules/.bin/biome ci
 npm audit
 ```

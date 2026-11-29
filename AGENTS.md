@@ -37,7 +37,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo audit
 
-cd web && npm run build              # vue-tsc -b && biome check && vite build
+cd web && npm run build              # typecheck, Biome, then Vite
 cd web && ./node_modules/.bin/biome ci
 cd web && npm audit
 ```
@@ -53,12 +53,11 @@ aarch64 (native Termux or NDK) and sizes the cargo job count to the machine's
 free memory so a small device is not OOM-killed; `--help` lists its flags.
 
 Toolchain floor is Rust 1.89 (`edition = "2024"`); that is the highest MSRV among the current
-dependency tree, so do not lower it. `npx biome ci` is unreliable here because npm resolves `ci`
-as a package name; call the local binary instead. Two frontend packages are held exactly, not by
-caret: TypeScript at 6.x and `vue-tsc` at 3.3.13. TypeScript 7 removes the `./lib/tsc` export that
-`vue-tsc` reads, and `vue-tsc` 3.3.14 mis-binds `a.b` after an identifier inside a template
-interpolation — `{{ APP_CONFIG.version }}` stops type-checking, with no code change. Move the pair
-together, verified by `npm run build`, never one alone.
+dependency tree, so do not lower it. Use the local Biome binary for `biome ci`.
+`npm run typecheck` checks both frontend projects with TypeScript 6.0.3 and `vue-tsc` 3.3.13.
+The Vue checker loads the JavaScript compiler entry point, and 3.3.14 produces false positives in
+valid template expressions.
+Verify both projects with `npm run build` after updating the compiler or Vue tooling.
 
 ## Rules that are easy to get wrong
 
