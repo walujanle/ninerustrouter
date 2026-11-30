@@ -5,6 +5,12 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-11-30
+
+### Fixed
+
+- Fixed Cargo warnings about unused workspace repository and description metadata when building NineRustRouter from source.
+
 ## [0.1.9] - 2026-11-30
 
 ### Security
