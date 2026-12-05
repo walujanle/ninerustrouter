@@ -105,6 +105,10 @@ the same usage read and is the piece that acts on an exhausted window.
 `https://models.dev/api.json` and writes `DATA_DIR/model-catalog.json`. `CATALOG_VERSION` is 2.
 The refresh parses model modalities, limits and reasoning fields and streams its JSON files through
 buffered writers. The refresh can run while the gateway is serving requests.
+The same job also refreshes a bounded, in-memory list of OpenCode free models.
+Model routes read the snapshot without waiting on OpenCode, and the committed
+registry supplies the fallback during startup or upstream outages. Live limits feed
+both model entries and combo seat calculations.
 
 ## Ephemeral in-memory state
 

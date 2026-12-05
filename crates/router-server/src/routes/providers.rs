@@ -90,10 +90,41 @@ fn conn_str<'a>(c: &'a Value, key: &str) -> Option<&'a str> {
 /// so a repeat test looks like the same session. The real executor mints its
 /// own; this only has to satisfy the endpoint's session requirement.
 fn opencode_go_validate_session(api_key: &str) -> String {
+    use std::fmt::Write;
+
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(api_key.as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("validate-{}", &hex[..16])
+    let mut session = String::with_capacity(25);
+    session.push_str("validate-");
+    for byte in &digest[..8] {
+        let _ = write!(session, "{byte:02x}");
+    }
+    session
+}
+
+struct OpenCodeGoProbe {
+    url: &'static str,
+    headers: Vec<(String, String)>,
+    body: Value,
+}
+
+fn opencode_go_probe(api_key: &str) -> Option<OpenCodeGoProbe> {
+    let url = registry().transport("opencode-go")?.base_url.as_deref()?;
+    let headers = vec![
+        ("Content-Type".into(), "application/json".into()),
+        ("Authorization".into(), format!("Bearer {api_key}")),
+        (
+            "x-opencode-session".into(),
+            opencode_go_validate_session(api_key),
+        ),
+    ];
+    let body = json!({
+        "model": default_model("opencode-go")?,
+        "messages": [{ "role": "user", "content": "ping" }],
+        "max_tokens": 1,
+        "stream": false,
+    });
+    Some(OpenCodeGoProbe { url, headers, body })
 }
 
 /// `delete result.apiKey` — remove, never null.
@@ -1636,7 +1667,7 @@ fn filter_suggested(kind: &str, models: &[Value]) -> Option<Vec<Value>> {
                 .iter()
                 .filter(|m| {
                     let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-                    (id.ends_with("-free") || id == "big-pickle") && id != "deepseek-v4-flash-free"
+                    router_sse::services::model_catalog_sync::is_opencode_free_model(id)
                 })
                 .map(|m| {
                     let id = m.get("id").cloned().unwrap_or(Value::Null);
@@ -2355,29 +2386,13 @@ async fn test_api_key_connection(connection: &Value, proxy: &ProxyOptions) -> Pr
             }
         }
         "opencode-go" => {
-            let headers = vec![
-                ("Content-Type".into(), "application/json".into()),
-                ("Authorization".into(), format!("Bearer {api_key}")),
-                (
-                    "x-opencode-session".into(),
-                    opencode_go_validate_session(api_key),
-                ),
-            ];
-            let body = json!({
-                "model": default_model("opencode-go").unwrap_or_default(),
-                "messages": [{ "role": "user", "content": "ping" }],
-                "max_tokens": 1,
-                "stream": false,
-            });
-            match post(
-                "https://opencode.ai/inference/go/openai/v1/chat/completions".into(),
-                headers,
-                body,
-            )
-            .await
-            {
-                Some(s) if s != 401 && s != 403 => ProbeResult::ok(),
-                Some(_) => ProbeResult::invalid("Invalid API key"),
+            let Some(OpenCodeGoProbe { url, headers, body }) = opencode_go_probe(api_key) else {
+                return ProbeResult::invalid("OpenCode Go validation is unavailable");
+            };
+            match post(url.into(), headers, body).await {
+                Some(s) if (200..300).contains(&s) => ProbeResult::ok(),
+                Some(401 | 403) => ProbeResult::invalid("Invalid API key"),
+                Some(s) => ProbeResult::invalid(format!("OpenCode Go returned HTTP {s}")),
                 None => ProbeResult::invalid("Network error"),
             }
         }
@@ -2864,23 +2879,13 @@ pub async fn validate(
             Json(valid_body(valid)).into_response()
         }
         "opencode-go" => {
-            let headers = vec![
-                ("Content-Type".to_string(), "application/json".to_string()),
-                ("Authorization".to_string(), format!("Bearer {api_key}")),
-                (
-                    "x-opencode-session".to_string(),
-                    opencode_go_validate_session(api_key),
-                ),
-            ];
-            let body = json!({
-                "model": default_model("opencode-go").unwrap_or_default(),
-                "messages": [{ "role": "user", "content": "ping" }],
-                "max_tokens": 1,
-                "stream": false,
-            });
+            let Some(OpenCodeGoProbe { url, headers, body }) = opencode_go_probe(api_key) else {
+                return ApiError::bad_request("OpenCode Go validation is unavailable")
+                    .into_response();
+            };
             let valid = matches!(
-                plain_probe("https://opencode.ai/inference/go/openai/v1/chat/completions", "POST", &headers, Some(body)).await,
-                Some(s) if s != 401 && s != 403
+                plain_probe(url, "POST", &headers, Some(body)).await,
+                Some(s) if (200..300).contains(&s)
             );
             Json(valid_body(valid)).into_response()
         }

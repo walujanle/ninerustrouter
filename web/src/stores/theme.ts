@@ -4,7 +4,7 @@ import { THEME_CONFIG } from "@/constants/config";
 
 /**
  * Theme store. Persists to localStorage under the `theme` key in the
- * `{state:{theme}}` envelope — the pre-paint script in `index.html` reads that
+ * `{state:{theme}}` envelope. The pre-paint script reads that
  * exact shape, so the envelope must not change.
  */
 export const useThemeStore = defineStore("theme", {
@@ -24,10 +24,14 @@ export const useThemeStore = defineStore("theme", {
 			else root.classList.remove("dark");
 		},
 		persist() {
-			localStorage.setItem(
-				THEME_CONFIG.storageKey,
-				JSON.stringify({ state: { theme: this.theme } }),
-			);
+			try {
+				localStorage.setItem(
+					THEME_CONFIG.storageKey,
+					JSON.stringify({ state: { theme: this.theme } }),
+				);
+			} catch {
+				// The theme still applies for this page when storage is blocked.
+			}
 		},
 		setTheme(theme: "light" | "dark" | "system") {
 			this.theme = theme;
@@ -39,14 +43,14 @@ export const useThemeStore = defineStore("theme", {
 			this.setTheme(next);
 		},
 		initTheme() {
-			const raw = localStorage.getItem(THEME_CONFIG.storageKey);
-			if (raw) {
-				try {
-					const parsed = JSON.parse(raw);
-					if (parsed?.state?.theme) this.theme = parsed.state.theme;
-				} catch {
-					/* keep default */
+			try {
+				const raw = localStorage.getItem(THEME_CONFIG.storageKey);
+				const saved = raw && JSON.parse(raw)?.state?.theme;
+				if (saved === "light" || saved === "dark" || saved === "system") {
+					this.theme = saved;
 				}
+			} catch {
+				// Keep the default when storage is blocked or the value is invalid.
 			}
 			this.applyTheme(this.theme);
 		},

@@ -40,6 +40,100 @@ pub const CATALOG_VERSION: i64 = 2;
 /// `LIMIT_TOLERANCE`.
 const LIMIT_TOLERANCE: f64 = 0.1;
 
+pub(crate) const OPENCODE: &str = "opencode";
+const OPENCODE_CATALOG_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_OPENCODE_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_OPENCODE_MODELS: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenCodeModel {
+    pub(crate) context_window: Option<i64>,
+    pub(crate) max_output: Option<i64>,
+    pub(crate) reasoning: bool,
+    pub(crate) tools: bool,
+}
+
+type OpenCodeModels = IndexMap<String, OpenCodeModel>;
+static OPENCODE_MODELS: StdMutex<Option<Arc<OpenCodeModels>>> = StdMutex::new(None);
+
+pub(crate) fn opencode_models() -> Option<Arc<OpenCodeModels>> {
+    OPENCODE_MODELS.lock().ok()?.as_ref().map(Arc::clone)
+}
+
+pub fn is_opencode_free_model(id: &str) -> bool {
+    (id.ends_with("-free") || id == "big-pickle") && id != "deepseek-v4-flash-free"
+}
+
+fn parse_opencode_models(data: &Value) -> OpenCodeModels {
+    let Some(models) = data
+        .get("models")
+        .and_then(Value::as_array)
+        .or_else(|| data.get("data").and_then(Value::as_array))
+    else {
+        return IndexMap::new();
+    };
+    models
+        .iter()
+        .filter_map(|model| {
+            let id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .or_else(|| model.get("name").and_then(Value::as_str))?;
+            if !is_opencode_free_model(id) {
+                return None;
+            }
+            let positive_limit = |path| {
+                model
+                    .pointer(path)
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n > 0)
+            };
+            let supported = |path| model.pointer(path).and_then(Value::as_bool) == Some(true);
+            Some((
+                id.to_string(),
+                OpenCodeModel {
+                    context_window: positive_limit("/limit/context"),
+                    max_output: positive_limit("/limit/output"),
+                    reasoning: supported("/capabilities/reasoning/supported"),
+                    tools: supported("/capabilities/tools/supported"),
+                },
+            ))
+        })
+        .take(MAX_OPENCODE_MODELS)
+        .collect()
+}
+
+async fn refresh_opencode_models() -> Option<()> {
+    let provider = registry().get(OPENCODE)?;
+    let url = provider.extra.get("modelsFetcher")?.get("url")?.as_str()?;
+    let client = tls_builder()
+        .timeout(OPENCODE_CATALOG_TIMEOUT)
+        .build()
+        .ok()?;
+    let mut response = client
+        .get(url)
+        .header("x-opencode-client", "desktop")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > MAX_OPENCODE_CATALOG_BYTES - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let data = serde_json::from_slice(&body).ok()?;
+    let models = parse_opencode_models(&data);
+    if !models.is_empty() {
+        *OPENCODE_MODELS.lock().ok()? = Some(Arc::new(models));
+        catalog::invalidate_catalog();
+    }
+    Some(())
+}
+
 /// `MODALITY_BY_INPUT`: models.dev input modality onto our capability key.
 fn modality_key(input: &str) -> Option<&'static str> {
     Some(match input {
@@ -195,9 +289,8 @@ pub struct Entry {
     current: Capabilities,
 }
 
-/// `collectEntries()`: snapshot every registered model's table-resolved
-/// capabilities with the synced catalog detached, so the deltas are relative to
-/// the hand tables, not the last sync.
+/// Snapshot committed capabilities for the delta calculation while requests
+/// continue using the current catalog.
 fn collect_entries() -> Vec<Entry> {
     let mut entries = Vec::new();
     for provider in registry().entries() {
@@ -383,9 +476,7 @@ pub async fn sync_model_catalog() -> Option<Value> {
     // The guard clears `running` on drop, so a panic in `run_sync` cannot leave
     // the flag set and disable every later sync for the life of the process.
     let _guard = InFlightGuard::acquire(&INNER.running)?;
-    let result = run_sync().await;
-    // collect_entries() detaches the reader; put it back whatever happened.
-    install_catalog_source().await;
+    let (result, _) = tokio::join!(run_sync(), refresh_opencode_models());
     result
 }
 
@@ -572,9 +663,8 @@ fn build_index(parsed: &Value) -> Index {
 
 /// Read and index the catalog file now, replacing the cache.
 ///
-/// Called by the sync after it rewrites the file, and lazily on the first
-/// lookup. A missing or unreadable file clears the cache: the hand tables then
-/// decide on their own, which is the documented fallback.
+/// Run at startup and after writing the file. Missing or unreadable files leave
+/// capability resolution on the committed tables.
 fn refresh_catalog_index() {
     let index = std::fs::read_to_string(catalog_file())
         .ok()
@@ -585,18 +675,9 @@ fn refresh_catalog_index() {
     }
 }
 
-/// The current index, built on first use and after a sync.
+/// The current index. Startup and successful syncs are the only writers.
 fn catalog_index() -> Option<Arc<Index>> {
-    if let Ok(cache) = CATALOG_CACHE.lock()
-        && let Some(index) = cache.as_ref()
-    {
-        return Some(Arc::clone(index));
-    }
-    refresh_catalog_index();
-    CATALOG_CACHE
-        .lock()
-        .ok()
-        .and_then(|cache| cache.as_ref().map(Arc::clone))
+    CATALOG_CACHE.lock().ok()?.as_ref().map(Arc::clone)
 }
 
 /// `installCatalogSource()`: hand the reader to `catalog::catalog`.
@@ -655,6 +736,31 @@ pub async fn sync_status() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_code_catalog_keeps_only_free_ids_and_positive_limits() {
+        let models = parse_opencode_models(&json!({"models": [
+            {"id": "paid"},
+            {"id": "deepseek-v4-flash-free"},
+            {"name": "big-pickle", "limit": {"output": 0}},
+            {"id": "new-free", "limit": {"context": 1_048_576, "output": 65_536},
+             "capabilities": {"reasoning": {"supported": true}, "tools": {"supported": true}}}
+        ]}));
+        assert_eq!(
+            models.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["big-pickle", "new-free"]
+        );
+        assert_eq!(models["big-pickle"].max_output, None);
+        assert_eq!(
+            models["new-free"],
+            OpenCodeModel {
+                context_window: Some(1_048_576),
+                max_output: Some(65_536),
+                reasoning: true,
+                tools: true,
+            }
+        );
+    }
 
     #[test]
     fn base_id_strips_vendor_and_tag() {

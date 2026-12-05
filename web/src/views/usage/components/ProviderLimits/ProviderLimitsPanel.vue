@@ -656,8 +656,12 @@ watch([page, accountFilter, pageSize, providerFilter], () => {
 });
 
 onMounted(async () => {
-	const stored = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
-	autoRefresh.value = stored === null ? true : stored === "true";
+	try {
+		const stored = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
+		autoRefresh.value = stored === null || stored === "true";
+	} catch {
+		// Keep the default preference when storage is blocked.
+	}
 	hasHydratedAutoRefresh.value = true;
 
 	await initializeData();
@@ -686,7 +690,11 @@ onMounted(async () => {
 // Persist auto-refresh preference
 watch([autoRefresh, hasHydratedAutoRefresh], () => {
 	if (!hasHydratedAutoRefresh.value) return;
-	window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, String(autoRefresh.value));
+	try {
+		window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, String(autoRefresh.value));
+	} catch {
+		// The toggle still applies to the current page.
+	}
 });
 
 onBeforeUnmount(() => {

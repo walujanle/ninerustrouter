@@ -1,21 +1,8 @@
 # Testing Strategy
 
-ninerustrouter's tests are Rust unit tests, colocated with the code in `#[cfg(test)] mod tests` blocks and run with `cargo test --workspace`. There is no committed snapshot corpus and no `tests/` integration crate. A test builds the input it needs: `serde_json::json!` for payloads, an in-memory SQLite connection or a `tempfile::TempDir` for storage.
-
-## Test inventory
-
-About 1,185 test functions live in 172 files carrying a `#[cfg(test)]` module:
-
-| Crate | `#[test]` | `#[tokio::test]` |
-|---|---|---|
-| `router-db` | 169 | 0 |
-| `router-sse` | 801 | 50 |
-| `router-server` | 133 | 12 |
-| `ninerustrouter` (bin) | 20 | 0 |
-
-Counts are `grep -ro '#\[test\]'` / `#\[tokio::test\]` over `crates/`; `cargo test
---workspace` prints the same totals per crate. They drift as tests are added, so
-treat the phrase as the anchor and the table as the shape, not a contract.
+`cargo test --workspace --locked` runs colocated Rust unit tests and the
+combo-cycle and header-override integration tests under `crates/router-sse/tests/`.
+Most tests construct their own payloads and use an in-memory or temporary SQLite database.
 
 The async tests cover the axum handlers. A route test assembles the real `Router` and drives it with `tower::ServiceExt::oneshot`, so the route table is exercised, not just the handler function. `router-db` tests open an in-memory connection and apply the real `PRAGMA_SQL`.
 
@@ -27,7 +14,7 @@ Two modules named `*_test.rs` are production code, not test files: `router-serve
 
 Two committed JSON files are embedded in the binary with `include_str!` and parsed once into `LazyLock` statics: `router-sse/src/providers/registry.json` (the provider registry, the source of truth) and `router-sse/src/catalog/catalog.json` (pricing and model metadata). Tests assert against the parsed data, not a separate fixture file.
 
-## Three layers
+## Test approaches
 
 ### 1. Golden fixtures
 
@@ -102,12 +89,9 @@ cd web && npm test                   # node --test test/*.test.ts
 cd web && npm audit --audit-level=high
 ```
 
-CI runs these on every push to `main` and every pull request
-(`.github/workflows/ci.yml`), and the release workflow runs the same gate on the
-tag before it builds any artifact (`.github/workflows/release.yml`), so a
-published binary is never ahead of the checks. `cargo audit` and `npm audit`
-fail the build rather than warning. Call the local Biome binary: `npx biome ci`
-resolves `ci` as a package name and fails.
+Use the local Biome binary to run its CI checks. Read audit output even if the
+commands succeed. RustSec warning advisories and npm findings below the chosen
+severity threshold can still appear.
 
 ## Registry registration
 
@@ -129,6 +113,5 @@ No such test ships today; the executor tests use local inputs.
 
 ## Coverage gaps
 
-- The frontend unit suite (`web/test/*.test.ts`) runs via `npm test` in Node's built-in test runner. Check component behavior in a browser. `npm run build` checks both TypeScript projects with `vue-tsc`, then runs Biome and Vite.
-- There is no integration test crate. Every test is in-crate `#[cfg(test)]`, so a cross-crate flow is exercised only where a `router-server` route test assembles the full router.
+- The frontend unit suite (`web/test/*.test.ts`) runs via `npm test` in Node's built-in test runner. `npm run build` checks the Vue app and Vite config with TypeScript 7.1 RC before running Biome and Vite. Browser interactions and the production CSP need a browser check against the Rust server.
 - The DB round trip and the differential harness are not automated. The DB tests use in-memory SQLite, so opening a real shared file from two processes stays a manual check.

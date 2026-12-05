@@ -58,7 +58,7 @@ const formData = ref({
 	name: "",
 	apiKey: "",
 	defaultModel: "",
-	priority: 1,
+	priority: 1 as number | string,
 	proxyPoolId: NONE_PROXY_POOL_VALUE,
 });
 const region = ref(defaultRegion.value);

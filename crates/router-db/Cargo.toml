@@ -14,7 +14,7 @@ indexmap.workspace = true
 rand = "0.10.4"
 rusqlite = { version = "0.43.0", features = ["bundled", "hooks"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
-sha2 = "0.11.2"
+sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "time", "sync"] }

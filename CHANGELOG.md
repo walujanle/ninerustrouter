@@ -5,6 +5,23 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-05
+
+### Fixed
+
+- Normalize wrapped System One responses and record usage from the inner result.
+- Refresh OpenCode free-model limits in the background, including the limits
+  published for combo seats. OpenCode Go validation now requires a successful probe.
+- Let NVIDIA asymmetric embedding examples choose query or passage input.
+  Preview large embeddings without copying every vector into the display.
+- Keep the dashboard usable when browser storage is blocked. Provide setup
+  instructions and the API base path when JavaScript is disabled.
+
+### Security
+
+- Serve the dashboard with a Content Security Policy that allows its existing
+  inline styles and restricts scripts to the gateway's origin.
+
 ## [0.1.10] - 2026-11-30
 
 ### Fixed

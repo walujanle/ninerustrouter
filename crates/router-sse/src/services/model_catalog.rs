@@ -19,6 +19,7 @@ use crate::executors::http::{ProxyOptions, prepare_send};
 use crate::providers::model::Model;
 use crate::providers::registry::registry;
 use crate::providers::ui::{is_anthropic_compatible_provider, is_openai_compatible_provider};
+use crate::services::model_catalog_sync::{OPENCODE, opencode_models};
 
 /// LLM kind sentinel — combos and models with no explicit kind default to LLM.
 const LLM_KIND: &str = "llm";
@@ -131,16 +132,16 @@ fn alias_to_provider_id() -> std::collections::HashMap<String, String> {
 
 /// The `{data|models|results}` array an OpenAI-style listing returns, or the
 /// value itself when it is already an array.
-fn parse_openai_style_models(data: &Value) -> Vec<Value> {
+fn parse_openai_style_models(data: &Value) -> &[Value] {
     if let Some(array) = data.as_array() {
-        return array.clone();
+        return array;
     }
     for key in ["data", "models", "results"] {
         if let Some(array) = data.get(key).and_then(Value::as_array) {
-            return array.clone();
+            return array;
         }
     }
-    Vec::new()
+    &[]
 }
 
 /// Fetch model ids from an OpenAI- or Anthropic-compatible `/models` endpoint.
@@ -292,6 +293,9 @@ pub async fn build_models_list(
     }
 
     let mut models: Vec<Value> = Vec::new();
+    let opencode_live = (!skip_dynamic_fetch && kind_filter.contains(&LLM_KIND))
+        .then(opencode_models)
+        .flatten();
 
     // Combos first (filtered by kind). Web combos expose `kind` so the caller can
     // tell search from fetch.
@@ -358,7 +362,7 @@ pub async fn build_models_list(
     }
 
     if connections.is_empty() {
-        // DB has no connections: the static catalog, filtered by per-model kind.
+        // An empty DB still lists committed models and free models that need no connection.
         let alias_to_provider = alias_to_provider_id();
         for (alias, provider_models) in registry().models_iter() {
             let provider_id = alias_to_provider
@@ -368,26 +372,36 @@ pub async fn build_models_list(
             if !provider_matches_kinds(provider_id, kind_filter) {
                 continue;
             }
-            for model in provider_models {
-                if !kind_filter.contains(&model_kind(model))
-                    || is_disabled(alias, &model.id)
-                    || is_disabled(provider_id, &model.id)
+            let registered = provider_models
+                .iter()
+                .map(|model| (model.id.as_str(), model_kind(model)));
+            let discovered = opencode_live
+                .as_deref()
+                .filter(|_| provider_id == OPENCODE)
+                .into_iter()
+                .flat_map(|live| live.keys())
+                .filter(|id| !provider_models.iter().any(|model| model.id == **id))
+                .map(|id| (id.as_str(), LLM_KIND));
+            for (model_id, kind) in registered.chain(discovered) {
+                if !kind_filter.contains(&kind)
+                    || is_disabled(alias, model_id)
+                    || is_disabled(provider_id, model_id)
                 {
                     continue;
                 }
-                let caps = get_capabilities_for_model(Some(alias), &model.id);
+                let caps = get_capabilities_for_model(Some(alias), model_id);
                 let mut entry = Map::new();
-                entry.insert("id".into(), json!(format!("{alias}/{}", model.id)));
+                entry.insert("id".into(), json!(format!("{alias}/{model_id}")));
                 entry.insert("object".into(), json!("model"));
                 entry.insert("owned_by".into(), json!(alias));
                 entry.insert("capabilities".into(), json!(caps));
                 // The OpenAI/OpenRouter convention puts the limits at the top
                 // level; not every client recurses into `capabilities`.
-                if model_kind(model) == LLM_KIND {
+                if kind == LLM_KIND {
                     entry.insert("context_length".into(), json!(caps.context_window));
                     entry.insert("max_completion_tokens".into(), json!(caps.max_output));
                 }
-                add_thinking_levels(&mut entry, Some(alias), &model.id);
+                add_thinking_levels(&mut entry, Some(alias), model_id);
                 models.push(Value::Object(entry));
             }
         }
@@ -466,6 +480,10 @@ pub async fn build_models_list(
 
             if is_compatible && raw_model_ids.is_empty() && !skip_dynamic_fetch {
                 raw_model_ids = fetch_compatible_model_ids(conn).await;
+            }
+            let live_models = opencode_live.as_deref().filter(|_| provider_id == OPENCODE);
+            if !has_explicit_enabled_models && let Some(live) = live_models {
+                raw_model_ids.extend(live.keys().cloned());
             }
 
             let strip_prefix = |model_id: &str| -> String {
@@ -548,7 +566,11 @@ pub async fn build_models_list(
 
             for model_id in merged {
                 let custom_kind = custom_kind_by_id.get(&model_id).map(String::as_str);
-                let static_kind = static_kind_by_id.get(&model_id).copied();
+                let static_kind = static_kind_by_id.get(&model_id).copied().or_else(|| {
+                    live_models
+                        .filter(|live| live.contains_key(&model_id))
+                        .map(|_| LLM_KIND)
+                });
                 let kind: &str = custom_kind
                     .or(static_kind)
                     .unwrap_or_else(|| infer_kind_from_unknown_model_id(&model_id));

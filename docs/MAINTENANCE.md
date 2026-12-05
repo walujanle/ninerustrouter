@@ -22,8 +22,9 @@ cd web && npm update              # within the ranges package.json already allow
 cd web && npm outdated            # what is held back, and why
 ```
 
-Then run the gate (`docs/TESTING.md`) and commit. The two audits fail the build
-on a finding, so a green CI run means no known advisory is in the tree.
+Then run the checks in `docs/TESTING.md` and commit. Read the audit output even
+after a successful exit. RustSec reports yanked and unmaintained crates as warnings,
+and `npm audit --audit-level=high` can succeed with lower-severity findings.
 
 A dependency that is held back by a range in `Cargo.toml` or `package.json`
 needs the manifest edited, not `update`. Widen the range deliberately, as its
@@ -89,10 +90,10 @@ dependency for one patch release costs more than the floor does.
 
 ### 4. TypeScript and Vue tooling
 
-`npm run typecheck` runs `vue-tsc` 3.3.13 with TypeScript 6.0.3 for the Vue app and
-Vite config. The checker loads the JavaScript compiler through `typescript/lib/tsc`. Version 3.3.14 reports
-false type errors in existing template expressions in `ProfilePage.vue`.
-Run `npm run build` when updating TypeScript or `vue-tsc` to verify both projects.
+`npm run typecheck` uses TypeScript 7.1 RC for the Vue app and Vite config.
+Update the compiler and Vue content mapper together if their protocol changes.
+Run `npm ci`, `npm run build`, and `npm test`; confirm a temporary type error in a
+Vue template fails the check after a mapper update.
 
 ### 5. A provider is retired, or a new one is wanted
 

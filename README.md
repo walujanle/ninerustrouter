@@ -61,6 +61,8 @@ ninerustrouter serve -H 127.0.0.1       # bind one interface instead of 0.0.0.0
 
 Then open `http://localhost:20129/dashboard`, add a provider, and point your
 client at `http://localhost:20129/v1`.
+Before exposing the dashboard through a reverse proxy or to another machine,
+set a unique `INITIAL_PASSWORD` or change the dashboard password from the local machine.
 
 ## What it does
 
@@ -106,17 +108,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo audit
 
-cd web && npm run build       # vue-tsc -b && biome check && vite build
+cd web && npm ci && npm run build
 cd web && ./node_modules/.bin/biome ci
 cd web && npm audit
 ```
 
-Toolchain floor is Rust 1.89 (`edition = "2024"`). Two frontend packages are
-held deliberately: TypeScript at 6.x, and `vue-tsc` at 3.3.13. TypeScript 7
-removes the `./lib/tsc` export `vue-tsc` 3.3 needs, and `vue-tsc` 3.3.14
-mis-binds `a.b` after an identifier inside a template interpolation
-(`{{ APP_CONFIG.version }}` fails to type-check), so the two move together with
-a working pair, not one at a time. See `docs/MAINTENANCE.md`.
+The minimum Rust version is 1.89. The frontend build checks Vue and the Vite
+config with TypeScript 7.1 RC, then runs Biome and Vite. See
+[`docs/MAINTENANCE.md`](docs/MAINTENANCE.md) for compiler updates.
 
 ## Contributing
 

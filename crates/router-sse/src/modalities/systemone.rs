@@ -1,8 +1,8 @@
 //! System One (Jev) core.
 //!
 //! A native decision-payload pass-through: URL and headers come from the
-//! registry's `systemoneConfig`, and the body and JSON response are forwarded
-//! untouched — decision models have no chat translation layer.
+//! registry's `systemoneConfig`. Responses already in the System One format
+//! pass through unchanged.
 //!
 //! Providers kept: **opencode** and **openrouter** (both declare
 //! `systemoneConfig`). The `x-opencode-session` header is generated for every
@@ -122,8 +122,19 @@ pub async fn systemone_core(
         )
     })?;
 
-    // `usage.input_tokens || 0` / `usage.output_tokens || 0`, only when `usage`
-    // is present.
+    Ok(normalize_response(response_body))
+}
+
+fn normalize_response(mut response_body: Value) -> ModalityResponse {
+    use crate::translator::concerns::primitives::js_truthy_opt;
+
+    // Cloudflare Workers AI wraps the answer and its usage in `result`.
+    if !js_truthy_opt(response_body.get("answers"))
+        && js_truthy_opt(response_body.pointer("/result/answers"))
+    {
+        response_body = response_body["result"].take();
+    }
+
     let usage = response_body
         .get("usage")
         .filter(|u| crate::translator::concerns::primitives::js_truthy(u))
@@ -150,12 +161,36 @@ pub async fn systemone_core(
             Value::Object(out)
         });
 
-    Ok(ModalityResponse::json_with_usage(response_body, usage))
+    ModalityResponse::json_with_usage(response_body, usage)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwraps_worker_result_and_its_usage() {
+        let answer =
+            json!({"answers": {"ready": true}, "usage": {"input_tokens": 7, "output_tokens": 2}});
+        let response = normalize_response(json!({"result": answer, "success": true}));
+        assert_eq!(response.body, answer);
+        assert_eq!(
+            response.usage,
+            Some(json!({"prompt_tokens": 7, "completion_tokens": 2}))
+        );
+    }
+
+    #[test]
+    fn keeps_native_responses_and_unrelated_results() {
+        for answer in [
+            json!({"answers": {}, "result": {"answers": {"nested": true}}}),
+            json!({"success": true, "result": {"other": "metadata"}}),
+        ] {
+            let response = normalize_response(answer.clone());
+            assert_eq!(response.body, answer);
+            assert_eq!(response.usage, None);
+        }
+    }
 
     #[tokio::test]
     async fn a_provider_without_systemone_config_is_a_400() {

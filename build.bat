@@ -49,10 +49,7 @@ if not exist "%WEB%\package.json" (
 )
 
 REM ---------------------------------------------------------------- frontend --
-REM  `npm run build` is the whole frontend gate: vue-tsc -b, then biome check,
-REM  then vite build (see web/package.json). Biome runs `check`, never
-REM  `check --write`, so a build cannot rewrite source files. A non-zero exit
-REM  fails the build.
+REM  `npm run build` type-checks the app, then runs Biome and Vite.
 echo.
 echo [1/3] Building frontend ...
 cd /d "%WEB%"

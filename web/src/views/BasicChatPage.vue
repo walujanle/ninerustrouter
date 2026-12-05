@@ -255,7 +255,11 @@ function readStoredSessions(): ChatSession[] {
 
 function readStoredValue(key: string): string {
 	if (typeof window === "undefined") return "";
-	return globalThis.localStorage.getItem(key) || "";
+	try {
+		return window.localStorage.getItem(key) ?? "";
+	} catch {
+		return "";
+	}
 }
 
 const { getModelsByProviderId } = useModels();

@@ -57,7 +57,7 @@ pub fn openai_to_claude_request(ctx: &mut RequestContext<'_>, body: Value) -> Va
     }
 
     result.insert("messages".into(), json!([]));
-    let mut system_parts: Vec<String> = Vec::new();
+    let mut system_parts = Vec::new();
 
     if let Some(Value::Array(messages)) = body.get("messages") {
         for msg in messages {
@@ -65,33 +65,23 @@ pub fn openai_to_claude_request(ctx: &mut RequestContext<'_>, body: Value) -> Va
                 continue;
             }
             match msg.get("content") {
-                Some(Value::String(s)) => {
-                    let stripped = strip_anthropic_billing_header(&json!(s));
-                    if !stripped.is_empty() {
-                        system_parts.push(stripped);
-                    }
-                }
                 Some(Value::Array(parts)) => {
-                    // Each text part is stripped on its own, so a billing-only
-                    // block is dropped rather than leaving a blank line in the
-                    // cached prompt.
-                    for part in parts {
-                        if part.get("type").and_then(Value::as_str) != Some(openai_block::TEXT) {
-                            continue;
-                        }
-                        let stripped = strip_anthropic_billing_header(
-                            part.get("text").unwrap_or(&Value::Null),
-                        );
-                        if !stripped.is_empty() {
-                            system_parts.push(stripped);
-                        }
-                    }
+                    system_parts.extend(
+                        parts
+                            .iter()
+                            .filter(|part| {
+                                part.get("type").and_then(Value::as_str) == Some(openai_block::TEXT)
+                            })
+                            .filter_map(|part| part.get("text"))
+                            .map(strip_anthropic_billing_header)
+                            .filter(|text| !text.is_empty())
+                            .map(std::borrow::Cow::Borrowed),
+                    );
                 }
-                Some(other) => {
-                    let text = extract_text_content(other, "\n");
-                    let stripped = strip_anthropic_billing_header(&json!(text));
+                Some(content) => {
+                    let stripped = strip_anthropic_billing_header(content);
                     if !stripped.is_empty() {
-                        system_parts.push(stripped);
+                        system_parts.push(std::borrow::Cow::Borrowed(stripped));
                     }
                 }
                 None => {}
@@ -210,14 +200,13 @@ pub fn openai_to_claude_request(ctx: &mut RequestContext<'_>, body: Value) -> Va
         if format_type == Some("json_schema") && js_truthy_opt(schema) {
             let schema_json =
                 serde_json::to_string_pretty(schema.unwrap_or(&Value::Null)).unwrap_or_default();
-            system_parts.push(format!(
+            system_parts.push(std::borrow::Cow::Owned(format!(
                 "You must respond with valid JSON that strictly follows this JSON schema:\n```json\n{schema_json}\n```\nRespond ONLY with the JSON object, no other text."
-            ));
+            )));
         } else if format_type == Some("json_object") {
-            system_parts.push(
-                "You must respond with valid JSON. Respond ONLY with a JSON object, no other text."
-                    .to_string(),
-            );
+            system_parts.push(std::borrow::Cow::Borrowed(
+                "You must respond with valid JSON. Respond ONLY with a JSON object, no other text.",
+            ));
         }
     }
 

@@ -7,11 +7,17 @@
 use std::borrow::Cow;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use rust_embed::RustEmbed;
+
+const DOCUMENT_POLICY: &str = concat!(
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; ",
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+);
 
 /// `web/dist` relative to this crate. `AGENTS.md` states the release build
 /// embeds it; `cargo build` for a dev run needs `cd web && npm run build` first.
@@ -59,7 +65,11 @@ max-width:40rem;margin:4rem auto;padding:0 1.5rem;line-height:1.6;\">\
 </body></html>";
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_SECURITY_POLICY, DOCUMENT_POLICY),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
         PAGE,
     )
         .into_response()
@@ -69,16 +79,29 @@ fn file(path: &str, headers: &HeaderMap) -> Option<Response> {
     let asset = Assets::get(path)?;
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     let etag = weak_etag(&asset.metadata.sha256_hash());
-    Some(revalidated(
-        headers,
-        &etag,
-        cache_control(path),
-        mime.as_ref(),
-        || match asset.data {
-            Cow::Borrowed(data) => Bytes::from_static(data),
-            Cow::Owned(data) => Bytes::from(data),
-        },
-    ))
+    let mut response =
+        revalidated(
+            headers,
+            &etag,
+            cache_control(path),
+            mime.as_ref(),
+            || match asset.data {
+                Cow::Borrowed(data) => Bytes::from_static(data),
+                Cow::Owned(data) => Bytes::from(data),
+            },
+        );
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if path == "index.html" {
+        response_headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(DOCUMENT_POLICY),
+        );
+    }
+    Some(response)
 }
 
 /// A weak validator can match responses served with different encodings.
@@ -125,7 +148,7 @@ pub(crate) fn revalidated(
 /// day rather than a year. `index.html` must never be cached — it names the
 /// current asset hashes, and a stale copy pins the app to a deleted bundle.
 fn cache_control(path: &str) -> &'static str {
-    if path == "index.html" {
+    if matches!(path, "index.html" | "theme-init.js") {
         "no-cache"
     } else if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
@@ -138,6 +161,26 @@ fn cache_control(path: &str) -> &'static str {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[tokio::test]
+    async fn the_document_policy_survives_shell_revalidation() {
+        let uri: Uri = "/callback".parse().unwrap();
+        let response = serve(uri.clone(), HeaderMap::new()).await;
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            DOCUMENT_POLICY
+        );
+        if let Some(etag) = response.headers().get(header::ETAG) {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::IF_NONE_MATCH, etag.clone());
+            let response = serve(uri, headers).await;
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(
+                response.headers()[header::CONTENT_SECURITY_POLICY],
+                DOCUMENT_POLICY
+            );
+        }
+    }
 
     #[test]
     fn the_shell_is_embedded_when_dist_is_present() {

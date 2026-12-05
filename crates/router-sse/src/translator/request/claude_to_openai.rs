@@ -44,13 +44,15 @@ pub fn claude_to_openai_request(ctx: &mut RequestContext<'_>, body: Value) -> Va
 
     if let Some(system) = body.get("system").filter(|v| truthy(v)) {
         let system_content = match system {
-            Value::Array(items) => items
-                .iter()
-                .map(|s| strip_anthropic_billing_header(s.get("text").unwrap_or(&Value::Null)))
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            other => strip_anthropic_billing_header(other),
+            Value::Array(items) => std::borrow::Cow::Owned(
+                items
+                    .iter()
+                    .map(|s| strip_anthropic_billing_header(s.get("text").unwrap_or(&Value::Null)))
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            other => std::borrow::Cow::Borrowed(strip_anthropic_billing_header(other)),
         };
         if !system_content.is_empty() {
             push_message(

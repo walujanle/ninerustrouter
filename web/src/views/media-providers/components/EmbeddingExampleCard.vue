@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 
 import Card from "@/components/ui/UiCard.vue";
 import { getModelKind, useModels } from "@/constants/models";
 import { isCustomEmbeddingProvider, useProviders } from "@/constants/providers";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import { get } from "@/utils/api";
 import Row from "./MediaRow.vue";
 
 const DEFAULT_RESPONSE_EXAMPLE = `{
@@ -36,22 +37,32 @@ const embeddingModels = computed(() =>
 );
 
 const selectedModel = ref("");
+const inputTypeOptions = ["query", "passage"] as const;
+const inputType = ref<(typeof inputTypeOptions)[number]>("query");
+const supportsInputType = computed(() => {
+	const params = embeddingModels.value.find((model) => model.id === selectedModel.value)?.params;
+	return Array.isArray(params) && params.includes("input_type");
+});
 const input = ref("The quick brown fox jumps over the lazy dog");
 const dimensions = ref("");
 const apiKey = ref("");
 const localEndpoint = ref("");
-const result = ref<Record<string, any> | null>(null);
+const result = shallowRef<{ data: unknown; latencyMs: number } | null>(null);
 const running = ref(false);
 const error = ref("");
+let activeRequest: AbortController | undefined;
 
 const endpoint = computed(() => localEndpoint.value);
 const modelFull = computed(() => (selectedModel.value ? `${providerAlias.value}/${selectedModel.value}` : ""));
 
-function buildBody(): Record<string, any> {
-	const body: Record<string, any> = { model: modelFull.value, input: input.value.trim() };
+function buildBody() {
 	const dim = Number(dimensions.value);
-	if (dimensions.value && Number.isFinite(dim) && dim > 0) body.dimensions = dim;
-	return body;
+	return {
+		model: modelFull.value,
+		input: input.value.trim(),
+		...(dimensions.value && Number.isFinite(dim) && dim > 0 ? { dimensions: dim } : {}),
+		...(supportsInputType.value ? { input_type: inputType.value } : {}),
+	};
 }
 
 const curlSnippet = computed(
@@ -62,16 +73,20 @@ const curlSnippet = computed(
 onMounted(() => {
 	localEndpoint.value = window.location.origin;
 	selectedModel.value = embeddingModels.value[0]?.id ?? "";
-	fetch("/api/keys")
-		.then((r) => r.json())
-		.then((d) => {
-			apiKey.value = (d.keys || []).find((k: Record<string, any>) => k.isActive !== false)?.key || "";
+	get("/api/keys")
+		.then((response) => {
+			const data = response as { keys?: { key: string; isActive?: boolean }[] } | null;
+			apiKey.value = data?.keys?.find((key) => key.isActive !== false)?.key ?? "";
 		})
 		.catch(() => {});
 });
 
+onBeforeUnmount(() => activeRequest?.abort());
+
 async function handleRun() {
-	if (!input.value.trim() || !modelFull.value) return;
+	if (running.value || !input.value.trim() || !modelFull.value) return;
+	const controller = new AbortController();
+	activeRequest = controller;
 	running.value = true;
 	error.value = "";
 	result.value = null;
@@ -83,6 +98,7 @@ async function handleRun() {
 			method: "POST",
 			headers,
 			body: JSON.stringify(buildBody()),
+			signal: controller.signal,
 		});
 		const latencyMs = Date.now() - start;
 		const data = await res.json();
@@ -92,28 +108,40 @@ async function handleRun() {
 		}
 		result.value = { data, latencyMs };
 	} catch (e) {
-		error.value = e instanceof Error ? e.message : "Network error";
+		if (!controller.signal.aborted) error.value = e instanceof Error ? e.message : "Network error";
 	} finally {
+		activeRequest = undefined;
 		running.value = false;
 	}
 }
 
-// Compact the embedding array to its first 4 values plus a dim count.
-function formatResultJson(data: Record<string, any> | null | undefined): string {
+function formatResultJson(data: unknown): string {
 	if (!data) return DEFAULT_RESPONSE_EXAMPLE;
-	const clone = JSON.parse(JSON.stringify(data));
-	for (const item of clone.data || []) {
-		if (Array.isArray(item.embedding) && item.embedding.length > 4) {
-			item.embedding = [
-				...item.embedding.slice(0, 4).map((v: number) => Number.parseFloat(v.toFixed(6))),
-				`... (${item.embedding.length} dims)`,
-			];
-		}
-	}
-	return JSON.stringify(clone, null, 2);
+	const response = data as { data?: unknown };
+	if (!Array.isArray(response.data)) return JSON.stringify(data, null, 2);
+	const preview = response.data.map((item) => {
+		const embedding: unknown = item?.embedding;
+		if (!Array.isArray(embedding) || embedding.length <= 4) return item;
+		return {
+			...item,
+			embedding: [
+				...embedding.slice(0, 4).map((value) =>
+					typeof value === "number" ? Number.parseFloat(value.toFixed(6)) : value,
+				),
+				`... (${embedding.length} dims)`,
+			],
+		};
+	});
+	return JSON.stringify({ ...response, data: preview }, null, 2);
 }
 
-const resultJson = computed(() => (result.value ? JSON.stringify(result.value.data, null, 2) : ""));
+const resultPreview = computed(() =>
+	result.value ? formatResultJson(result.value.data) : DEFAULT_RESPONSE_EXAMPLE,
+);
+
+function copyResult() {
+	if (result.value) copyRes(JSON.stringify(result.value.data, null, 2));
+}
 </script>
 
 <template>
@@ -177,6 +205,16 @@ const resultJson = computed(() => (result.value ? JSON.stringify(result.value.da
         </div>
       </Row>
 
+      <Row v-if="supportsInputType" v-slot="{ id }" label="Input Type">
+        <select
+          :id="id"
+          v-model="inputType"
+          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+        >
+          <option v-for="option in inputTypeOptions" :key="option" :value="option">{{ option }}</option>
+        </select>
+      </Row>
+
       <Row v-slot="{ id }" label="Dimensions">
         <input
           :id="id"
@@ -214,24 +252,24 @@ const resultJson = computed(() => (result.value ? JSON.stringify(result.value.da
         <pre class="bg-sidebar rounded-lg px-3 py-2.5 text-xs font-mono text-text-main overflow-x-auto whitespace-pre-wrap break-all">{{ curlSnippet }}</pre>
       </div>
 
-      <p v-if="error" class="text-xs text-red-500 wrap-break-word">{{ error }}</p>
+      <p v-if="error" role="alert" class="text-xs text-red-500 wrap-break-word">{{ error }}</p>
 
       <div>
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-1.5">
-          <span class="text-xs font-semibold text-text-muted uppercase tracking-wider">
+          <span aria-live="polite" class="text-xs font-semibold text-text-muted uppercase tracking-wider">
             Response <span v-if="result" class="font-normal normal-case">&#9889; {{ result.latencyMs }}ms</span>
           </span>
           <button
             v-if="result"
             type="button"
             class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
-            @click="copyRes(resultJson)"
+            @click="copyResult"
           >
             <AppIcon :name="copiedRes ? 'check' : 'content_copy'" class="text-[14px]" />
             {{ copiedRes ? "Copied" : "Copy" }}
           </button>
         </div>
-        <pre class="bg-sidebar rounded-lg px-3 py-2.5 text-xs font-mono text-text-main overflow-x-auto whitespace-pre-wrap break-all opacity-70">{{ formatResultJson(result?.data) }}</pre>
+        <pre class="bg-sidebar rounded-lg px-3 py-2.5 text-xs font-mono text-text-main overflow-x-auto whitespace-pre-wrap break-all opacity-70">{{ resultPreview }}</pre>
       </div>
     </div>
   </Card>

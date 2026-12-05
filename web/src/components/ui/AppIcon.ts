@@ -230,7 +230,9 @@ const icons = {
 
 type IconName = keyof typeof icons;
 
-const AppIcon: FunctionalComponent<{ name: string }> = ({ name }) => {
+const AppIcon: FunctionalComponent<{ name: string; title?: string }> = ({
+	name,
+}) => {
 	const icon = Object.hasOwn(icons, name)
 		? icons[name as IconName]
 		: CircleHelp;

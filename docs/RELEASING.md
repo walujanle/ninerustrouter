@@ -118,37 +118,13 @@ is no executable digest to publish.
 
 ## Install channels
 
-One, and it does not go through a package registry:
+Download the appropriate GitHub Release archive, unpack it, and put the
+executable on `PATH`. Termux uses the Android aarch64 tarball.
 
-- **GitHub Release archive.** Download, unpack, put the executable on `PATH`.
-  This is the only install path, and it is what the in-app update prompt points
-  at.
-
-There is no container image and no npm package. Releases up to 0.3.x published
-`ninerustrouter` and five platform packages to npmjs.com; 0.3.2 is the last one.
-Termux takes the `ninerustrouter-linux-android-aarch64-*` tarball directly.
-
-Building from source is the only other route: `./build.sh` (Linux/macOS) or
-`build.bat` (Windows), each of which writes `ninerustrouter-binary/` and, with
-`--release-name`, the same versioned archive CI publishes.
-
-## Removed: npm publishing
-
-Releases up to 0.3.2 published six packages (`ninerustrouter` plus five platform
-packages) to npmjs.com through Trusted Publishing (OIDC). That channel is gone:
-the `publish-npm` job is out of `release.yml`, the `npm/` tree is deleted, and
-nothing in the repo reads or writes the registry.
-
-The old names stay on npmjs.com at their last version. Deprecate them there
-rather than deleting them, so an existing `npm i -g ninerustrouter` install fails
-with a pointer to the release page instead of a 404:
-
-```bash
-npm deprecate ninerustrouter "No longer published. Install from https://github.com/walujanle/ninerustrouter/releases/latest"
-for p in linux-x64 linux-arm64 darwin-arm64 windows-x64 windows-arm64; do
-  npm deprecate "ninerustrouter-$p" "No longer published. See https://github.com/walujanle/ninerustrouter/releases/latest"
-done
-```
+Source builds use `./build.sh` on Linux and macOS, `build.bat` on Windows,
+or `./build-android.sh` for Android. The scripts write to
+`ninerustrouter-binary/`. The shell scripts accept `--release-name` for a
+versioned archive. The Windows script also writes the versioned zip.
 
 ## Verifying a release
 

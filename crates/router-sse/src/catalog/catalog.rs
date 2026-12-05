@@ -316,8 +316,12 @@ fn store_capabilities(generation: u64, provider: Option<&str>, model: &str, caps
     // generation back would make every entry computed under the new source
     // look stale — and, worse, would let a result computed under the old
     // source be served again.
-    if cache.generation != generation {
+    if SOURCE_GEN.load(std::sync::atomic::Ordering::Relaxed) != generation {
         return;
+    }
+    if cache.generation != generation {
+        cache.entries.clear();
+        cache.generation = generation;
     }
     if cache.entries.len() >= MAX_CAPS_CACHE {
         cache.entries.clear();
@@ -340,7 +344,20 @@ pub fn get_capabilities_for_model(provider: Option<&str>, model: &str) -> Capabi
     if let Some(hit) = cached_capabilities(generation, provider, model) {
         return hit;
     }
-    let caps = compute_capabilities(provider, model, true);
+    let mut caps = compute_capabilities(provider, model, true);
+    use crate::services::model_catalog_sync::{OPENCODE, opencode_models};
+    if provider.is_some_and(|id| id == OPENCODE || id == "oc")
+        && let Some(models) = opencode_models()
+        && let Some(live) = models.get(model)
+    {
+        caps.context_window = live.context_window.unwrap_or(caps.context_window);
+        caps.max_output = live.max_output.unwrap_or(caps.max_output);
+        caps.tools |= live.tools;
+        if live.reasoning && !caps.reasoning {
+            caps.reasoning = true;
+            caps.thinking_format = Some("openai".into());
+        }
+    }
     store_capabilities(generation, provider, model, &caps);
     caps
 }
@@ -489,11 +506,7 @@ fn compute_capabilities(provider: Option<&str>, model: &str, use_source: bool) -
     refine(None, provider, model, use_source)
 }
 
-/// The synced models.dev catalog reader, installed by the sync service
-/// (`services::model_catalog_sync`). `None` until a sync or restore installs it.
-///
-/// Function pointers, not closures: the reader is stateless (it reads the file
-/// each call) and `fn` is `Send + Sync` for free.
+/// Access to the models.dev snapshot installed by the catalog sync service.
 pub struct CatalogSource {
     pub get_modalities: fn(&str, &str) -> Option<Value>,
     pub get_limits: fn(&str, &str) -> Option<Value>,
@@ -502,8 +515,7 @@ pub struct CatalogSource {
 static CATALOG_SOURCE: LazyLock<std::sync::RwLock<Option<CatalogSource>>> =
     LazyLock::new(|| std::sync::RwLock::new(None));
 
-/// `setCatalogSource(source)`. `None` detaches the reader — the sync calls this
-/// before snapshotting the hand tables so its deltas are relative to those.
+/// Install or detach the snapshot reader and invalidate previously resolved capabilities.
 pub fn set_catalog_source(source: Option<CatalogSource>) {
     if let Ok(mut slot) = CATALOG_SOURCE.write() {
         *slot = source;
@@ -514,10 +526,7 @@ pub fn set_catalog_source(source: Option<CatalogSource>) {
 
 /// `invalidateCatalog()`: drop the memoised capability sets.
 ///
-/// The file reader behind [`CatalogSource`] is stateless — it re-reads its own
-/// index on every call — so the synced file changing does not change what this
-/// module's tables hold. What it does invalidate is the resolution *result*,
-/// which may have been computed from the previous file.
+/// Call after publishing a new snapshot so cached results cannot outlive it.
 pub fn invalidate_catalog() {
     SOURCE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1234,6 +1243,8 @@ mod tests {
             get_capabilities_for_model(Some("vendor"), MODEL).vision,
             "the installed source declares vision"
         );
+        let generation = SOURCE_GEN.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(cached_capabilities(generation, Some("vendor"), MODEL).is_some());
 
         set_catalog_source(None);
         assert!(

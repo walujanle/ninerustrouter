@@ -28,7 +28,7 @@ rust-embed = "8.14.0"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1 = "0.11.0"
-sha2 = "0.11.2"
+sha2.workspace = true
 subtle.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "fs", "process", "net", "time", "sync"] }
 toml_edit = "0.25.21"

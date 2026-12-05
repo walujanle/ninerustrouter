@@ -2,8 +2,6 @@
 
 `web/` is a Vue 3 + Vite single-page app: vue-router in history mode, Pinia for state, Tailwind v4 for styling, Biome for lint and format, and a fetch wrapper in `src/utils/api.ts`. It is client-rendered end to end — every page is a component that fetches from the Rust API on mount. The release build embeds `web/dist` into the binary (see Serving).
 
-For orientation: 105 `.vue` files — 71 under `src/views`, 33 under `src/components`, plus `App.vue` — and 5 Pinia stores.
-
 ## Libraries
 
 | Package | Used for |
@@ -25,11 +23,15 @@ For orientation: 105 `.vue` files — 71 under `src/views`, 33 under `src/compon
 
 ## Scaffold
 
-**`vite.config.ts`**: `resolve.alias` maps `@` → `src`, and `server.proxy` maps `/api` and `/v1` to `http://localhost:20129` for `vite dev`. The release build is embedded into that same server, so production needs no proxy. A `htmlOneLine` plugin's `transformIndexHtml` post hook emits `dist/index.html` on one line: it masks the `<script>`/`<style>` bodies, collapses every other run of whitespace, drops comments, folds the inline scripts through rolldown's `minifySync` (the same oxc pass Vite runs on the bundles, so newlines inside JS fold without breaking automatic semicolon insertion), then restores the blocks. Vite minifies the JS and CSS but writes the entry HTML verbatim, so without this the comments and 76 newlines ship.
+**`vite.config.ts`** maps `@` to `src` and forwards `/api` and `/v1` to
+`http://localhost:20129` during development. Production serves the build and API from the same server.
 
-**`index.html`** is the app shell. It carries the pre-paint theme script and a `<noscript>` fallback that says the dashboard needs JS while `/v1/*` keeps working without a browser.
+**`index.html`** is the app shell. Its `<noscript>` section provides the API base
+path and links to the setup instructions. Interactive dashboard pages require JavaScript.
 
-The pre-paint script does `JSON.parse(localStorage.getItem('theme')).state.theme` and mirrors the `dark` class it finds. The Pinia theme store (`src/stores/theme.ts`) writes that exact `{state:{theme}}` envelope, so the two must change together. Getting this wrong flashes the wrong theme on every reload.
+The same-origin `theme-init.js` script applies the theme before first paint. It
+reads the Pinia theme store's `{state:{theme}}` envelope and falls back to the
+browser preference when storage is unavailable.
 
 **`src/style.css`** holds the global stylesheet. `@import "tailwindcss" source("../")` sets the Tailwind scan base to `web/`. Getting this wrong produces an empty utility sheet and a completely unstyled app **that still builds successfully**. Silent failure, high blast radius.
 
@@ -37,14 +39,15 @@ The pre-paint script does `JSON.parse(localStorage.getItem('theme')).state.theme
 navigation loads the registry and checks the session in parallel. Public pages can render immediately.
 
 **`npm run build`** runs the frontend type checks, `biome check`, and `vite build`. The type check
-uses `vue-tsc` with TypeScript 6 for the Vue application and the Vite config. Biome checks source
-formatting without rewriting files.
+uses one TypeScript 7.1 RC compiler for the Vue application and Vite config.
+`@vue/content-mapper` maps Vue scripts and templates to TypeScript diagnostics.
+`--runExternalCode` enables the pinned mapper. The package override lets npm
+resolve the exact RC through peer ranges until the stable compiler is adopted.
+Biome checks source formatting without rewriting files.
 
 Colour utilities resolve only through the tokens declared in `@theme inline` in `src/style.css`: `bg-surface`, `bg-surface-2`, `bg-surface-3`. A class naming a token that does not exist (`bg-bg-base`, `bg-bg-subtle`, `bg-background`) compiles to nothing and the element falls through to whatever sits behind it — a silent failure, not a build error.
 
 **`biome.json`**: `html.experimentalFullSupportEnabled: true` (Biome 2.5 gates full Vue/Svelte/Astro support behind this flag) and `css.parser.tailwindDirectives: true` for the Tailwind directives in `style.css`. Tab indent and double quotes match the scaffold, and `assist.actions.source.organizeImports: "on"` covers import ordering. The `recommended` preset enables `useVueMultiWordComponentNames`, which reads the *filename*, not `defineOptions({ name })`, so a new `Button.vue` fires the rule while `UiButton.vue` does not. Vue-specific lint gaps (v-for keys, prop mutation) have no Biome equivalent; accept the gap rather than bolting on ESLint.
-
-Verified against the installed 2.5.14 binary: `biome format --stdin-file-path=x.vue` reformats `<script setup>` blocks, and `biome lint` parses the template.
 
 ## API client (`src/utils/api.ts`)
 
@@ -156,15 +159,16 @@ dashboard navigation.
 
 `vite build` produces `dist/`, which the Rust binary embeds and serves on 20129. Frontend routes
 fall back to `index.html`, and missing bundles under `assets/` return 404. Hashed assets are
-immutable, unhashed files get a day, and `index.html` is revalidated with an ETag. Embedded file
-responses share the binary's static bytes.
+immutable and most unhashed files get a day. The shell and its theme script
+revalidate with an ETag. Embedded file responses share the binary's static bytes.
+The shell serves a Content Security Policy that limits scripts, fonts, and API
+requests to the same origin. It permits inline styles for Vue and chart layout,
+and allows HTTPS, data, and blob images. Vite's development server has its own
+headers and does not enforce the production policy.
 
-**The dashboard is kept out of search indexes.** `index.html` carries
-`<meta name="robots" content="noindex, nofollow">` and `public/robots.txt` is
-`User-agent: *` / `Disallow: /`, so an instance published on a public address is
-not discoverable. Both are needed: the meta tag covers a page that is linked
-directly, the robots file covers a crawl that starts at the root. Do not remove
-either as part of an SEO pass.
+The dashboard asks crawlers to stay out. `public/robots.txt` requests that
+crawlers skip the site, and the shell sends `noindex, nofollow` to crawlers that
+read it. Dashboard authentication controls access to a deployment.
 
 Use `vite dev` with `server.proxy` during development; the Rust rebuild loop is far slower than HMR.
 

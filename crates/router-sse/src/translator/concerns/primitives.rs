@@ -1,8 +1,5 @@
 //! Small shared translator helpers.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::translator::schema::{openai_block, role};
@@ -128,14 +125,16 @@ pub fn collapse_text_parts(parts: Value) -> Value {
 /// ordinary cached prompt text and splits the prompt cache in two; as a
 /// separate `system[0]` block Anthropic ignores it, which is what cloaking
 /// supplies for OAuth. A non-string becomes `""`.
-pub fn strip_anthropic_billing_header(text: &Value) -> String {
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("(?i)^x-anthropic-billing-header:[^\n]*(?:\r?\n)?").expect("static pattern")
-    });
-    let Some(text) = text.as_str() else {
-        return String::new();
-    };
-    HEADER.replace(text, "").to_string()
+pub fn strip_anthropic_billing_header(text: &Value) -> &str {
+    const PREFIX: &str = "x-anthropic-billing-header:";
+    let text = text.as_str().unwrap_or_default();
+    if text
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+    {
+        return text.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    text
 }
 
 /// `reasoningDelta(text, withRole)`.

@@ -65,10 +65,11 @@ checked before `results[0]`. `sanitize_header_value`
 strips characters above U+00FF from header values before they go out, because a value built from
 user input can carry characters HTTP cannot encode.
 
-**System One.** A pass-through: URL and headers come from the provider's `systemoneConfig`, and
-the request body and JSON response are forwarded untouched, since decision models have no chat
-translation layer. Providers: **opencode** and **openrouter**. The `x-opencode-session` header is
-generated for every request.
+**System One.** The provider's `systemoneConfig` supplies the URL and headers, and
+the router sends the resolved model ID. Native answers pass through. If the
+upstream wraps its answers in a Workers AI `result` envelope, the router returns
+the inner answer and records its usage. The registry lists **opencode** and
+**openrouter** for this modality. The request carries an `x-opencode-session` header.
 
 ## SSRF guard
 
