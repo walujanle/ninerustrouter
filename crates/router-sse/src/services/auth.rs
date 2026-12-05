@@ -145,14 +145,21 @@ pub async fn get_provider_credentials(
         return AccountSelection::None;
     }
 
-    let settings = db
-        .with_conn(router_db::repos::settings::get_settings)
-        .unwrap_or(Value::Null);
+    let config = db.config_snapshot().await.ok();
+    let fallback;
+    let settings = match &config {
+        Some(config) => &config.settings,
+        None => {
+            fallback = db
+                .with_conn(router_db::repos::settings::get_settings)
+                .unwrap_or(Value::Null);
+            &fallback
+        }
+    };
     let provider_override = settings
         .get("providerStrategies")
         .and_then(|s| s.get(&provider_id))
-        .cloned()
-        .unwrap_or(Value::Null);
+        .unwrap_or(&Value::Null);
     let strategy = provider_override
         .get("fallbackStrategy")
         .and_then(Value::as_str)
@@ -169,14 +176,16 @@ pub async fn get_provider_credentials(
     let connection = match pinned {
         Some(connection) => connection,
         None if strategy == "round-robin" => {
-            select_round_robin(db, &available, &provider_override, &settings).await
+            select_round_robin(db, &available, provider_override, settings).await
         }
         None => available[0].clone(),
     };
 
-    Some(connection).map_or(AccountSelection::None, |connection| {
-        AccountSelection::Selected(Box::new(build_selected(db, connection)))
-    })
+    AccountSelection::Selected(Box::new(build_selected(
+        db,
+        connection,
+        config.as_ref().map(|config| &config.settings),
+    )))
 }
 
 /// The `round-robin` strategy: stay on the most recently used account until its
@@ -360,7 +369,7 @@ fn build_noauth_account(db: &Db, provider_id: &str) -> SelectedAccount {
 }
 
 /// Build the [`SelectedAccount`] for a real connection row.
-fn build_selected(db: &Db, connection: Value) -> SelectedAccount {
+fn build_selected(db: &Db, connection: Value, settings: Option<&Value>) -> SelectedAccount {
     let psd = connection
         .get("providerSpecificData")
         .and_then(Value::as_object)
@@ -401,19 +410,10 @@ fn build_selected(db: &Db, connection: Value) -> SelectedAccount {
     let provider_id = connection
         .get("provider")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let header_overrides = db
-        .with_conn(|conn| {
-            let snapshot = router_db::config_cache::snapshot(conn)?;
-            Ok(snapshot.settings.clone())
-        })
-        .ok()
-        .map(|settings| {
-            crate::providers::overrides::provider_overrides(&settings, &provider_id)
-                .cloned()
-                .unwrap_or_default()
-        })
+        .unwrap_or_default();
+    let header_overrides = settings
+        .and_then(|settings| crate::providers::overrides::provider_overrides(settings, provider_id))
+        .cloned()
         .unwrap_or_default();
 
     let mut credentials = credentials_from_connection(&enriched);

@@ -143,14 +143,12 @@ watchdog and the idle keepalive frame.
 **Pending counts follow the request lifetime.** The guard starts before the upstream call and moves
 into the SSE body when streaming. Completion, errors and disconnects release it. The dashboard can
 keep showing a live request past 60 seconds, and recent completed requests consume no tracking
-memory. Dropping the SSE body also cancels its stall watchdog.
+memory. Dropping the SSE body also drops the upstream read timer.
 
-**`SseStream::push` splits lines in place.** It used to collect the whole buffer into a fresh
-`Vec<String>` and rebuild it from the remainder, allocating one `String` per line plus a new buffer on
-every chunk; `decode` separately allocated a `String` that was appended to that buffer. It now takes
-the buffer out, borrows each complete line in place, and drains what it consumed, leaving only the
-partial tail. The splitter's behaviour is pinned by a test that feeds the same frame at every
-possible chunk boundary, which is the only honest way to prove an in-place rewrite is equivalent.
+**SSE framing borrows complete lines from the upstream bytes.** Only lines split across reads need
+a buffer. The parser decodes UTF-8 after reassembling a line and writes each line's output before
+processing the next one. The router ends the stream with a format-appropriate error when an
+upstream line exceeds 16 MiB.
 
 **A lane that thinks in the OpenRouter aliases needs a lift, and it is opt-in.** OpenCode Free's
 MiMo route streams thinking as `reasoning` and `reasoning_details[]`, not `reasoning_content`, and
@@ -159,23 +157,22 @@ the response pipeline and usage accounting only read `reasoning_content`. The re
 carrying an alias, without touching the alias itself so a client that reads it still sees it. The
 lift only ever adds: a delta already carrying `reasoning_content` is left alone.
 
-**The stall watchdog must be tied to raw upstream bytes, not transform output.** If no upstream byte
-arrives within `stall_timeout_ms`, the stream is dead. Watching the transform output instead makes a
-slow translator look like a stalled provider.
+**The stall timer runs while a raw upstream read is pending.** Each read has
+`stall_timeout_ms` to complete. A client can take longer to consume a transformed frame without
+being reported as an upstream stall.
 
 **Idle keepalive.** The router's own stall budget is far longer than some clients'. Claude Code
 aborts an SSE connection after roughly 10 s with no bytes, so a slow first token or a long reasoning
 pause surfaced as a truncated stream and a fallback retry. After `SSE_KEEPALIVE_INTERVAL_MS` (5 s)
-of upstream silence `stream_handler.rs` writes `: keepalive`, an SSE comment frame every parser
-ignores. The frame needs no knowledge of the client's format, and setting the interval to `0`
-disables it.
+without a frame for the client, `stream_handler.rs` writes the SSE comment `: keepalive`.
+Setting the interval to `0` disables it.
 
 On abort, terminal bytes are written before closing; a completed stream is never followed by a
 synthetic error frame.
 
-Rust mechanics: the transform is an `Fn(ByteStream) -> ByteStream`; `routes/v1.rs` wraps the result in
-`Body::from_stream`. A `CancellationToken` is the abort signal, and the watchdog task is what enforces
-the stall timer.
+The transform is an `FnOnce(ByteStream) -> ByteStream`. The response body owns the transform and
+read timer, so dropping the body releases both. A `CancellationToken` also lets callers abort
+the stream explicitly.
 
 **Usage estimation is bounded work, not accumulation.** `build_transform_stream`
 (`chat_core/streaming.rs`) estimates input tokens once from the request body when the stream is
@@ -346,6 +343,9 @@ compatible gateways.
 
 Responses SSE is folded one event at a time when the caller requests JSON. The terminal usage
 preserves the provider's cached-input details. OpenAI-style totals already include this subset.
+The fold returns a gateway error on a transport failure, an event over 16 MiB or an output index
+outside the 4,096 supported positions. Responses tool-call IDs that exceed 64 bytes are shortened
+at a UTF-8 character boundary.
 
 ## Token savers
 

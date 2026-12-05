@@ -122,7 +122,7 @@ reimplements one of them has to keep its semantics.
 | Token-refresh dedup futures | `services/single_flight.rs` | No |
 | CLI-token cache | `state.rs` (`AppState::cli_token`, a `OnceLock`) | No |
 | Update-check cache | `services/update_check.rs` | No |
-| Config snapshot | `router-db/src/config_cache.rs` (one `Arc<ConfigSnapshot>`, dropped by the SQLite update hook and by a 2 s TTL) | No — rebuilt from SQLite on the next read |
+| Config snapshot | `router-db/src/config_cache.rs` (one `Arc<ConfigSnapshot>` per connection pool, invalidated on local edits and expired after 2 s) | No — rebuilt from SQLite on the next read |
 
 Only the load-bearing row needs its semantics carried forward. The rest are explicitly
 "reset on restart, and that is correct"; the comments at each site say so, so a future reader does
@@ -136,15 +136,15 @@ resolution; aliases and nodes for `getModelInfo`. Reading each one is a `SELECT`
 parse, and the data only changes when the dashboard writes it, so a request used to pay that nine to
 twelve times over.
 
-`router_db::config_cache` holds one `Arc<ConfigSnapshot>` per process, and a request clones the `Arc`
-instead (`handlers/chat.rs`, `routes/v1.rs`). Two things drop it:
+`Db` owns one snapshot shared across its pooled connections. Warm requests clone the `Arc` without
+checking out a connection or spawning a blocking job. When the snapshot expires, concurrent
+readers share a reload done in one SQLite read transaction. Async callers use the blocking pool for
+the reload.
 
-- the **SQLite update hook** (`install_config_hook` in `driver.rs`), on a write to `settings`,
-  `combos`, `providerNodes` or `kv`. The hook sees no connection, so it clears unconditionally; one
-  process serves one database, and with several the only cost is a reload.
-- a **2 s TTL**, for the other direction: the application sharing the SQLite file — 9router, or a
-  second ninerustrouter — can change a row without this process knowing. The TTL goes in the
-  `db/config_cache.rs` header, not at a call site.
+The SQLite update hook marks writes to `settings`, `combos`, `providerNodes` and `kv`. The pool
+invalidates the snapshot when that connection returns, after the transaction has ended. A reload
+that overlaps invalidation cannot put its old snapshot back into the cache. The 2 s TTL picks up
+edits from other connections to the shared file, including 9router.
 
 `usageHistory` is written on every completed request and is not one of the cached tables, so the
 per-request write path does not thrash the cache. A miss only costs a reload.

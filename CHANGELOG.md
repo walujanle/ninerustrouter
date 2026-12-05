@@ -5,6 +5,27 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-05
+
+### Changed
+
+- Share routing configuration across SQLite connections and load it once when
+  concurrent requests miss the cache.
+- Reduce SSE buffering and copies. A slow client can consume a frame without
+  triggering an upstream stall timeout between reads.
+
+### Fixed
+
+- Keep Responses tool-call IDs valid when truncation falls inside a UTF-8
+  character.
+- Return a gateway error when an upstream Responses stream fails while being
+  converted to JSON.
+
+### Security
+
+- Bound the size of streamed SSE lines and buffered Responses events. Reject
+  invalid Responses output indexes before they can expand the JSON response.
+
 ## [0.1.11] - 2026-12-05
 
 ### Fixed

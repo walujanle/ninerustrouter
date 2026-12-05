@@ -1,9 +1,8 @@
 //! Disconnect detection and the stall watchdog that wraps the SSE transform.
 //!
-//! Abort and disconnect both run through one [`CancellationToken`], so the
-//! whole surface is [`pipe_with_disconnect`]: it taps the *raw* upstream bytes
-//! for stall activity, pipes them through the transform, and emits the caller's
-//! terminal bytes when the stream aborts or stalls.
+//! [`pipe_with_disconnect`] applies a deadline to raw upstream reads, pipes
+//! them through the transform, and emits the caller's terminal bytes on error
+//! or cancellation.
 //!
 //! Two behaviours are load-bearing and easy to lose in a rewrite:
 //!
@@ -14,8 +13,8 @@
 //!   normal end-of-stream.** A completed stream must not be followed by a
 //!   synthetic error frame.
 
+use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -53,73 +52,32 @@ pub fn pipe_with_disconnect(
     stall_timeout_ms: u64,
     keepalive_ms: u64,
 ) -> ByteStream {
-    // The internal token every abort path funnels through: the watchdog
-    // cancels it directly, and the caller's disconnect signal is selected
-    // against alongside it. Bridging the two with a spawned task would race
-    // the first poll, and a disconnect that arrives before the stream starts
-    // would leak one upstream chunk.
-    let abort = CancellationToken::new();
-
-    // Tap raw upstream bytes: forward each chunk and stamp the activity clock.
-    let last_activity = Arc::new(AtomicI64::new(router_db::time::now_ms()));
-    let tapped = {
-        let last_activity = Arc::clone(&last_activity);
-        let stream: ByteStream = Box::pin(async_stream::stream! {
-            let mut input = input;
-            while let Some(chunk) = input.next().await {
-                last_activity.store(router_db::time::now_ms(), Ordering::Relaxed);
-                yield chunk;
-            }
-        });
-        stream
+    let input = if stall_timeout_ms == 0 {
+        input
+    } else {
+        with_read_timeout(input, Duration::from_millis(stall_timeout_ms))
     };
-    let transformed = transform(tapped);
-
-    if stall_timeout_ms > 0 {
-        let watchdog_abort = abort.clone();
-        let last_activity = Arc::clone(&last_activity);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = watchdog_abort.cancelled() => break,
-                        _ = tokio::time::sleep(Duration::from_millis(stall_timeout_ms)) => {
-                            let idle = router_db::time::now_ms() - last_activity.load(Ordering::Relaxed);
-                            if idle >= stall_timeout_ms as i64 {
-                                watchdog_abort.cancel();
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    }
-
-    // A dropped downstream body may never poll the generator to completion.
-    let abort_guard = abort.clone().drop_guard();
-    let stream: ByteStream = Box::pin(async_stream::stream! {
-        let _abort_guard = abort_guard;
-        let mut transformed = transformed;
-        let mut aborted = false;
+    let mut transformed = transform(input);
+    Box::pin(async_stream::stream! {
         loop {
-            // An already-cancelled disconnect must win over a ready chunk:
-            // `biased` select would otherwise drain one upstream frame first.
-            if abort.is_cancelled() || cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
-                aborted = true;
-                break;
-            }
             tokio::select! {
                 biased;
+                _ = wait_cancelled(&cancel) => {
+                    if let Some(terminal) = &on_abort_terminal {
+                        yield Ok(Bytes::from(terminal("stream aborted")));
+                    }
+                    break;
+                }
                 item = transformed.next() => match item {
                     Some(Ok(bytes)) => yield Ok(bytes),
                     Some(Err(error)) => {
-                        // A transport reset is a graceful close: emit the
-                        // structured terminal when one is available, else
-                        // surface the error. Not marked aborted — the
-                        // post-loop terminal would then be emitted twice.
                         if let Some(terminal) = &on_abort_terminal {
-                            yield Ok(Bytes::from(terminal("upstream connection lost")));
+                            let reason = match error.kind() {
+                                io::ErrorKind::InvalidData => "invalid upstream stream",
+                                io::ErrorKind::TimedOut => "stream aborted",
+                                _ => "upstream connection lost",
+                            };
+                            yield Ok(Bytes::from(terminal(reason)));
                         } else {
                             yield Err(error);
                         }
@@ -127,15 +85,7 @@ pub fn pipe_with_disconnect(
                     }
                     None => break,
                 },
-                _ = abort.cancelled() => {
-                    aborted = true;
-                    break;
-                }
-                _ = wait_cancelled(&cancel) => {
-                    aborted = true;
-                    break;
-                }
-                // No upstream byte for a full keepalive interval: write a
+                // No transformed frame for a full keepalive interval: write a
                 // comment frame so the client's idle timeout does not abort a
                 // request that is merely waiting on a slow provider. The timer
                 // is recreated each pass, so it measures idle time, not total
@@ -145,11 +95,24 @@ pub fn pipe_with_disconnect(
                 }
             }
         }
-        if aborted && let Some(terminal) = &on_abort_terminal {
-            yield Ok(Bytes::from(terminal("stream aborted")));
+    })
+}
+
+fn with_read_timeout(mut input: ByteStream, timeout: Duration) -> ByteStream {
+    Box::pin(async_stream::stream! {
+        // A timeout belongs to a pending read. When the downstream is still
+        // writing a frame, the next upstream read may not have started yet.
+        loop {
+            match tokio::time::timeout(timeout, input.next()).await {
+                Ok(Some(chunk)) => yield chunk,
+                Ok(None) => break,
+                Err(_) => {
+                    yield Err(io::Error::new(io::ErrorKind::TimedOut, "upstream SSE read timed out"));
+                    break;
+                }
+            }
         }
-    });
-    stream
+    })
 }
 
 /// Resolves when the caller's disconnect token fires, and never otherwise.
@@ -255,25 +218,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_an_unpolled_stream_stops_its_watchdog() {
-        let stream = pipe_with_disconnect(
-            Box::pin(futures::stream::pending()),
+    async fn downstream_backpressure_between_reads_does_not_abort_the_stream() {
+        let mut stream = pipe_with_disconnect(
+            byte_stream(vec![b"first", b"second"]),
             |s| s,
             None,
             None,
-            60_000,
+            10,
             0,
         );
-        let runtime = tokio::runtime::Handle::current();
-        assert_eq!(runtime.metrics().num_alive_tasks(), 1);
-        drop(stream);
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while runtime.metrics().num_alive_tasks() != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the watchdog should exit when its body is dropped");
+        assert_eq!(stream.next().await.unwrap().unwrap(), "first");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(stream.next().await.unwrap().unwrap(), "second");
     }
 
     #[tokio::test]

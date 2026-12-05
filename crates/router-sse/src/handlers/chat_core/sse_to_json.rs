@@ -331,16 +331,22 @@ pub async fn handle_forced_sse_to_json(
 
 /// The Codex / Responses-API SSE branch.
 ///
-/// Expects `crate::transformer::stream_to_json::convert_responses_stream_to_json`
-/// to take the upstream byte stream and yield the Responses `response` object.
-/// That module is another cluster's; this is the call shape it needs.
 async fn handle_codex_responses_sse(
     provider_response: UpstreamResponse,
     ctx: &ChatContext<'_>,
 ) -> ChatResult {
     let stream = provider_response.into_byte_stream();
     let json_response =
-        crate::transformer::stream_to_json::convert_responses_stream_to_json(stream).await;
+        match crate::transformer::stream_to_json::convert_responses_stream_to_json(stream).await {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(%error, "failed to read upstream Responses stream");
+                return ChatResult::error(
+                    http_status::BAD_GATEWAY,
+                    "Invalid upstream Responses stream",
+                );
+            }
+        };
 
     let latency = router_db::time::now_ms() - ctx.request_start_time_ms;
     let usage = json_response.get("usage").cloned().unwrap_or(json!({}));

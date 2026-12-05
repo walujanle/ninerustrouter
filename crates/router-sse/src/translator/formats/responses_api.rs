@@ -59,11 +59,11 @@ pub const MAX_RESPONSES_CALL_ID_LEN: usize = 64;
 pub fn clamp_responses_call_id(id: Option<&Value>, now_ms: i64, seq: u64) -> String {
     match id.and_then(Value::as_str) {
         Some(s) if !s.is_empty() => {
-            if s.len() > MAX_RESPONSES_CALL_ID_LEN {
-                s[..MAX_RESPONSES_CALL_ID_LEN].to_string()
-            } else {
-                s.to_string()
+            let mut end = s.len().min(MAX_RESPONSES_CALL_ID_LEN);
+            while !s.is_char_boundary(end) {
+                end -= 1;
             }
+            s[..end].to_string()
         }
         _ => format!("call_{now_ms}_{seq}"),
     }
@@ -295,6 +295,12 @@ mod tests {
         assert_eq!(
             clamp_responses_call_id(Some(&json!(long)), 1, 1).len(),
             MAX_RESPONSES_CALL_ID_LEN
+        );
+        let prefix = "x".repeat(MAX_RESPONSES_CALL_ID_LEN - 1);
+        let multibyte = format!("{prefix}é");
+        assert_eq!(
+            clamp_responses_call_id(Some(&json!(multibyte)), 1, 1),
+            prefix
         );
         // Missing, empty and non-string all take the fallback.
         assert_eq!(clamp_responses_call_id(None, 7, 3), "call_7_3");

@@ -121,9 +121,8 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
     //
     // The snapshot carries settings, combos, aliases and nodes in one `Arc`, so
     // this request reads them once instead of re-querying and re-parsing each
-    // table at every stage below. It is invalidated by the database's own write
-    // hook, so a dashboard edit is visible on the next request.
-    let config = match db.with_conn(router_db::config_cache::snapshot) {
+    // table at every stage below.
+    let config = match db.config_snapshot().await {
         Ok(config) => config,
         Err(error) => {
             tracing::error!(%error, "chat: settings read failed");

@@ -12,6 +12,9 @@ use serde_json::Value;
 
 use crate::translator::concerns::primitives::build_chunk;
 
+/// Bounds the unfinished record retained while reading upstream SSE.
+pub(crate) const MAX_SSE_RECORD_BYTES: usize = 16 * 1024 * 1024;
+
 /// `SSE_DONE`.
 pub const SSE_DONE: &str = "data: [DONE]\n\n";
 

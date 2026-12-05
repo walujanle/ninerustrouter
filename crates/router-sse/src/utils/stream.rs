@@ -3,17 +3,16 @@
 //! PASSTHROUGH normalises upstream chunks and extracts usage; TRANSLATE pushes
 //! every chunk through `translate_response`, emits `[DONE]`, and synthesises a
 //! Responses terminal when one never arrived. The state machine is `SseStream`
-//! (`push`/`flush`) and `create_sse_stream` lifts it into the
+//! and `create_sse_stream` lifts it into the
 //! `FnOnce(ByteStream) -> ByteStream` shape
 //! `stream_handler::pipe_with_disconnect` consumes.
 //!
 //! Three behaviours are load-bearing:
 //!
-//! * **The UTF-8 decoder is per-stream and incremental.** A multi-byte
-//!   character split across two upstream chunks must survive, so bytes are
-//!   buffered until the sequence completes; only genuinely invalid bytes become
-//!   U+FFFD, and an incomplete tail at flush time does too.
-//! * **The usage tail runs from `push` as well as `flush`.** A client that
+//! * **Decode complete lines as UTF-8.** Buffer an unfinished line as bytes
+//!   so a code point split across two chunks survives. Replace invalid bytes
+//!   and incomplete code points with U+FFFD.
+//! * **The usage tail runs during line processing as well as flush.** A client that
 //!   closes right after the terminal event cancels the reader and `flush` never
 //!   runs, so `finalize_stream` is called on the Responses terminal event too.
 //! * **A `[DONE]` sentinel is not the end of a TRANSLATE stream** unless the
@@ -21,10 +20,12 @@
 //!   translation still has to run.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::StreamExt;
+use memchr::memchr;
 use serde_json::{Value, json};
 
 use crate::executors::executor::ByteStream;
@@ -35,6 +36,7 @@ use crate::utils::responses_stream_helpers::{
     format_incomplete_openai_responses_stream_failure, get_openai_responses_event_name,
     is_openai_responses_terminal_event,
 };
+use crate::utils::sse::MAX_SSE_RECORD_BYTES;
 use crate::utils::stream_helpers::{
     fix_invalid_id, format_sse, has_valuable_content, parse_sse_line,
 };
@@ -42,6 +44,8 @@ use crate::utils::usage_tracking::{
     add_buffer_to_usage, estimate_output_tokens, extract_usage, filter_usage_for_format,
     format_usage, has_valid_usage, merge_usage,
 };
+
+const MAX_RETAINED_LINE_CAPACITY: usize = 64 * 1024;
 
 /// `STREAM_MODE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -208,11 +212,9 @@ fn lift_reasoning_aliases(delta: &mut serde_json::Map<String, Value>) -> bool {
 }
 
 /// One stream's transform state.
-pub struct SseStream {
+struct SseStream {
     opts: SseStreamOptions,
-    buffer: String,
-    /// Bytes held back because they end mid-UTF-8-sequence.
-    pending: Vec<u8>,
+    partial_line: Vec<u8>,
     usage: Option<Value>,
     state: Option<Box<ResponseState>>,
     total_content_length: i64,
@@ -228,7 +230,7 @@ pub struct SseStream {
 }
 
 impl SseStream {
-    pub fn new(mut opts: SseStreamOptions) -> Self {
+    fn new(mut opts: SseStreamOptions) -> Self {
         let session_id = opts.session_id.take();
         let tool_name_map = opts.tool_name_map.take();
         let custom_tool_names = std::mem::take(&mut opts.custom_tool_names);
@@ -246,8 +248,7 @@ impl SseStream {
 
         Self {
             opts,
-            buffer: String::new(),
-            pending: Vec::new(),
+            partial_line: Vec::new(),
             usage: None,
             state,
             total_content_length: 0,
@@ -263,38 +264,41 @@ impl SseStream {
         }
     }
 
-    /// Feeds one upstream chunk through the transform, returning the bytes to
-    /// emit.
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<Bytes> {
-        let mut out = Vec::new();
+    /// Consumes one line, or saves the remaining bytes if the line is split.
+    fn consume_line(&mut self, chunk: &mut &[u8], out: &mut Vec<Bytes>) -> io::Result<()> {
         if self.ttft_at.is_none() {
             self.ttft_at = Some(router_db::time::now_ms() as i64);
         }
-
-        self.decode_into(chunk);
-
-        // Split the complete lines out of the buffer, leaving only the partial
-        // tail behind. The old form collected the whole buffer into a fresh
-        // `Vec<String>` and then rebuilt it from the remainder, so every chunk
-        // allocated one `String` per line plus a new buffer. Taking the buffer
-        // out lets each line be borrowed in place; the tail is put back
-        // without copying the bytes that were consumed.
-        let mut buffer = std::mem::take(&mut self.buffer);
-        if let Some(last) = buffer.rfind('\n') {
-            // `..last`, not `..=last`: the final `\n` terminates the last line
-            // rather than starting an empty one, which is what the old
-            // `split`/`pop` pair expressed.
-            for line in buffer[..last].split('\n') {
-                self.process_line(line, &mut out);
-            }
-            buffer.drain(..=last);
+        let newline = memchr(b'\n', chunk);
+        let line = &chunk[..newline.unwrap_or(chunk.len())];
+        if line.len() > MAX_SSE_RECORD_BYTES - self.partial_line.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "upstream SSE line exceeds 16 MiB",
+            ));
         }
-        self.buffer = buffer;
-        out
+        if let Some(end) = newline {
+            *chunk = &chunk[end + 1..];
+            if self.partial_line.is_empty() {
+                self.process_line(&String::from_utf8_lossy(line), out);
+            } else {
+                let mut joined = std::mem::take(&mut self.partial_line);
+                joined.extend_from_slice(line);
+                self.process_line(&String::from_utf8_lossy(&joined), out);
+                if joined.capacity() <= MAX_RETAINED_LINE_CAPACITY {
+                    joined.clear();
+                    self.partial_line = joined;
+                }
+            }
+        } else {
+            self.partial_line.extend_from_slice(line);
+            *chunk = &[];
+        }
+        Ok(())
     }
 
     /// Flushes any buffered state at end-of-stream.
-    pub fn flush(&mut self) -> Vec<Bytes> {
+    fn flush(&mut self) -> Vec<Bytes> {
         let mut out = Vec::new();
 
         if is_debug_enabled() {
@@ -318,27 +322,27 @@ impl SseStream {
         }
         drop(self.opts.pending.take());
 
-        let remaining = self.decoder_flush();
-        if !remaining.is_empty() {
-            self.buffer.push_str(&remaining);
-        }
+        let tail_bytes = std::mem::take(&mut self.partial_line);
+        let tail = String::from_utf8_lossy(&tail_bytes);
 
         if self.opts.mode == StreamMode::Passthrough {
             // An unterminated trailing `data: [DONE]` is the upstream sentinel.
             // Forwarding it raw glues it onto the framed one emitted below.
-            let tail = self.buffer.trim();
             let tail_is_done = tail
+                .trim()
                 .strip_prefix("data:")
                 .map(str::trim)
                 .is_some_and(|d| d == "[DONE]");
-            if !tail_is_done && !self.buffer.is_empty() {
-                let tail = std::mem::take(&mut self.buffer);
+            if !tail_is_done && !tail.is_empty() {
                 let output = if tail.starts_with("data:") && !tail.starts_with("data: ") {
-                    format!("data: {}", &tail[5..])
+                    Bytes::from(format!("data: {}", &tail[5..]))
                 } else {
-                    tail
+                    match tail {
+                        std::borrow::Cow::Borrowed(_) => Bytes::from(tail_bytes),
+                        std::borrow::Cow::Owned(text) => Bytes::from(text),
+                    }
                 };
-                out.push(Bytes::from(output));
+                out.push(output);
             }
 
             if !self.stream_done_sent {
@@ -349,8 +353,8 @@ impl SseStream {
             return out;
         }
 
-        if !self.buffer.trim().is_empty() {
-            let parsed = parse_sse_line(self.buffer.trim(), self.opts.target_format.as_deref());
+        if !tail.trim().is_empty() {
+            let parsed = parse_sse_line(tail.trim(), self.opts.target_format.as_deref());
             let is_done_sentinel = js_truthy_opt(parsed.as_ref().and_then(|p| p.get("done")));
             if let Some(parsed) = parsed
                 && !is_done_sentinel
@@ -854,72 +858,6 @@ impl SseStream {
             callback(final_usage, self.ttft_at);
         }
     }
-
-    // ── UTF-8 decoding ────────────────────────────────────────────────────
-
-    /// `decoder.decode(chunk, {stream: true})`: emit every complete UTF-8
-    /// sequence, hold an incomplete tail for the next chunk, and replace
-    /// genuinely invalid bytes with U+FFFD.
-    /// Append `chunk` to `buffer`, replacing any truncated tail from the
-    /// previous chunk with U+FFFD once it is known to be incomplete.
-    ///
-    /// Writes into the stream's own buffer rather than returning a fresh
-    /// `String`: this runs once per upstream chunk, and the returned `String`
-    /// was immediately appended to that same buffer.
-    fn decode_into(&mut self, chunk: &[u8]) {
-        self.pending.extend_from_slice(chunk);
-        loop {
-            match validate_utf8(&self.pending) {
-                None => {
-                    self.buffer
-                        .push_str(std::str::from_utf8(&self.pending).unwrap_or_default());
-                    self.pending.clear();
-                    break;
-                }
-                Some((valid_up_to, error_len)) => {
-                    // `from_utf8_lossy` only allocates when the prefix has an
-                    // invalid sequence; the valid prefix here is exactly that,
-                    // so push the borrowed form when it is valid.
-                    match std::str::from_utf8(&self.pending[..valid_up_to]) {
-                        Ok(text) => self.buffer.push_str(text),
-                        Err(_) => self
-                            .buffer
-                            .push_str(&String::from_utf8_lossy(&self.pending[..valid_up_to])),
-                    }
-                    match error_len {
-                        // A truncated tail may still complete next chunk.
-                        None => {
-                            self.pending.drain(..valid_up_to);
-                            break;
-                        }
-                        Some(len) => {
-                            self.buffer.push('\u{FFFD}');
-                            self.pending.drain(..valid_up_to + len);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// `decoder.decode()`: flush the decoder, incomplete tail becomes U+FFFD.
-    fn decoder_flush(&mut self) -> String {
-        if self.pending.is_empty() {
-            return String::new();
-        }
-        let out = String::from_utf8_lossy(&self.pending).into_owned();
-        self.pending.clear();
-        out
-    }
-}
-
-/// The first invalid span in `bytes`: `(valid_up_to, error_len)`, or `None`
-/// when the whole buffer is valid UTF-8. Returned by value so the caller can
-/// mutate the buffer without holding a borrow of it.
-fn validate_utf8(bytes: &[u8]) -> Option<(usize, Option<usize>)> {
-    std::str::from_utf8(bytes)
-        .err()
-        .map(|e| (e.valid_up_to(), e.error_len()))
 }
 
 /// `insert` an owned field, no-op on a non-object payload.
@@ -942,11 +880,19 @@ pub fn create_sse_stream(options: SseStreamOptions) -> impl FnOnce(ByteStream) -
         let stream: ByteStream = Box::pin(async_stream::stream! {
             let mut stream = SseStream::new(options);
             let mut input = input;
+            let mut frames = Vec::new();
             while let Some(chunk) = input.next().await {
                 match chunk {
                     Ok(bytes) => {
-                        for frame in stream.push(&bytes) {
-                            yield Ok(frame);
+                        let mut remaining = bytes.as_ref();
+                        while !remaining.is_empty() {
+                            if let Err(error) = stream.consume_line(&mut remaining, &mut frames) {
+                                yield Err(error);
+                                return;
+                            }
+                            for frame in frames.drain(..) {
+                                yield Ok(frame);
+                            }
                         }
                     }
                     Err(error) => {
@@ -967,12 +913,34 @@ pub fn create_sse_stream(options: SseStreamOptions) -> impl FnOnce(ByteStream) -
 mod tests {
     use super::*;
 
+    impl SseStream {
+        fn push(&mut self, mut chunk: &[u8]) -> Vec<Bytes> {
+            let mut out = Vec::new();
+            while !chunk.is_empty() {
+                self.consume_line(&mut chunk, &mut out).unwrap();
+            }
+            out
+        }
+    }
+
     fn text_of(chunks: Vec<Bytes>) -> String {
         let mut out = String::new();
         for chunk in chunks {
             out.push_str(&String::from_utf8_lossy(&chunk));
         }
         out
+    }
+
+    #[tokio::test]
+    async fn an_oversized_line_closes_the_stream_without_a_done_frame() {
+        let input = futures::stream::iter([
+            Ok(Bytes::from(vec![b' '; MAX_SSE_RECORD_BYTES])),
+            Ok(Bytes::from_static(b" \n")),
+        ]);
+        let mut stream = create_sse_stream(SseStreamOptions::default())(Box::pin(input));
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(stream.next().await.is_none());
     }
 
     fn passthrough() -> SseStream {

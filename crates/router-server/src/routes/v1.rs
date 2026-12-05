@@ -201,14 +201,7 @@ async fn api_key_gate(state: &AppState, api_key: Option<&str>) -> Option<Respons
 /// `getModelInfo(modelStr)` with the DB-backed alias table, combos and nodes.
 /// Shared with `translator.rs`.
 pub(crate) async fn resolve_model_info(state: &AppState, model_str: &str) -> ModelInfo {
-    // One cached snapshot instead of three reads: aliases, nodes and combos
-    // change only on a dashboard write, and the snapshot is invalidated by the
-    // database's write hook.
-    let config = state
-        .read(router_db::config_cache::snapshot)
-        .await
-        .ok()
-        .unwrap_or_default();
+    let config = state.db.config_snapshot().await.ok().unwrap_or_default();
     let combo_lookup = |name: &str| -> Option<Value> {
         config
             .combos

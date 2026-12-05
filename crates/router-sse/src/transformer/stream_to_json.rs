@@ -10,13 +10,18 @@
 //! and a gap becomes an empty assistant message.
 
 use std::collections::BTreeMap;
+use std::io;
 
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
 
 use crate::executors::executor::ByteStream;
+use crate::utils::sse::MAX_SSE_RECORD_BYTES;
 use crate::utils::stream_helpers::random_base36;
+
+// The dense array fills gaps. Bound the expansion before storing any index.
+const MAX_OUTPUT_ITEMS: i64 = 4096;
 
 /// `EMPTY_RESPONSE`.
 fn empty_usage() -> Value {
@@ -52,9 +57,9 @@ struct Response<'a> {
 }
 
 /// `processSSEMessage(msg, state)`.
-fn process_message(msg: &str, state: &mut State) {
+fn process_message(msg: &str, state: &mut State) -> io::Result<()> {
     if msg.trim().is_empty() {
-        return;
+        return Ok(());
     }
 
     // `/^event:\s*(.+)$/m` and `/^data:\s*(.+)$/m`: the first line of each kind.
@@ -73,7 +78,7 @@ fn process_message(msg: &str, state: &mut State) {
         }
     }
     let (Some(event_type), Some(data_str)) = (event_type, data_str) else {
-        return;
+        return Ok(());
     };
     if !matches!(
         event_type,
@@ -85,10 +90,10 @@ fn process_message(msg: &str, state: &mut State) {
             | "response.incomplete"
     ) || data_str == "[DONE]"
     {
-        return;
+        return Ok(());
     }
     let Ok(event) = serde_json::from_str::<Event<'_>>(data_str) else {
-        return;
+        return Ok(());
     };
 
     match event_type {
@@ -104,7 +109,17 @@ fn process_message(msg: &str, state: &mut State) {
             }
         }
         "response.output_item.done" => {
-            let index = event.output_index.as_i64().unwrap_or(0);
+            let index = if event.output_index.is_null() {
+                0
+            } else {
+                event
+                    .output_index
+                    .as_i64()
+                    .filter(|i| (0..MAX_OUTPUT_ITEMS).contains(i))
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "invalid Responses output index")
+                    })?
+            };
             state.items.insert(index, event.item);
         }
         "response.completed" | "response.done" | "response.incomplete" => {
@@ -145,12 +160,13 @@ fn process_message(msg: &str, state: &mut State) {
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Fold the stream into one JSON object.
 ///
 /// Only the unfinished event and the assembled output survive between chunks.
-pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> Value {
+pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> io::Result<Value> {
     let mut state = State {
         response_id: String::new(),
         created: router_db::time::now_ms() / 1000,
@@ -161,7 +177,8 @@ pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> Value {
     };
 
     let mut bytes = Vec::new();
-    while let Some(Ok(chunk)) = stream.next().await {
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
         // A separator that straddles two chunks can begin up to three bytes
         // before the new one.
         let scan_from = bytes.len().saturating_sub(3);
@@ -178,13 +195,17 @@ pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> Value {
                 scan += 1;
                 continue;
             };
-            process_message(&String::from_utf8_lossy(&bytes[consumed..scan]), &mut state);
+            process_event(&bytes[consumed..scan], &mut state)?;
             consumed = scan + separator_len;
             scan = consumed;
         }
         bytes.drain(..consumed);
+        // A split CRLF separator may account for the final three bytes.
+        if bytes.len() > MAX_SSE_RECORD_BYTES + 3 {
+            return Err(oversized_event());
+        }
     }
-    process_message(&String::from_utf8_lossy(&bytes), &mut state);
+    process_event(&bytes, &mut state)?;
 
     let mut output = std::mem::take(&mut state.terminal_output);
     let max_index = state.items.keys().next_back().copied().unwrap_or(-1);
@@ -214,7 +235,21 @@ pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> Value {
     result.insert("status".into(), json!(status));
     result.insert("output".into(), Value::Array(output));
     result.insert("usage".into(), state.usage);
-    Value::Object(result)
+    Ok(Value::Object(result))
+}
+
+fn process_event(bytes: &[u8], state: &mut State) -> io::Result<()> {
+    if bytes.len() > MAX_SSE_RECORD_BYTES {
+        return Err(oversized_event());
+    }
+    process_message(&String::from_utf8_lossy(bytes), state)
+}
+
+fn oversized_event() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "upstream Responses event exceeds 16 MiB",
+    )
 }
 
 #[cfg(test)]
@@ -239,7 +274,7 @@ mod tests {
             "data: {\"response\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":3,\"total_tokens\":10}}}\n\n",
             "data: [DONE]\n\n",
         );
-        let out = convert_responses_stream_to_json(sse(body)).await;
+        let out = convert_responses_stream_to_json(sse(body)).await.unwrap();
         assert_eq!(out["id"], json!("resp_1"));
         assert_eq!(out["created_at"], json!(42));
         assert_eq!(out["status"], json!("completed"));
@@ -253,7 +288,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_stream_reports_failed() {
         let body = "event: response.failed\ndata: {\"type\":\"response.failed\"}\n\n";
-        let out = convert_responses_stream_to_json(sse(body)).await;
+        let out = convert_responses_stream_to_json(sse(body)).await.unwrap();
         assert_eq!(out["status"], json!("failed"));
         assert_eq!(out["output"].as_array().unwrap().len(), 0);
     }
@@ -269,10 +304,22 @@ mod tests {
         let chunks = payload
             .bytes()
             .map(|byte| Ok(Bytes::copy_from_slice(&[byte])));
-        let out = convert_responses_stream_to_json(Box::pin(futures::stream::iter(chunks))).await;
+        let out = convert_responses_stream_to_json(Box::pin(futures::stream::iter(chunks)))
+            .await
+            .unwrap();
         assert_eq!(out["id"], "r");
         assert_eq!(out["usage"]["input_tokens"], 1800);
         assert_eq!(out["usage"]["input_tokens_details"]["cached_tokens"], 1500);
         assert_eq!(out["output"][0]["content"][0]["text"], "héllo");
+    }
+
+    #[tokio::test]
+    async fn an_out_of_range_index_cannot_expand_the_response() {
+        let body =
+            "event: response.output_item.done\ndata: {\"output_index\":4096,\"item\":{}}\n\n";
+        let error = convert_responses_stream_to_json(sse(body))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

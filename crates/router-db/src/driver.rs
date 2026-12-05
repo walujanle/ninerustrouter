@@ -7,11 +7,13 @@
 //! which is the whole point of WAL.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::config_cache::{ConfigCache, ConfigSnapshot};
 use crate::error::{DbError, DbResult};
 use crate::schema::{MEMORY_PRAGMA_SQL, PRAGMA_SQL};
 
@@ -43,11 +45,13 @@ pub const DEFAULT_POOL_SIZE: usize = 4;
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Inner {
-    idle: Mutex<Vec<Connection>>,
+    idle: Mutex<Vec<PooledConnection>>,
     available: Condvar,
     /// Total connections handed out or idle, to cap growth.
     open: Mutex<usize>,
     max_size: usize,
+    config: ConfigCache,
+    config_refresh: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// A cloneable handle to the connection pool.
@@ -69,6 +73,8 @@ impl Db {
                 available: Condvar::new(),
                 open: Mutex::new(1),
                 max_size: max_size.max(1),
+                config: ConfigCache::default(),
+                config_refresh: Arc::default(),
             }),
             path: Arc::new(path),
         })
@@ -77,6 +83,30 @@ impl Db {
     /// The file backing this pool.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The latest cached routing settings and model configuration, if warm.
+    pub(crate) fn cached_config(&self) -> Option<Arc<ConfigSnapshot>> {
+        self.inner.config.cached()
+    }
+
+    /// Read routing configuration without waiting on SQLite on an async worker.
+    pub async fn config_snapshot(&self) -> DbResult<Arc<ConfigSnapshot>> {
+        if let Some(snapshot) = self.cached_config() {
+            return Ok(snapshot);
+        }
+        let refresh = Arc::clone(&self.inner.config_refresh).lock_owned().await;
+        if let Some(snapshot) = self.cached_config() {
+            return Ok(snapshot);
+        }
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // Let the reload finish if the original request is cancelled.
+            let _refresh = refresh;
+            db.inner.config.load(&db)
+        })
+        .await
+        .map_err(|_| DbError::Invalid("config snapshot task failed".into()))?
     }
 
     /// Borrow a connection for the duration of `f`.
@@ -196,7 +226,7 @@ impl Db {
         // not run while the pool lock is held, or a concurrent `checkout` would
         // block behind it. Releasing the lock makes the window where `open`
         // overcounts momentarily, which is harmless.
-        let survivors: Vec<Connection> = {
+        let survivor = {
             let mut idle = self.inner.idle.lock().unwrap_or_else(|e| e.into_inner());
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
             if *open != idle.len() {
@@ -206,13 +236,13 @@ impl Db {
             let dropped = idle.len();
             idle.clear();
             *open = open.saturating_sub(dropped);
-            keep.into_iter().collect()
+            keep
         };
-        for conn in survivors {
+        if let Some(conn) = survivor {
             // `shrink_memory` frees the connection's heap cache into the C
             // heap. It does not change `cache_size`, so the cap still applies to
             // the next read; the OS reclaim is `router_server::reclaim`'s job.
-            let _ = conn.execute_batch("PRAGMA shrink_memory");
+            let _ = conn.sqlite.execute_batch("PRAGMA shrink_memory");
             self.checkin(conn);
         }
     }
@@ -228,7 +258,7 @@ impl Db {
         }
     }
 
-    fn checkout(&self) -> DbResult<Connection> {
+    fn checkout(&self) -> DbResult<PooledConnection> {
         let mut idle = self.inner.idle.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(conn) = idle.pop() {
@@ -271,7 +301,7 @@ impl Db {
         }
     }
 
-    fn checkin(&self, conn: Connection) {
+    fn checkin(&self, conn: PooledConnection) {
         let mut idle = self.inner.idle.lock().unwrap_or_else(|e| e.into_inner());
         idle.push(conn);
         self.inner.available.notify_one();
@@ -281,52 +311,53 @@ impl Db {
 /// Returns a checked-out connection to its pool on drop, panic included.
 struct ConnGuard<'a> {
     db: &'a Db,
-    conn: Option<Connection>,
+    conn: Option<PooledConnection>,
 }
 
 impl ConnGuard<'_> {
     fn conn(&self) -> &Connection {
-        self.conn.as_ref().expect("guard holds a connection")
+        &self.conn.as_ref().expect("guard holds a connection").sqlite
     }
 
     fn conn_mut(&mut self) -> &mut Connection {
-        self.conn.as_mut().expect("guard holds a connection")
+        &mut self.conn.as_mut().expect("guard holds a connection").sqlite
     }
 }
 
 impl Drop for ConnGuard<'_> {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
+            // The row hook runs before the write commits. Keep the cached
+            // snapshot invalidation here, after the closure or transaction ends.
+            if conn.config_dirty.swap(false, Ordering::Relaxed) {
+                self.db.inner.config.invalidate();
+            }
             self.db.checkin(conn);
         }
     }
 }
 
-fn open_connection(path: &Path) -> DbResult<Connection> {
-    let mut conn = Connection::open(path)?;
-    conn.execute_batch(PRAGMA_SQL)?;
-    // The memory overlay runs second so it cannot disturb the shared-file set.
-    conn.execute_batch(MEMORY_PRAGMA_SQL)?;
-    install_config_hook(&mut conn)?;
-    Ok(conn)
+struct PooledConnection {
+    sqlite: Connection,
+    config_dirty: Arc<AtomicBool>,
 }
 
-/// Drop the config snapshot when a write lands in a table it caches.
-///
-/// A write here is a dashboard edit, so the invalidation is rare. The
-/// `usageHistory` write on every completed request does *not* touch these
-/// tables, so the per-request write path does not thrash the cache.
-pub(crate) fn install_config_hook(conn: &mut Connection) -> DbResult<()> {
-    // A named `fn` rather than a closure: the hook is generic over the table
-    // name's lifetime, and a closure infers one concrete lifetime, which fails
-    // the higher-ranked bound.
-    fn on_write(_action: rusqlite::hooks::Action, _database: &str, table: &str, _rowid: i64) {
-        if matches!(table, "settings" | "combos" | "providerNodes" | "kv") {
-            crate::config_cache::invalidate_all();
+fn open_connection(path: &Path) -> DbResult<PooledConnection> {
+    let mut sqlite = Connection::open(path)?;
+    sqlite.execute_batch(PRAGMA_SQL)?;
+    // The memory overlay runs second so it cannot disturb the shared-file set.
+    sqlite.execute_batch(MEMORY_PRAGMA_SQL)?;
+    let config_dirty = Arc::new(AtomicBool::new(false));
+    let dirty = Arc::clone(&config_dirty);
+    sqlite.update_hook(Some(move |_, database: &str, table: &str, _| {
+        if database == "main" && matches!(table, "settings" | "combos" | "providerNodes" | "kv") {
+            dirty.store(true, Ordering::Relaxed);
         }
-    }
-    conn.update_hook(Some(on_write as fn(_, &str, &str, i64)))?;
-    Ok(())
+    }))?;
+    Ok(PooledConnection {
+        sqlite,
+        config_dirty,
+    })
 }
 
 #[cfg(test)]
