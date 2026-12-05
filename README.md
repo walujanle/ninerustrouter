@@ -55,6 +55,7 @@ emits the zip.
 ninerustrouter serve                    # run in the foreground
 ninerustrouter start                    # kill whatever holds the port, run, restart on crash
 ninerustrouter stop                     # stop the process holding the port
+ninerustrouter backup                   # save the dashboard JSON backup
 ninerustrouter serve --port 8080        # override the port (also -p)
 ninerustrouter serve -H 127.0.0.1       # bind one interface instead of 0.0.0.0
 ```
@@ -63,6 +64,13 @@ Then open `http://localhost:20129/dashboard`, add a provider, and point your
 client at `http://localhost:20129/v1`.
 Before exposing the dashboard through a reverse proxy or to another machine,
 set a unique `INITIAL_PASSWORD` or change the dashboard password from the local machine.
+
+On Linux or macOS, the `nrr` launcher shortcut runs the same executable, so you
+can also use `nrr backup`.
+
+At the `[Y/n]` backup prompt, press Enter to save a timestamped JSON file you
+can restore with the dashboard's import control. See [CLI data backups](docs/RUNTIME.md#cli-data-backups)
+for the default destinations and the `NINERUSTROUTER_BACKUP_DIR` override.
 
 ## What it does
 
@@ -90,7 +98,7 @@ crates/
   router-db/       SQLite: schema, migrations, repos. The shared-schema boundary.
   router-sse/      Registry data, translators, executors, chat pipeline. No HTTP.
   router-server/   axum: /v1*, dashboard /api/*, auth, OAuth, static assets.
-  ninerustrouter/      bin: clap (serve | start | stop | update-check)
+  ninerustrouter/      bin: clap (serve | start | stop | backup | update-check)
 web/               Vue 3 + Vite + Tailwind + Biome dashboard
 scripts/           set-version.mjs, extract-changelog.mjs
 docs/              design docs; start at docs/README.md

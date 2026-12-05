@@ -342,8 +342,7 @@ function openScopedExport(): void {
 	dbAuth.value = { open: true, mode: "export-scoped", password: "" };
 }
 
-function downloadJson(payload: unknown, kind: string): void {
-	const content = JSON.stringify(payload, null, 2);
+function downloadJson(content: string, kind: string): void {
 	const blob = new Blob([content], { type: "application/json" });
 	const url = URL.createObjectURL(blob);
 	const anchor = document.createElement("a");
@@ -369,7 +368,7 @@ async function handleExportProviders(password: string): Promise<void> {
 			const data = await res.json().catch(() => ({}));
 			throw new Error(data.error || "Failed to export providers");
 		}
-		downloadJson(await res.json(), "providers");
+		downloadJson(JSON.stringify(await res.json(), null, 2), "providers");
 		dbStatus.value = {
 			type: "success",
 			message: `Backup of ${exportSelection.value.length} provider(s) downloaded`,
@@ -396,7 +395,7 @@ async function handleExportDatabase(password: string): Promise<void> {
 			throw new Error(data.error || "Failed to export database");
 		}
 
-		downloadJson(await res.json(), "backup");
+		downloadJson(await res.text(), "backup");
 		dbStatus.value = { type: "success", message: "Database backup downloaded" };
 	} catch (err) {
 		dbStatus.value = { type: "error", message: (err as Error).message || "Failed to export database" };

@@ -5,6 +5,13 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-05
+
+### Added
+
+- Run `ninerustrouter backup` to save a full, dashboard-compatible JSON backup
+  after confirmation. Set `NINERUSTROUTER_BACKUP_DIR` to change the destination.
+
 ## [0.1.12] - 2026-12-05
 
 ### Changed

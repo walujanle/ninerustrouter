@@ -775,6 +775,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotenvy"
+version = "0.15.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1617,18 +1623,21 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "ninerustrouter"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "chrono",
  "clap",
  "crossterm",
+ "dirs",
+ "dotenvy",
  "mimalloc",
  "reqwest",
  "router-db",
  "router-server",
  "router-sse",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2018,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "router-db"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "dirs",
@@ -2039,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "router-server"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "async-stream",
  "axum",
@@ -2078,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "router-sse"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "async-stream",
  "async-trait",

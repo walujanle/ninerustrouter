@@ -250,6 +250,13 @@ The boot sequence is `migrate_on_boot` in `crates/router-db/src/migrations.rs`: 
 
 `export_db` / `import_db` (`crates/router-db/src/export.rs`) wipes the tables the payload names, except `_meta`, and re-inserts. Route-level: password re-auth (`x-9r-password`) or CLI token (`x-9r-cli-token`) on `GET`/`POST /api/settings/database`.
 
+The full dashboard download and `ninerustrouter backup` both use
+`export_backup_json`. It reads a single SQLite snapshot through `export_db`
+and serializes it once as two-space JSON. The dashboard saves that response
+verbatim so both files carry the same bytes for the same database state. An
+export from a pre-v2 database treats API keys without access-control columns as
+unrestricted, matching the default after migration.
+
 **Scoped export.** `GET /api/settings/database?providers=a,b` returns `export_db_scoped`: a `scope` object plus only the `providerConnections` whose provider is named and whose `authType` is `apikey`. OAuth rows and every other section are omitted, so the file carries one provider's keys and nothing else. On import, a payload with a scope deletes only the `apikey` connection rows of the providers it names before re-inserting, so restoring a scoped file leaves other providers, OAuth connections and every unmentioned table alone. `PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted"]`; `GET /api/settings` strips `password` and `oidcClientSecret` and adds `oidcConfigured`, `hasPassword`.
 
 **Per-key access control.** `accessRestricted` / `accessAllow` are the only

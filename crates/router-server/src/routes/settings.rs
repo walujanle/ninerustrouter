@@ -6,7 +6,7 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
@@ -221,16 +221,19 @@ pub async fn database_export(
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
-    let payload = if providers.is_empty() {
-        state.read(router_db::export::export_db).await
-    } else {
-        state
-            .read(move |conn| {
-                let names: Vec<&str> = providers.iter().map(String::as_str).collect();
-                router_db::export::export_db_scoped(conn, &names)
-            })
-            .await
-    };
+    if providers.is_empty() {
+        return match state.read(router_db::export::export_backup_json).await {
+            Ok(json) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
+            Err(_) => ApiError::internal("Failed to export database").into_response(),
+        };
+    }
+
+    let payload = state
+        .read(move |conn| {
+            let names: Vec<&str> = providers.iter().map(String::as_str).collect();
+            router_db::export::export_db_scoped(conn, &names)
+        })
+        .await;
     match payload {
         Ok(payload) => Json(payload).into_response(),
         Err(_) => ApiError::internal("Failed to export database").into_response(),

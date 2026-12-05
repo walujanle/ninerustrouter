@@ -261,14 +261,34 @@ TUI's redraw.
 
 The SQLite driver is compiled in, so there is no native runtime to self-heal at boot.
 
+### CLI data backups
+
+Run `ninerustrouter backup` and press Enter or type `y` at the `[Y/n]` prompt.
+On Linux and macOS, the `nrr` launcher shortcut also accepts `nrr backup`.
+Typing `n` or closing input cancels the backup. The command reads the existing
+database directly and works while the server is running or stopped.
+It creates the destination directories and prints the path to a timestamped
+JSON file. Import it through the same dashboard control as a full web backup.
+
+| Platform | Default destination |
+| --- | --- |
+| Linux and macOS | `/home/backups/ninerustrouter` |
+| Termux | `$HOME/backups/ninerustrouter` |
+| Windows | `%USERPROFILE%/Backups/NineRustRouter` |
+
+Set `NINERUSTROUTER_BACKUP_DIR` in the process environment or in `.env` in your
+working directory. A nonempty process value takes priority. Relative paths are
+resolved from the working directory. The destination must be writable by the
+user running the command.
+
 ### Environment variables
 
 The variables ninerustrouter defines are listed with their defaults in
 `.env.example` at the repo root. ninerustrouter reads them from the process
-environment and does not load `.env` itself, so export them or set them in your
-service manager. The secrets (`JWT_SECRET`, `API_KEY_SECRET`, `MACHINE_ID_SALT`)
-fall back to generated values; see `docs/DB-PARITY.md` for exactly what each one
-changes.
+environment, with the backup directory override described above. Export the
+other variables or set them in your service manager. The secrets (`JWT_SECRET`,
+`API_KEY_SECRET`, `MACHINE_ID_SALT`) fall back to generated values. See
+`docs/DB-PARITY.md` for details.
 
 Three more are read but deliberately absent from `.env.example`, because they
 are not settings a user is expected to change: `DISABLE_BACKGROUND_TOKEN_REFRESH`

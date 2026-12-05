@@ -1,4 +1,4 @@
-//! ninerustrouter entry point: `serve`, `start`, `stop`, `update-check`.
+//! ninerustrouter command-line entry point.
 //!
 //! The launcher behaviours live here: kill whatever holds the port, restart on
 //! crash, and poll readiness. `docs/RUNTIME.md` has the details.
@@ -7,6 +7,7 @@
 //! background thread while the main thread shows `Choose Interface`, opens the
 //! dashboard, or hands the terminal to the interactive terminal UI.
 
+mod backup;
 mod cli;
 mod launcher;
 mod mem_report;
@@ -101,6 +102,8 @@ enum Command {
         #[arg(short, long)]
         port: Option<u16>,
     },
+    /// Save a full dashboard-compatible JSON backup.
+    Backup,
     /// Report the running version.
     UpdateCheck,
 }
@@ -176,6 +179,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Backup => backup::run(),
         Command::UpdateCheck => {
             println!("ninerustrouter {}", router_server::APP_VERSION);
             println!("update:  https://github.com/walujanle/ninerustrouter/releases/latest");

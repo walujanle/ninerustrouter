@@ -16,6 +16,16 @@ use crate::json_col::{parse_json, stringify_json, take_rest};
 use crate::repos::settings;
 use crate::time::now_iso;
 
+/// JSON file shared by the dashboard download and the backup command.
+pub fn export_backup_json(conn: &Connection) -> DbResult<String> {
+    // Keep settings and all related rows in one read snapshot while the server
+    // or another 9router process may still be writing.
+    let tx = conn.unchecked_transaction()?;
+    let payload = export_db(&tx)?;
+    tx.commit()?;
+    Ok(serde_json::to_string_pretty(&payload)?)
+}
+
 /// `exportDb()`.
 pub fn export_db(conn: &Connection) -> DbResult<Value> {
     let mut out = Map::new();
@@ -97,6 +107,7 @@ pub fn export_db(conn: &Connection) -> DbResult<Value> {
     let mut keys = Vec::new();
     {
         let mut stmt = conn.prepare("SELECT * FROM apiKeys")?;
+        let has_access = stmt.column_index("accessRestricted").is_ok();
         let rows = stmt.query_map([], |r| {
             Ok(json!({
                 "id": r.get::<_, String>("id")?,
@@ -107,7 +118,11 @@ pub fn export_db(conn: &Connection) -> DbResult<Value> {
                 "createdAt": r.get::<_, String>("createdAt")?,
                 // Per-key access control. Without these two an imported
                 // restricted key silently becomes unrestricted.
-                "access": crate::repos::api_keys::row_access(r)?,
+                "access": if has_access {
+                    crate::repos::api_keys::row_access(r)?
+                } else {
+                    crate::repos::api_keys::access_from_columns(None, None)
+                },
             }))
         })?;
         for row in rows {
@@ -711,6 +726,28 @@ mod tests {
             "untouched"
         );
         assert_eq!(full["settings"]["cloudEnabled"], json!(true), "untouched");
+    }
+
+    #[test]
+    fn backup_json_exports_keys_from_before_access_controls() {
+        let conn = db();
+        import_db(
+            &conn,
+            &json!({"apiKeys": [{"id": "legacy", "key": "sk-9router-legacy"}]}),
+        )
+        .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE apiKeys DROP COLUMN accessRestricted;
+             ALTER TABLE apiKeys DROP COLUMN accessAllow;",
+        )
+        .unwrap();
+
+        let payload: Value = serde_json::from_str(&export_backup_json(&conn).unwrap()).unwrap();
+        assert_eq!(payload["apiKeys"][0]["id"], json!("legacy"));
+        assert_eq!(
+            payload["apiKeys"][0]["access"],
+            json!({"restricted": false, "allow": []})
+        );
     }
 
     #[test]
