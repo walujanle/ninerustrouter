@@ -9,9 +9,8 @@ import { useProviders } from "@/constants/providers";
 import { useHeaderSearchStore } from "@/stores/headerSearch";
 import { getProviderIconSrc } from "@/utils/providerIcon";
 
-const props = withDefaults(defineProps<{ onMenuClick?: () => void; showMenuButton?: boolean }>(), {
-	showMenuButton: true,
-});
+defineProps<{ menuOpen: boolean }>();
+const emit = defineEmits<{ menuClick: [] }>();
 
 const route = useRoute();
 const headerSearch = useHeaderSearchStore();
@@ -33,7 +32,7 @@ const pageInfo = computed<{
 
 	// Media provider detail: /dashboard/media-providers/[kind]/[id]. Checked
 	// before the generic "/providers" branch, which would otherwise match.
-	const mediaDetailMatch = pathname.match(/\/media-providers\/([^/]+)\/([^/]+)$/);
+	const mediaDetailMatch = pathname.match(/\/media-providers\/(?!combo\/)([^/]+)\/([^/]+)$/);
 	if (mediaDetailMatch) {
 		const kindId = mediaDetailMatch[1];
 		const providerId = mediaDetailMatch[2];
@@ -95,6 +94,10 @@ const pageInfo = computed<{
 		}
 	}
 
+	if (route.name === "basic-chat")
+		return { title: "Chat", description: "", breadcrumbs: [] };
+	if (route.name === "pricing")
+		return { title: "Pricing", description: "Model prices", breadcrumbs: [] };
 	if (pathname.includes("/providers"))
 		return { title: "Providers", description: "Manage your AI provider connections", icon: "dns", breadcrumbs: [] };
 	if (pathname.includes("/combos"))
@@ -117,20 +120,18 @@ const pageInfo = computed<{
 	if (pathname.includes("/skills"))
 		return {
 			title: "Agent Skills",
-			description: "Copy a link and paste to your AI to use NineRustRouter — no install needed",
+			description: "Copy a skill link to use with your AI client",
 			icon: "extension",
 			breadcrumbs: [],
 		};
-	if (pathname.includes("/endpoint"))
-		return { title: "Endpoint", description: "API endpoint configuration", icon: "api", breadcrumbs: [] };
+	if (route.name === "endpoint" || route.name === "dashboard")
+		return { title: "Endpoint & keys", description: "Connect clients and manage API access", icon: "api", breadcrumbs: [] };
 	if (pathname.includes("/profile"))
 		return { title: "Settings", description: "Manage your preferences", icon: "settings", breadcrumbs: [] };
 	if (pathname.includes("/translator"))
 		return { title: "Translator", description: "Debug translation flow between formats", icon: "translate", breadcrumbs: [] };
 	if (pathname.includes("/console-log"))
 		return { title: "Console Log", description: "Live server console output", icon: "monitor", breadcrumbs: [] };
-	if (pathname === "/dashboard")
-		return { title: "Endpoint", description: "API endpoint configuration", icon: "api", breadcrumbs: [] };
 	return { title: "", description: "", breadcrumbs: [] };
 });
 
@@ -145,21 +146,25 @@ async function handleLogout() {
 </script>
 
 <template>
-  <header class="shrink-0 flex items-center justify-between gap-3 px-4 lg:px-8 pt-3 pb-2 border-b border-border-subtle bg-surface/60 backdrop-blur-xl lg:bg-transparent lg:backdrop-blur-none z-20">
-    <div class="flex items-center gap-3 lg:hidden shrink-0">
-      <button type="button" v-if="props.showMenuButton" aria-label="Open navigation menu" title="Open navigation menu" class="text-text-main hover:text-primary transition-colors" @click="props.onMenuClick?.()">
-        <AppIcon name="menu" />
-      </button>
-    </div>
-
-    <div class="flex flex-col min-w-0 flex-1">
-      <div v-if="pageInfo.breadcrumbs.length > 0" class="flex items-center gap-2">
-        <div v-for="(crumb, index) in pageInfo.breadcrumbs" :key="`${crumb.label}-${crumb.href || 'current'}`" class="flex items-center gap-2">
-          <AppIcon v-if="index > 0" name="chevron_right" class="text-text-muted text-base" />
+  <header class="z-20 flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-6 lg:min-h-18 lg:px-8">
+    <button
+      type="button"
+      aria-label="Open navigation menu"
+      aria-controls="dashboard-nav"
+      :aria-expanded="menuOpen"
+      class="grid size-10 shrink-0 place-items-center rounded-lg hover:bg-surface-2 lg:hidden"
+      @click="emit('menuClick')"
+    >
+      <AppIcon name="menu" class="text-xl" />
+    </button>
+    <div class="min-w-0 flex-1" :class="{ 'max-sm:sr-only': headerSearch.visible }">
+      <div v-if="pageInfo.breadcrumbs.length > 0" class="flex min-w-0 items-center gap-2">
+        <div v-for="(crumb, index) in pageInfo.breadcrumbs" :key="`${crumb.label}-${crumb.href || 'current'}`" class="min-w-0 items-center gap-2" :class="crumb.href ? 'hidden md:flex' : 'flex'">
+          <AppIcon v-if="index > 0" name="chevron_right" class="hidden md:block text-text-muted text-base" />
           <RouterLink v-if="crumb.href" :to="crumb.href" class="text-text-muted hover:text-primary transition-colors">
             {{ crumb.label }}
           </RouterLink>
-          <div v-else class="flex items-center gap-2">
+          <div v-else class="flex min-w-0 items-center gap-2">
             <ProviderIcon
               v-if="crumb.image"
               :src="crumb.image"
@@ -168,21 +173,21 @@ async function handleLogout() {
               class="object-contain rounded max-w-7 max-h-7"
               :fallback-text="crumb.label.slice(0, 2).toUpperCase()"
             />
-            <h1 class="text-base lg:text-2xl font-semibold text-text-main tracking-tight truncate">{{ crumb.label }}</h1>
+            <h1 class="text-base lg:text-xl font-semibold text-text-main tracking-tight truncate">{{ crumb.label }}</h1>
           </div>
         </div>
       </div>
       <div v-else-if="pageInfo.title">
         <div class="flex items-center gap-2">
-          <AppIcon v-if="pageInfo.icon" :name="pageInfo.icon" class="text-primary text-xl lg:text-2xl" />
-          <h1 class="text-base lg:text-2xl font-semibold tracking-tight truncate">{{ pageInfo.title }}</h1>
+          <AppIcon v-if="pageInfo.icon" :name="pageInfo.icon" class="hidden sm:block text-primary text-xl" />
+          <h1 class="text-base lg:text-xl font-semibold tracking-tight truncate">{{ pageInfo.title }}</h1>
         </div>
         <p v-if="pageInfo.description" class="hidden lg:block text-sm text-text-muted truncate">{{ pageInfo.description }}</p>
       </div>
     </div>
 
-    <div class="flex items-center gap-1 shrink-0">
-      <div v-if="headerSearch.visible" class="relative w-40 sm:w-55">
+    <div class="flex min-w-0 items-center gap-1" :class="{ 'max-sm:flex-1': headerSearch.visible }">
+      <div v-if="headerSearch.visible" class="relative min-w-0 flex-1 sm:flex-none sm:w-55">
         <AppIcon
           name="search"
           class="absolute left-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none"
@@ -192,7 +197,8 @@ async function handleLogout() {
           aria-label="Search"
           :value="headerSearch.query"
           :placeholder="headerSearch.placeholder"
-          class="w-full h-8 pl-7 pr-7 rounded-lg border border-border bg-surface/60 text-sm focus:outline-none focus:border-primary/50 transition-colors"
+          :class="headerSearch.query ? 'pr-9' : 'pr-2'"
+          class="w-full h-10 pl-7 rounded-lg border border-border bg-surface/60 text-sm focus:outline-none focus:border-primary/50 transition-colors"
           @input="headerSearch.setQuery(($event.target as HTMLInputElement).value)"
         />
         <button

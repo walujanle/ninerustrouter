@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
+import Modal from "@/components/ui/UiModal.vue";
 import { useModels } from "@/constants/models";
 import {
 	isAnthropicCompatibleProvider,
 	isOpenAICompatibleProvider,
 } from "@/constants/providers";
+import { readChatStream } from "@/utils/chatStream";
 
 const STORAGE_KEYS = {
 	sessions: "basic-chat.sessions",
@@ -158,15 +159,6 @@ async function fileToDataUrl(file: File): Promise<string> {
 	});
 }
 
-function cloneSession(session: ChatSession): ChatSession {
-	return {
-		...session,
-		messages: Array.isArray(session.messages)
-			? session.messages.map((message) => ({ ...message }))
-			: [],
-	};
-}
-
 function getProviderLabel(connection: Record<string, any> | null | undefined): string {
 	return connection?.name || humanize(connection?.provider || connection?.id || "provider");
 }
@@ -267,7 +259,7 @@ const { getModelsByProviderId } = useModels();
 const providerGroups = ref<ProviderGroup[]>([]);
 const loadingData = ref(true);
 const loadError = ref("");
-const sessions = ref<ChatSession[]>(readStoredSessions());
+const sessions = shallowRef<ChatSession[]>(readStoredSessions());
 const activeSessionId = ref(readStoredValue(STORAGE_KEYS.activeSessionId));
 const activeProviderId = ref(readStoredValue(STORAGE_KEYS.activeProviderId));
 const activeModelId = ref("");
@@ -280,11 +272,10 @@ const isHydrated = ref(false);
 const modelMenuOpen = ref(false);
 const historyOpen = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
-const modelMenuRef = ref<HTMLElement | null>(null);
-const historyMenuRef = ref<HTMLElement | null>(null);
 let abortController: AbortController | null = null;
 let initialized = false;
-let loadCancelled = false;
+const modelLoad = new AbortController();
+let finishReply: (() => void) | undefined;
 
 const modelIndex = computed(() => {
 	const map = new Map<string, ChatModel>();
@@ -351,7 +342,7 @@ function isStreamingMessage(message: ChatMessage): boolean {
 }
 
 function messageContent(message: ChatMessage): string {
-	return textValue(message.content) || (message.role === "assistant" ? streamingText.value : "");
+	return isStreamingMessage(message) ? streamingText.value : textValue(message.content);
 }
 
 function latestMessagePreview(session: ChatSession): string {
@@ -366,7 +357,7 @@ async function loadData() {
 	loadError.value = "";
 
 	try {
-		const providersRes = await fetch("/api/providers", { cache: "no-store" });
+		const providersRes = await fetch("/api/providers", { cache: "no-store", signal: modelLoad.signal });
 		const providersData = (await providersRes.json().catch(() => ({}))) as Record<string, any>;
 		const connections = Array.isArray(providersData.connections)
 			? providersData.connections.filter(
@@ -375,7 +366,7 @@ async function loadData() {
 			: [];
 
 		if (connections.length === 0) {
-			if (!loadCancelled) {
+			if (!modelLoad.signal.aborted) {
 				providerGroups.value = [];
 				loadError.value = "No providers connected yet.";
 			}
@@ -419,6 +410,7 @@ async function loadData() {
 				try {
 					const response = await fetch(`/api/providers/${connection.id}/models`, {
 						cache: "no-store",
+						signal: modelLoad.signal,
 					});
 					const data = (await response.json().catch(() => ({}))) as Record<string, any>;
 					if (!response.ok) return { connection, models: [] as ChatModel[] };
@@ -447,54 +439,47 @@ async function loadData() {
 			.filter((group) => group.models.length > 0)
 			.sort((a, b) => a.providerName.localeCompare(b.providerName));
 
-		if (!loadCancelled) {
+		if (!modelLoad.signal.aborted) {
 			providerGroups.value = normalized;
 			if (normalized.length === 0) {
 				loadError.value = "Providers connected but no models available.";
 			}
 		}
 	} catch (error) {
-		if (!loadCancelled) {
+		if (!modelLoad.signal.aborted) {
 			loadError.value = textValue((error as Error)?.message) || "Failed to load providers/models.";
 			providerGroups.value = [];
 		}
 	} finally {
-		if (!loadCancelled) loadingData.value = false;
-	}
-}
-
-function handleClickOutside(event: MouseEvent) {
-	const target = event.target as Node;
-	if (modelMenuRef.value && !modelMenuRef.value.contains(target)) {
-		modelMenuOpen.value = false;
-	}
-	if (historyMenuRef.value && !historyMenuRef.value.contains(target)) {
-		historyOpen.value = false;
+		if (!modelLoad.signal.aborted) loadingData.value = false;
 	}
 }
 
 onMounted(() => {
 	isHydrated.value = true;
 	loadData();
-	document.addEventListener("mousedown", handleClickOutside);
 });
 
 onBeforeUnmount(() => {
-	loadCancelled = true;
-	document.removeEventListener("mousedown", handleClickOutside);
+	modelLoad.abort();
+	abortController?.abort();
+	finishReply?.();
 });
 
-watch([isHydrated, sessions, activeSessionId, activeProviderId, draft], () => {
+// Keep draft changes from serializing the entire chat history on each keystroke.
+function persist(key: string, value: string) {
 	if (!isHydrated.value) return;
 	try {
-		globalThis.localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions.value));
-		globalThis.localStorage.setItem(STORAGE_KEYS.activeSessionId, activeSessionId.value);
-		globalThis.localStorage.setItem(STORAGE_KEYS.activeProviderId, activeProviderId.value);
-		globalThis.localStorage.setItem(STORAGE_KEYS.draft, draft.value);
+		globalThis.localStorage.setItem(key, value);
 	} catch {
-		// Ignore storage errors.
+		// Storage may be unavailable or full.
 	}
-});
+}
+
+watch(sessions, (value) => persist(STORAGE_KEYS.sessions, JSON.stringify(value)), { flush: "sync" });
+watch(activeSessionId, (value) => persist(STORAGE_KEYS.activeSessionId, value));
+watch(activeProviderId, (value) => persist(STORAGE_KEYS.activeProviderId, value));
+watch(draft, (value) => persist(STORAGE_KEYS.draft, value));
 
 watch(
 	[
@@ -552,12 +537,6 @@ watch(
 		activeModelId.value = savedModel.id;
 	},
 );
-
-function updateSession(sessionId: string, updater: (session: ChatSession) => ChatSession) {
-	sessions.value = sessions.value.map((session) =>
-		session.id === sessionId ? updater(cloneSession(session)) : session,
-	);
-}
 
 function ensureSessionForModel(model: ChatModel | null): ChatSession | null {
 	if (!model) return null;
@@ -669,16 +648,8 @@ function handleStop() {
 	abortController?.abort();
 }
 
-function finalizeSessionTitle(sessionId: string, titleSeed: string) {
-	const title = makeSessionTitle(titleSeed);
-	updateSession(sessionId, (session) => ({
-		...session,
-		title: session.title === "New chat" ? title : session.title,
-		updatedAt: new Date().toISOString(),
-	}));
-}
-
 async function sendMessage() {
+	if (isSending.value) return;
 	const model = activeModel.value || activeProviderGroup.value?.models?.[0] || null;
 	if (!model) return;
 
@@ -738,8 +709,26 @@ async function sendMessage() {
 	isSending.value = true;
 	streamingMessageId.value = assistantMessageId;
 	streamingText.value = "";
-	abortController?.abort();
 	abortController = new AbortController();
+	const { signal } = abortController;
+	let reply = "";
+	let failure = "";
+	let frame: number | undefined;
+
+	// Stream into the visible message. Persist one final snapshot on completion, stop or exit.
+	finishReply = () => {
+		finishReply = undefined;
+		if (frame !== undefined) cancelAnimationFrame(frame);
+		const content = reply || failure || (signal.aborted ? "Stopped" : "");
+		const status = failure ? "error" : "done";
+		sessions.value = sessions.value.map((item) => item.id !== sessionId ? item : {
+			...item,
+			updatedAt: new Date().toISOString(),
+			messages: item.messages.map((message) =>
+				message.id === assistantMessageId ? { ...message, content, status } : message,
+			),
+		});
+	};
 
 	const requestMessages = nextMessages
 		.filter((message) => !(message.role === "assistant" && message.id === assistantMessageId))
@@ -760,7 +749,7 @@ async function sendMessage() {
 				messages: requestMessages,
 				stream: true,
 			}),
-			signal: abortController.signal,
+			signal,
 		});
 
 		if (!response.ok) {
@@ -770,98 +759,27 @@ async function sendMessage() {
 			);
 		}
 
-		const reader = response.body?.getReader();
-		if (!reader) {
-			const data = (await response.json().catch(() => ({}))) as Record<string, any>;
-			const fallbackText = textValue(
-				data?.choices?.[0]?.message?.content ||
-					data?.output_text ||
-					data?.error ||
-					data?.message ||
-					"",
-			);
-			updateSession(sessionId, (currentSession) => ({
-				...currentSession,
-				messages: currentSession.messages.map((message) =>
-					message.id === assistantMessageId
-						? { ...message, content: fallbackText, status: "done" }
-						: message,
-				),
-				updatedAt: new Date().toISOString(),
-			}));
-			return;
+		if (response.headers.get("content-type")?.includes("application/json")) {
+			reply = readAssistantText(await response.json());
+		} else if (response.body) {
+			await readChatStream(response.body, (chunk) => {
+				const text = readAssistantText(chunk);
+				if (!text || signal.aborted) return;
+				reply += text;
+				if (frame !== undefined) return;
+				frame = requestAnimationFrame(() => {
+					streamingText.value = reply;
+					frame = undefined;
+				});
+			});
 		}
-
-		const decoder = new TextDecoder();
-		let buffer = "";
-		let assistantText = "";
-
-		while (true) {
-			const { value, done } = await reader.read();
-			if (done) break;
-
-			buffer += decoder.decode(value, { stream: true });
-			const lines = buffer.split(/\r?\n/);
-			buffer = lines.pop() || "";
-
-			for (const line of lines) {
-				const trimmed = line.trim();
-				if (!trimmed.startsWith("data:")) continue;
-
-				const payload = trimmed.slice(5).trim();
-				if (!payload || payload === "[DONE]") continue;
-
-				try {
-					const chunk = JSON.parse(payload);
-					const text = readAssistantText(chunk);
-					if (!text) continue;
-
-					assistantText += text;
-					streamingText.value = assistantText;
-					updateSession(sessionId, (currentSession) => ({
-						...currentSession,
-						messages: currentSession.messages.map((message) =>
-							message.id === assistantMessageId
-								? { ...message, content: assistantText, status: "streaming" }
-								: message,
-						),
-						updatedAt: new Date().toISOString(),
-					}));
-				} catch {
-					// Ignore malformed chunks.
-				}
-			}
-		}
-
-		updateSession(sessionId, (currentSession) => ({
-			...currentSession,
-			messages: currentSession.messages.map((message) =>
-				message.id === assistantMessageId
-					? { ...message, content: assistantText || message.content, status: "done" }
-					: message,
-			),
-			updatedAt: new Date().toISOString(),
-		}));
-		finalizeSessionTitle(sessionId, userText);
 	} catch (error) {
-		if ((error as Error).name !== "AbortError") {
-			const errorText = textValue((error as Error)?.message || error);
-			updateSession(sessionId, (currentSession) => ({
-				...currentSession,
-				messages: currentSession.messages.map((message) =>
-					message.id === assistantMessageId
-						? {
-								...message,
-								content: message.content || `Error: ${errorText}`,
-								status: "error",
-							}
-						: message,
-				),
-				updatedAt: new Date().toISOString(),
-			}));
-			loadError.value = errorText || "Failed to send message.";
+		if (!signal.aborted) {
+			loadError.value = textValue((error as Error)?.message || error) || "Failed to send message.";
+			failure = `Error: ${loadError.value}`;
 		}
 	} finally {
+		finishReply?.();
 		isSending.value = false;
 		streamingMessageId.value = "";
 		streamingText.value = "";
@@ -874,7 +792,7 @@ function onDraftInput(event: Event) {
 }
 
 function handleKeyDown(event: KeyboardEvent) {
-	if (event.key === "Enter" && !event.shiftKey) {
+	if (!event.isComposing && event.key === "Enter" && !event.shiftKey) {
 		event.preventDefault();
 		if (canSend.value) sendMessage();
 	}
@@ -882,100 +800,74 @@ function handleKeyDown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="relative flex-1 flex flex-col h-full min-h-0 min-w-0 bg-[#212121] text-white overflow-hidden">
+  <div class="relative flex-1 flex flex-col h-full min-h-0 min-w-0 bg-bg text-text-main overflow-hidden">
     <div class="relative mx-auto flex flex-1 h-full min-h-0 w-full max-w-4xl flex-col">
-      <div class="flex shrink-0 items-center justify-between gap-3 px-4 py-3 lg:px-6">
-        <div ref="modelMenuRef" class="relative">
-          <button
-            type="button"
-            class="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8"
-            @click="modelMenuOpen = !modelMenuOpen"
-          >
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="text-sm font-semibold text-white">{{ modelLabel }}</span>
-                <AppIcon name="expand_more" class="text-[18px] text-white/70" />
-              </div>
-              <p class="truncate text-xs text-white/55">{{ modelSubLabel }}</p>
-            </div>
-          </button>
-
-          <div
-            v-if="modelMenuOpen"
-            class="absolute left-0 top-[calc(100%+10px)] z-30 w-[min(520px,calc(100vw-2rem))] overflow-hidden rounded-[20px] border border-white/10 bg-surface-dark shadow-2xl shadow-black/50"
-          >
-            <div class="border-b border-white/10 px-4 py-3">
-              <p class="text-xs uppercase tracking-[0.22em] text-white/45">Models</p>
-              <p class="text-sm text-white/75">Only from connected providers</p>
-            </div>
-            <div class="max-h-[60vh] overflow-y-auto p-2 custom-scrollbar">
-              <div
-                v-for="group in providerGroups"
-                :key="group.providerId"
-                class="mb-2 rounded-2xl border border-white/10 bg-black/20 p-2"
-              >
-                <div class="flex items-center justify-between px-2 py-2">
-                  <p class="text-sm font-semibold text-white">{{ group.providerName }}</p>
-                  <Badge size="sm" variant="default">{{ group.models.length }}</Badge>
-                </div>
-                <div class="grid gap-2 sm:grid-cols-2">
-                  <button
-                    v-for="model in group.models"
-                    :key="model.id"
-                    type="button"
-                    :class="`rounded-[14px] border px-3 py-3 text-left transition ${model.id === activeModelId ? 'border-blue-400/40 bg-blue-500/15' : 'border-white/10 bg-white/5 hover:bg-white/8'}`"
-                    @click="handleSelectModel(model.id)"
-                  >
-                    <div class="flex items-start justify-between gap-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-white">{{ model.name }}</p>
-                        <p class="truncate text-[11px] text-white/45">{{ model.requestModel }}</p>
-                      </div>
-                      <AppIcon
-                        v-if="model.id === activeModelId"
-                        name="check_circle"
-                        class="text-[18px] text-blue-300"
-                      />
-                    </div>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            class="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/80 transition hover:bg-white/8"
-            @click="historyOpen = !historyOpen"
-          >
-            History
-          </button>
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="delete"
-            :disabled="!activeSessionId || sessions.length === 0"
-            @click="handleDeleteCurrentChat"
-          >
-            Clear
-          </Button>
-        </div>
+      <div class="flex shrink-0 items-center gap-2 px-3 py-2 sm:px-5">
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left hover:bg-surface-2"
+          aria-haspopup="dialog"
+          @click="modelMenuOpen = true"
+        >
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-sm font-semibold">{{ modelLabel }}</span>
+            <span class="hidden truncate text-xs text-text-muted sm:block">{{ modelSubLabel }}</span>
+          </span>
+          <AppIcon name="expand_more" class="text-lg text-text-muted" />
+        </button>
+        <Button variant="outline" aria-haspopup="dialog" @click="historyOpen = true">History</Button>
+        <button
+          type="button"
+          aria-label="Clear current chat"
+          title="Clear current chat"
+          class="grid size-10 shrink-0 place-items-center rounded-lg text-text-muted hover:bg-surface-2 disabled:opacity-50"
+          :disabled="!activeSessionId || !sessions.length || isSending"
+          @click="handleDeleteCurrentChat"
+        >
+          <AppIcon name="delete" class="text-lg" />
+        </button>
       </div>
 
-      <div
-        v-if="historyOpen"
-        ref="historyMenuRef"
-        class="absolute right-4 top-18 z-20 w-[min(360px,calc(100vw-2rem))] rounded-[20px] border border-white/10 bg-surface-dark p-2 shadow-2xl shadow-black/50 lg:right-6"
-      >
-        <div class="px-3 py-2">
-          <p class="text-xs uppercase tracking-[0.22em] text-white/45">Recent chats</p>
+      <Modal :is-open="modelMenuOpen" title="Choose a model" size="xl" @close="modelMenuOpen = false">
+        <p v-if="!providerGroups.length" class="text-sm text-text-muted">{{ loadingData ? "Loading models…" : "No connected models." }}</p>
+        <div
+          v-for="group in providerGroups"
+          :key="group.providerId"
+          class="mb-2 rounded-lg border border-border bg-bg p-2"
+        >
+          <div class="flex items-center justify-between px-2 py-2">
+            <p class="text-sm font-semibold text-text-main">{{ group.providerName }}</p>
+            <Badge size="sm" variant="default">{{ group.models.length }}</Badge>
+          </div>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <button
+              v-for="model in group.models"
+              :key="model.id"
+              type="button"
+              :class="`rounded-lg border px-3 py-3 text-left transition ${model.id === activeModelId ? 'border-primary bg-primary/10' : 'border-border bg-surface hover:bg-surface-2'}`"
+              @click="handleSelectModel(model.id)"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="truncate text-sm font-medium text-text-main">{{ model.name }}</p>
+                  <p class="truncate text-[11px] text-text-muted">{{ model.requestModel }}</p>
+                </div>
+                <AppIcon
+                  v-if="model.id === activeModelId"
+                  name="check_circle"
+                  class="text-[18px] text-primary"
+                />
+              </div>
+            </button>
+          </div>
         </div>
-        <div class="max-h-[48vh] space-y-2 overflow-y-auto p-1 custom-scrollbar">
+      </Modal>
+
+      <Modal :is-open="historyOpen" title="Recent chats" @close="historyOpen = false">
+        <div class="space-y-2">
           <div
             v-if="sessionItems.length === 0"
-            class="rounded-2xl border border-dashed border-white/10 bg-white/5 p-4 text-sm text-white/55"
+            class="rounded-lg border border-dashed border-border bg-surface p-4 text-sm text-text-muted"
           >
             No conversations yet.
           </div>
@@ -984,24 +876,25 @@ function handleKeyDown(event: KeyboardEvent) {
               v-for="session in sessionItems"
               :key="session.id"
               type="button"
-              :class="`w-full rounded-2xl border px-3 py-3 text-left transition ${session.id === activeSessionId ? 'border-blue-400/40 bg-blue-500/15' : 'border-white/10 bg-white/5 hover:bg-white/8'}`"
+              :class="`w-full rounded-lg border px-3 py-3 text-left transition ${session.id === activeSessionId ? 'border-primary bg-primary/10' : 'border-border bg-surface hover:bg-surface-2'}`"
               @click="handleSelectSession(session.id)"
             >
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-medium text-white">{{ session.title }}</p>
-                  <p class="mt-1 truncate text-xs text-white/50">{{ latestMessagePreview(session) }}</p>
+                  <p class="truncate text-sm font-medium text-text-main">{{ session.title }}</p>
+                  <p class="mt-1 truncate text-xs text-text-muted">{{ latestMessagePreview(session) }}</p>
                 </div>
-                <span class="text-[10px] text-white/40 shrink-0">{{ formatRelativeTime(session.updatedAt) }}</span>
+                <span class="text-[10px] text-text-muted shrink-0">{{ formatRelativeTime(session.updatedAt) }}</span>
               </div>
             </button>
           </template>
         </div>
-      </div>
+      </Modal>
 
       <div
+        role="status"
         v-if="loadError"
-        class="mt-4 rounded-[18px] border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-rose-100"
+        class="mx-3 max-h-[20dvh] overflow-y-auto wrap-anywhere rounded-lg border border-border bg-surface px-4 py-2 text-text-main sm:mx-5"
       >
         <div class="flex items-start gap-3">
           <AppIcon name="error" class="text-[20px]" />
@@ -1010,21 +903,21 @@ function handleKeyDown(event: KeyboardEvent) {
       </div>
 
       <div class="flex flex-1 flex-col min-h-0">
-        <div class="flex-1 overflow-y-auto py-4 custom-scrollbar">
+        <div class="flex-1 overflow-y-auto py-4">
           <div
             v-if="currentMessages.length === 0"
             class="flex min-h-[50vh] items-center justify-center px-4 text-center"
           >
             <div class="max-w-xl space-y-4">
               <div
-                class="mx-auto flex size-16 items-center justify-center rounded-[20px] border border-white/10 bg-white/5 text-white/80"
+                class="mx-auto flex size-16 items-center justify-center rounded-xl border border-border bg-surface text-text-main"
               >
                 <AppIcon name="chat" class="text-[30px]" />
               </div>
               <div class="space-y-2">
-                <h2 class="text-2xl font-semibold text-white">Start a conversation</h2>
-                <p class="text-sm leading-6 text-white/60">
-                  Simple chat interface to interact with any AI model from connected providers. Select a model and start chatting!
+                <h2 class="text-2xl font-semibold text-text-main">Start a conversation</h2>
+                <p class="text-sm leading-6 text-text-muted">
+                  Choose a model from a connected provider to send a message.
                 </p>
               </div>
             </div>
@@ -1037,7 +930,7 @@ function handleKeyDown(event: KeyboardEvent) {
               :class="`flex w-full ${message.role === 'user' ? 'justify-end' : 'justify-start'} mb-6`"
             >
               <div
-                :class="`max-w-[min(88%,42rem)] ${message.role === 'user' ? 'rounded-3xl bg-[#2f2f2f] px-5 py-3.5 text-white' : 'text-white/90'}`"
+                :class="`max-w-[min(88%,42rem)] ${message.role === 'user' ? 'rounded-xl bg-surface-3 px-5 py-3.5 text-text-main' : 'text-text-main'}`"
               >
                 <div class="mb-1 flex items-center justify-between gap-3">
                   <span class="text-xs font-semibold">{{ message.role === "user" ? "You" : activeModel?.name || "Assistant" }}</span>
@@ -1053,7 +946,7 @@ function handleKeyDown(event: KeyboardEvent) {
                     :href="attachment.dataUrl"
                     target="_blank"
                     rel="noreferrer"
-                    class="overflow-hidden rounded-[18px] border border-white/10 bg-black/20"
+                    class="overflow-hidden rounded-[18px] border border-border bg-bg"
                   >
                     <img
                       :src="attachment.dataUrl"
@@ -1065,7 +958,7 @@ function handleKeyDown(event: KeyboardEvent) {
                   </a>
                 </div>
 
-                <div class="whitespace-pre-wrap wrap-break-word text-[15px] leading-7">
+                <div class="whitespace-pre-wrap wrap-anywhere text-base leading-7">
                   {{ messageContent(message) }}
                   <span v-if="isStreamingMessage(message) && !streamingText" class="inline-block animate-pulse">▋</span>
                 </div>
@@ -1077,17 +970,17 @@ function handleKeyDown(event: KeyboardEvent) {
         <div class="shrink-0 pt-2">
           <div
             v-if="attachments.length > 0"
-            class="mx-auto mb-3 flex w-full max-w-3xl flex-wrap gap-2 px-4"
+            class="mx-auto mb-3 flex max-h-[18dvh] overflow-y-auto w-full max-w-3xl flex-wrap gap-2 px-4"
           >
             <div
               v-for="attachment in attachments"
               :key="attachment.id"
-              class="flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2"
+              class="flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-2"
             >
-              <span class="text-xs text-white/80 max-w-48 truncate">{{ attachment.name }}</span>
+              <span class="text-xs text-text-main max-w-48 truncate">{{ attachment.name }}</span>
               <button
                 type="button"
-                class="text-white/55 hover:text-white"
+                class="text-text-muted hover:text-text-main"
                 aria-label="Remove attachment"
                 @click="removeAttachment(attachment.id)"
               >
@@ -1097,24 +990,24 @@ function handleKeyDown(event: KeyboardEvent) {
           </div>
 
           <div class="mx-auto w-full max-w-3xl px-4 pb-2">
-            <div class="rounded-[26px] bg-[#2f2f2f] px-3 pt-3 pb-2 shadow-[0_0_15px_rgba(0,0,0,0.10)] ring-1 ring-white/5">
+            <div class="rounded-xl border border-border bg-surface px-3 pt-3 pb-2 shadow-soft">
               <textarea
                 :value="draft"
                 aria-label="Message"
                 placeholder="Message AI"
                 :rows="1"
-                class="w-full resize-none bg-transparent px-2 text-[15px] leading-6 text-white outline-none focus-visible:ring-2 focus-visible:ring-primary/40 placeholder:text-white/40 custom-scrollbar max-h-[25vh] overflow-y-auto"
+                class="w-full resize-none bg-transparent px-2 text-base leading-6 text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 placeholder:text-text-muted max-h-[25vh] overflow-y-auto"
                 @input="onDraftInput"
                 @keydown="handleKeyDown"
               />
 
               <div class="mt-2 flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2">
+                <div class="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
                     aria-label="Attach file"
                     :disabled="!activeModel || loadingData"
-                    class="p-2 text-white/50 hover:text-white transition rounded-full hover:bg-white/5"
+                    class="p-2 text-text-muted hover:text-text-main transition rounded-full hover:bg-surface"
                     @click="fileInputRef?.click()"
                   >
                     <AppIcon name="attach_file" class="text-[20px]" />
@@ -1127,7 +1020,7 @@ function handleKeyDown(event: KeyboardEvent) {
                     class="hidden"
                     @change="handleAttachFiles"
                   />
-                  <span class="text-xs font-medium text-white/30 truncate max-w-30">{{ activeModel ? activeModel.name : "No model" }}</span>
+                  <span class="text-xs font-medium text-text-muted truncate max-w-30">{{ activeModel ? activeModel.name : "No model" }}</span>
                 </div>
 
                 <div class="flex items-center gap-2">
@@ -1135,7 +1028,7 @@ function handleKeyDown(event: KeyboardEvent) {
                     v-if="isSending"
                     type="button"
                     aria-label="Stop response"
-                    class="p-2 text-white bg-white/10 hover:bg-white/20 transition rounded-full h-8 w-8 flex items-center justify-center"
+                    class="p-2 text-text-main bg-surface-3 hover:bg-surface-2 transition rounded-full h-8 w-8 flex items-center justify-center"
                     @click="handleStop"
                   >
                     <AppIcon name="stop" class="text-[16px]" />
@@ -1144,7 +1037,7 @@ function handleKeyDown(event: KeyboardEvent) {
                     type="button"
                     aria-label="Send message"
                     :disabled="!canSend"
-                    :class="`h-8 w-8 rounded-full flex items-center justify-center transition ${canSend ? 'bg-white text-black hover:opacity-90' : 'bg-white/10 text-white/30 cursor-not-allowed'}`"
+                    :class="`h-8 w-8 rounded-full flex items-center justify-center transition ${canSend ? 'bg-brand-700 text-white hover:opacity-90' : 'bg-surface-3 text-text-muted cursor-not-allowed'}`"
                     @click="sendMessage"
                   >
                     <AppIcon name="arrow_upward" class="text-[16px]" />
@@ -1155,9 +1048,6 @@ function handleKeyDown(event: KeyboardEvent) {
           </div>
         </div>
 
-        <p class="mx-auto mt-2 max-w-3xl px-4 pb-4 text-center text-[11px] text-white/30">
-          Model list is filtered from connected providers.
-        </p>
       </div>
     </div>
   </div>

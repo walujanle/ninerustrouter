@@ -235,7 +235,7 @@ function confirmDelete() {
         <h2 class="text-lg font-semibold">Connections</h2>
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs text-text-muted font-medium">Round Robin</span>
-          <Toggle
+          <Toggle aria-label="Round-robin account selection"
             :model-value="providerStrategy === 'round-robin'"
             @update:model-value="onRoundRobinToggle"
           />

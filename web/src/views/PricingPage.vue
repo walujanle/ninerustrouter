@@ -1,65 +1,50 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import PricingModal from "@/components/PricingModal.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 
-type PricingData = Record<string, Record<string, Record<string, number>>>;
+import { get } from "@/utils/api";
 
 const showModal = ref(false);
-const currentPricing = ref<PricingData | null>(null);
+const providers = ref<{ name: string; count: number }[]>([]);
+const modelCount = computed(() => providers.value.reduce((sum, item) => sum + item.count, 0));
 const loading = ref(true);
-const loadError = ref<string | null>(null);
-
-onMounted(() => {
-	loadPricing();
-});
+const loadError = ref(false);
+let request: AbortController | undefined;
 
 async function loadPricing() {
+	request?.abort();
+	request = new AbortController();
+	const { signal } = request;
 	loading.value = true;
-	loadError.value = null;
+	loadError.value = false;
 	try {
-		const response = await fetch("/api/pricing");
-		if (response.ok) {
-			const data = await response.json();
-			currentPricing.value = data;
-		} else {
-			loadError.value = `Failed to load pricing (HTTP ${response.status}).`;
+		const data = await get("/api/pricing", { signal }) as Record<string, object>;
+		if (signal.aborted) return;
+		providers.value = Object.entries(data).map(([name, models]) => ({
+			name,
+			count: Object.keys(models).length,
+		}));
+	} catch {
+		if (!signal.aborted) {
+			providers.value = [];
+			loadError.value = true;
 		}
-	} catch (error) {
-		console.error("Failed to load pricing:", error);
-		loadError.value = "Failed to load pricing. Check the server and try again.";
 	} finally {
-		loading.value = false;
+		if (!signal.aborted) loading.value = false;
 	}
 }
 
-function handlePricingUpdated() {
-	loadPricing();
-}
-
-// Count total models with pricing
-function getModelCount(): number {
-	if (!currentPricing.value) return 0;
-	let count = 0;
-	for (const provider in currentPricing.value) {
-		count += Object.keys(currentPricing.value[provider]).length;
-	}
-	return count;
-}
-
-// Get providers list
-function getProviders(): string[] {
-	if (!currentPricing.value) return [];
-	return Object.keys(currentPricing.value).sort();
-}
+onMounted(loadPricing);
+onBeforeUnmount(() => request?.abort());
 </script>
 
 <template>
-  <div class="max-w-6xl mx-auto p-6 space-y-6">
+  <div class="max-w-6xl mx-auto space-y-6">
     <!-- Header -->
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-3xl font-bold">Pricing Settings</h1>
         <p class="text-text-muted mt-1">
@@ -68,7 +53,7 @@ function getProviders(): string[] {
       </div>
       <button
         type="button"
-        class="px-4 py-2 bg-primary text-white rounded hover:bg-primary/90 transition-colors"
+        class="px-4 py-2 bg-brand-700 text-white rounded hover:bg-brand-800 transition-colors"
         @click="showModal = true"
       >
         Edit Pricing
@@ -78,9 +63,9 @@ function getProviders(): string[] {
     <!-- Load failure -->
     <div
       v-if="loadError"
-      class="flex items-center justify-between gap-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-600 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4 text-sm text-danger"
     >
-      <span>{{ loadError }}</span>
+      <span role="alert">Could not load pricing.</span>
       <Button size="sm" variant="outline" @click="loadPricing">Retry</Button>
     </div>
 
@@ -91,7 +76,7 @@ function getProviders(): string[] {
           Total Models
         </div>
         <div class="text-2xl font-bold mt-1">
-          {{ loading ? "..." : getModelCount() }}
+          {{ loading ? "..." : loadError ? "-" : modelCount }}
         </div>
       </Card>
       <Card class-name="p-4">
@@ -99,7 +84,7 @@ function getProviders(): string[] {
           Providers
         </div>
         <div class="text-2xl font-bold mt-1">
-          {{ loading ? "..." : getProviders().length }}
+          {{ loading ? "..." : loadError ? "-" : providers.length }}
         </div>
       </Card>
       <Card class-name="p-4">
@@ -146,7 +131,7 @@ function getProviders(): string[] {
 
     <!-- Current Pricing Preview -->
     <Card class-name="p-6">
-      <div class="flex items-center justify-between mb-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 class="text-xl font-semibold">Current Pricing Overview</h2>
         <button
           type="button"
@@ -158,15 +143,15 @@ function getProviders(): string[] {
       </div>
 
       <div v-if="loading" class="text-center py-4 text-text-muted">Loading pricing data...</div>
-      <div v-else-if="currentPricing" class="space-y-3">
-        <div v-for="provider in Object.keys(currentPricing).slice(0, 5)" :key="provider" class="text-sm">
-          <span class="font-semibold">{{ provider.toUpperCase() }}:</span>{{ " " }}
+      <div v-else-if="providers.length" class="space-y-3">
+        <div v-for="provider in providers.slice(0, 5)" :key="provider.name" class="text-sm">
+          <span class="font-semibold">{{ provider.name.toUpperCase() }}:</span>{{ " " }}
           <span class="text-text-muted">
-            {{ Object.keys(currentPricing[provider]).length }} models
+            {{ provider.count }} models
           </span>
         </div>
-        <div v-if="Object.keys(currentPricing).length > 5" class="text-sm text-text-muted">
-          + {{ Object.keys(currentPricing).length - 5 }} more providers
+        <div v-if="providers.length > 5" class="text-sm text-text-muted">
+          + {{ providers.length - 5 }} more providers
         </div>
       </div>
       <div v-else class="text-text-muted">No pricing data available</div>
@@ -175,9 +160,8 @@ function getProviders(): string[] {
     <!-- Pricing Modal -->
     <PricingModal
       v-if="showModal"
-      :is-open="showModal"
       @close="showModal = false"
-      @save="handlePricingUpdated"
+      @save="loadPricing"
     />
   </div>
 </template>

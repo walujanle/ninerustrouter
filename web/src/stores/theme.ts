@@ -9,19 +9,16 @@ import { THEME_CONFIG } from "@/constants/config";
  */
 export const useThemeStore = defineStore("theme", {
 	state: () => ({
-		theme: THEME_CONFIG.defaultTheme as "light" | "dark" | "system",
+		theme: THEME_CONFIG.defaultTheme,
+		isDark: false,
 	}),
 	actions: {
-		applyTheme(theme: string) {
-			if (typeof window === "undefined") return;
-			const root = document.documentElement;
-			const systemTheme = window.matchMedia("(prefers-color-scheme: dark)")
-				.matches
-				? "dark"
-				: "light";
-			const effectiveTheme = theme === "system" ? systemTheme : theme;
-			if (effectiveTheme === "dark") root.classList.add("dark");
-			else root.classList.remove("dark");
+		applyTheme() {
+			this.isDark =
+				this.theme === "dark" ||
+				(this.theme === "system" &&
+					window.matchMedia("(prefers-color-scheme: dark)").matches);
+			document.documentElement.classList.toggle("dark", this.isDark);
 		},
 		persist() {
 			try {
@@ -35,12 +32,11 @@ export const useThemeStore = defineStore("theme", {
 		},
 		setTheme(theme: "light" | "dark" | "system") {
 			this.theme = theme;
-			this.applyTheme(theme);
+			this.applyTheme();
 			this.persist();
 		},
 		toggleTheme() {
-			const next = this.theme === "dark" ? "light" : "dark";
-			this.setTheme(next);
+			this.setTheme(this.isDark ? "light" : "dark");
 		},
 		initTheme() {
 			try {
@@ -52,7 +48,7 @@ export const useThemeStore = defineStore("theme", {
 			} catch {
 				// Keep the default when storage is blocked or the value is invalid.
 			}
-			this.applyTheme(this.theme);
+			this.applyTheme();
 		},
 	},
 });

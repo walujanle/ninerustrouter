@@ -36,7 +36,7 @@ const props = defineProps<{
             />
           </div>
           <div class="min-w-0 flex-1">
-            <h3 class="font-medium text-sm truncate">{{ props.tool.name }}</h3>
+            <h2 class="font-medium text-sm truncate">{{ props.tool.name }}</h2>
             <p class="text-xs text-text-muted truncate">{{ props.tool.description }}</p>
           </div>
           <AppIcon name="chevron_right" class="text-text-muted text-[18px] shrink-0" />

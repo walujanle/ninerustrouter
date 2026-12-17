@@ -7,13 +7,13 @@ const FEATURES = [
 	},
 	{
 		icon: "bolt",
-		title: "24 providers",
+		title: "Provider connections",
 		desc: "OAuth and API-key credentials for the providers that ship in the registry, managed from the dashboard.",
 	},
 	{
 		icon: "shield_with_heart",
 		title: "Fallback",
-		desc: "A failed model falls through a combo to the next one; a failed account falls through to the next connection for that provider.",
+		desc: "A failed model falls through a combo to the next one. A failed account falls through to the next connection for that provider.",
 	},
 	{
 		icon: "monitoring",

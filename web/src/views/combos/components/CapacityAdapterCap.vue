@@ -58,6 +58,7 @@ function handleMove(index: number, delta: number) {
       <!-- Master toggle + icon + label -->
       <div class="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
         <Toggle
+          :aria-label="props.cap.label"
           :model-value="props.entry.enabled"
           @update:model-value="patch({ enabled: $event })"
         />
@@ -77,6 +78,7 @@ function handleMove(index: number, delta: number) {
         <label class="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer select-none" :for="`round-${uid}`">
           <Toggle
             :id="`round-${uid}`"
+            :aria-label="`Round robin for ${props.cap.label}`"
             :model-value="props.entry.roundRobin"
             :disabled="!props.entry.enabled"
             @update:model-value="patch({ roundRobin: $event })"

@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
-
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import Card from "@/components/ui/UiCard.vue";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import { get } from "@/utils/api";
 
 const logs = shallowRef<string[]>([]);
 const loading = ref(true);
 const autoRefresh = ref(true);
-let interval: ReturnType<typeof setInterval> | null = null;
+const visible = usePageVisible();
 let pending: AbortController | null = null;
 
 async function fetchLogs(showLoading = true) {
@@ -26,17 +26,13 @@ async function fetchLogs(showLoading = true) {
 	}
 }
 
-onMounted(() => {
-	fetchLogs();
-	interval = setInterval(() => {
-		if (autoRefresh.value && !document.hidden) fetchLogs(false);
-	}, 3000);
-});
-
-onBeforeUnmount(() => {
-	if (interval) clearInterval(interval);
-	pending?.abort();
-});
+onMounted(() => fetchLogs());
+watch([autoRefresh, visible], ([enabled, shown], _, onCleanup) => {
+	if (!enabled || !shown) return;
+	const interval = setInterval(() => fetchLogs(false), 3000);
+	onCleanup(() => clearInterval(interval));
+}, { immediate: true });
+onBeforeUnmount(() => pending?.abort());
 
 interface ParsedLog {
 	key: number;
@@ -68,7 +64,7 @@ const parsedLogs = computed<ParsedLog[]>(() => {
 
 <template>
   <div class="flex flex-col gap-4">
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap gap-2 items-center justify-between">
       <h2 class="text-xl font-semibold">Request Logs</h2>
       <div class="flex items-center gap-2">
         <span class="text-sm font-medium text-text-muted flex items-center gap-2">
@@ -78,7 +74,7 @@ const parsedLogs = computed<ParsedLog[]>(() => {
             role="switch"
             :aria-checked="autoRefresh"
             aria-label="Auto refresh request logs"
-            :class="`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${autoRefresh ? 'bg-primary' : 'bg-surface-2 border border-border'}`"
+            :class="`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${autoRefresh ? 'bg-brand-700' : 'bg-surface-2 border border-border'}`"
             @click="autoRefresh = !autoRefresh"
           >
             <span

@@ -5,6 +5,7 @@ import { cn } from "@/utils/cn";
 defineOptions({ inheritAttrs: false });
 
 const uid = useId();
+const helpId = `help-${uid}`;
 
 const props = withDefaults(
 	defineProps<{
@@ -26,22 +27,25 @@ defineEmits<{ "update:modelValue": [value: string] }>();
 </script>
 
 <template>
-  <div :class="cn('flex flex-col gap-1.5', props.className)">
+  <div :class="cn('flex min-w-0 flex-col gap-1.5', props.className)">
     <label v-if="props.label" :for="`select-${uid}`" class="text-sm font-medium text-text-main">
       {{ props.label }}
-      <span v-if="props.required" class="text-red-500 ml-1">*</span>
+      <span v-if="props.required" class="text-danger ml-1">*</span>
     </label>
     <div class="relative">
       <select
         v-bind="$attrs"
         :id="`select-${uid}`"
         :value="props.modelValue"
+        :required="props.required"
+        :aria-invalid="props.error ? true : undefined"
+        :aria-describedby="props.error || props.hint ? helpId : ($attrs['aria-describedby'] as string)"
         :disabled="props.disabled"
         :class="cn(
           'w-full py-2.5 px-3 pr-10 text-sm text-text-main',
-          'bg-surface-2 border border-transparent rounded-[10px] appearance-none',
+          'bg-surface-2 border border-border rounded-[10px] appearance-none',
           'focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500/40',
-          'transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed',
+          'transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed',
           'text-[16px] sm:text-sm',
           props.error && 'ring-1 ring-red-500 focus:ring-2 focus:ring-red-500/40 border-red-500/40',
           props.selectClassName,
@@ -57,10 +61,10 @@ defineEmits<{ "update:modelValue": [value: string] }>();
         <AppIcon name="expand_more" class="text-[20px]" />
       </div>
     </div>
-    <p v-if="props.error" class="text-xs text-red-500 flex items-center gap-1">
+    <p v-if="props.error" :id="helpId" role="alert" class="text-xs text-danger flex items-center gap-1">
       <AppIcon name="error" class="text-[14px]" />
       {{ props.error }}
     </p>
-    <p v-else-if="props.hint" class="text-xs text-text-muted">{{ props.hint }}</p>
+    <p :id="helpId" v-else-if="props.hint" class="text-xs text-text-muted">{{ props.hint }}</p>
   </div>
 </template>

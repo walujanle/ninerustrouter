@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTheme } from "@/hooks/useTheme";
+import { useThemeStore } from "@/stores/theme";
 import { cn } from "@/utils/cn";
 
 const props = withDefaults(
@@ -7,7 +7,7 @@ const props = withDefaults(
 	{ variant: "default" },
 );
 
-const { isDark, toggleTheme } = useTheme();
+const theme = useThemeStore();
 
 const variants: Record<string, string> = {
 	default: cn(
@@ -30,12 +30,12 @@ const variants: Record<string, string> = {
   <button
     type="button"
     :class="cn(variants[props.variant], props.className)"
-    :aria-label="`Switch to ${isDark ? 'light' : 'dark'} mode`"
-    :title="`Switch to ${isDark ? 'light' : 'dark'} mode`"
-    @click="toggleTheme()"
+    :aria-label="`Switch to ${theme.isDark ? 'light' : 'dark'} mode`"
+    :title="`Switch to ${theme.isDark ? 'light' : 'dark'} mode`"
+    @click="theme.toggleTheme()"
   >
     <AppIcon
-      :name="isDark ? 'light_mode' : 'dark_mode'"
+      :name="theme.isDark ? 'light_mode' : 'dark_mode'"
       :class="cn(
         'text-[22px]',
         props.variant === 'card' && 'transition-transform duration-300 group-hover:rotate-12',

@@ -4,12 +4,14 @@ import EditConnectionModal from "@/components/EditConnectionModal.vue";
 import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import ProviderIcon from "@/components/ui/ProviderIcon.vue";
 import Card from "@/components/ui/UiCard.vue";
+import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import Tooltip from "@/components/ui/UiTooltip.vue";
 import { useProviders } from "@/constants/providers";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import { useSettingsStore } from "@/stores/settings";
 import QuotaTable from "./QuotaTable.vue";
-import type { Connection, NormalizedQuota, Pagination, QuotaRow } from "./utils";
+import type { Connection, NormalizedQuota, Pagination, QuotaData, QuotaRow } from "./utils";
 import {
 	ACCOUNT_FILTER_OPTIONS,
 	ACCOUNT_PAGE_SIZE_MAX,
@@ -27,16 +29,13 @@ import {
 	getHiddenQuotaRows,
 	getPaginationPageValue,
 	getProviderOptions,
-	getQuotaCache,
 	getQuotaVisibilityKey,
 	getSafePagination,
 	getSafeTotals,
 	parseQuotaData,
-	QUOTA_CACHE_KEY,
 	QUOTA_SORT_OPTIONS,
 	REFRESH_INTERVAL_MS,
 	reconcileConnectionsPage,
-	setQuotaCache,
 	shouldResetPage,
 	sortVisibleConnections,
 } from "./utils";
@@ -74,7 +73,7 @@ function getConnectionSecondaryLabel(connection: Connection) {
 }
 
 function getCodexResetCreditCount(quota: any) {
-	const value = quota?.raw?.resetCredits?.availableCount;
+	const value = quota?.resetCredits?.availableCount;
 	const count = typeof value === "number" ? value : Number(value);
 	return Number.isFinite(count) ? Math.max(0, count) : 0;
 }
@@ -108,7 +107,7 @@ function formatTimeRemaining(value: string | null | undefined) {
 }
 
 const connections = ref<Connection[]>([]);
-const quotaData = ref<Record<string, any>>({});
+const quotaData = ref<QuotaData>({});
 const loading = ref<Record<string, boolean>>({});
 const errors = ref<Record<string, string | null>>({});
 const autoRefresh = ref(true);
@@ -117,7 +116,6 @@ const autoPingMaps = ref<{ codex: Record<string, boolean> }>({
 });
 const hasHydratedAutoRefresh = ref(false);
 const refreshingAll = ref(false);
-const countdown = ref(60);
 const connectionsLoading = ref(true);
 const deletingId = ref<string | null>(null);
 const togglingId = ref<string | null>(null);
@@ -133,7 +131,6 @@ const accountFilter = ref("all");
 const quotaSortMode = ref("default");
 const quotaVisibility = ref<Record<string, any>>({});
 const expiringFirst = ref(false);
-const providerMenuOpen = ref(false);
 const bulkToggling = ref(false);
 const page = ref(1);
 const pageSize = ref(CONNECTIONS_PAGE_SIZE);
@@ -148,10 +145,11 @@ const totals = ref({ eligibleConnections: 0, providerFilteredConnections: 0 });
 // Auto quota tracker (server-side): default off.
 const quotaAutoTrackerEnabled = ref(false);
 
-let intervalRef: ReturnType<typeof setInterval> | null = null;
-let countdownRef: ReturnType<typeof setInterval> | null = null;
+const lifetime = new AbortController();
+let pageRequest = new AbortController();
 
-async function fetchConnections(targetPage = page.value) {
+async function fetchConnections(targetPage = page.value, signal = pageRequest.signal) {
+	if (signal.aborted) return [];
 	try {
 		const params = new URLSearchParams({
 			page: String(targetPage),
@@ -164,10 +162,11 @@ async function fetchConnections(targetPage = page.value) {
 			params.set("provider", providerFilter.value);
 		}
 
-		const response = await fetch(`/api/providers/client?${params.toString()}`);
+		const response = await fetch(`/api/providers/client?${params.toString()}`, { signal });
 		if (!response.ok) throw new Error("Failed to fetch connections");
 
 		const data = await response.json();
+		if (signal.aborted) return [];
 		const connectionList = data.connections || [];
 		const nextPagination = getSafePagination(data.pagination, pageSize.value);
 		const nextTotals = getSafeTotals(data.totals, connectionList.length);
@@ -179,6 +178,7 @@ async function fetchConnections(targetPage = page.value) {
 		page.value = getPaginationPageValue(data.pagination, targetPage);
 		return connectionList as Connection[];
 	} catch (error) {
+		if (signal.aborted) return [];
 		console.error("Error fetching connections:", error);
 		connections.value = [];
 		providerOptions.value = [];
@@ -194,16 +194,18 @@ async function fetchQuota(
 	provider: string,
 	{ force = false }: { force?: boolean } = {},
 ) {
-	loading.value = { ...loading.value, [connectionId]: true };
-	errors.value = { ...errors.value, [connectionId]: null };
+	const { signal } = pageRequest;
+	if (signal.aborted) return;
+	loading.value[connectionId] = true;
+	errors.value[connectionId] = null;
 
 	try {
-		console.log(`[ProviderLimits] Fetching quota for ${provider} (${connectionId})`);
 		const url = `/api/usage/${connectionId}${force ? "?force=1" : ""}`;
-		const response = await fetch(url);
+		const response = await fetch(url, { signal });
 
 		if (!response.ok) {
 			const errorData = await response.json().catch(() => ({}));
+			if (signal.aborted) return;
 			const errorMsg = errorData.error || response.statusText;
 
 			// Handle different error types gracefully
@@ -215,8 +217,7 @@ async function fetchQuota(
 			if (response.status === 401) {
 				console.warn(`[ProviderLimits] Auth error for ${provider}:`, errorMsg);
 				const quotaEntry = { quotas: [], message: errorMsg };
-				quotaData.value = { ...quotaData.value, [connectionId]: quotaEntry };
-				setQuotaCache(connectionId, quotaEntry);
+				quotaData.value[connectionId] = quotaEntry;
 				return;
 			}
 
@@ -224,20 +225,20 @@ async function fetchQuota(
 		}
 
 		const data = await response.json();
-		console.log(`[ProviderLimits] Got quota for ${provider}:`, data);
 
+		if (signal.aborted) return;
 		const parsedQuotas = parseQuotaData(provider, data);
 
 		const quotaEntry = {
 			quotas: parsedQuotas,
 			plan: data.plan || null,
 			message: data.message || null,
-			raw: data,
+			resetCredits: data.resetCredits,
 		};
 
-		quotaData.value = { ...quotaData.value, [connectionId]: quotaEntry };
-		setQuotaCache(connectionId, quotaEntry);
+		quotaData.value[connectionId] = quotaEntry;
 	} catch (error) {
+		if (signal.aborted) return;
 		console.error(
 			`[ProviderLimits] Error fetching quota for ${provider} (${connectionId}):`,
 			error,
@@ -247,7 +248,7 @@ async function fetchQuota(
 			[connectionId]: (error as Error).message || "Failed to fetch quota",
 		};
 	} finally {
-		loading.value = { ...loading.value, [connectionId]: false };
+		if (!signal.aborted) loading.value[connectionId] = false;
 	}
 }
 
@@ -260,7 +261,7 @@ async function handleResetCodexLimit(connectionId: string, provider: string) {
 	if (provider !== "codex" || resettingLimitId.value) return;
 
 	resettingLimitId.value = connectionId;
-	errors.value = { ...errors.value, [connectionId]: null };
+	errors.value[connectionId] = null;
 
 	try {
 		const response = await fetch(`/api/usage/${connectionId}/codex-reset-credits`, {
@@ -283,16 +284,28 @@ async function handleResetCodexLimit(connectionId: string, provider: string) {
 	}
 }
 
+let creditRequest: AbortController | undefined;
+
+function closeCredits() {
+	creditRequest?.abort();
+	resetCreditsState.value = null;
+}
+
 async function handleViewCodexResetCredits(connection: Connection) {
+	creditRequest?.abort();
+	creditRequest = new AbortController();
+	const { signal } = creditRequest;
 	resetCreditsState.value = { connection, loading: true, error: null, data: null };
 	try {
 		const response = await fetch(`/api/usage/${connection.id}/codex-reset-credits`, {
 			cache: "no-store",
+			signal,
 		});
 		const result = await response.json().catch(() => ({}));
 		if (!response.ok) {
 			throw new Error(result.error || result.message || "Failed to load Codex reset credits");
 		}
+		if (signal.aborted) return;
 		const credits = Array.isArray(result.credits) ? [...result.credits] : [];
 		credits.sort((a: any, b: any) => {
 			const aTime = a.expiresAt ? new Date(a.expiresAt).getTime() : Number.POSITIVE_INFINITY;
@@ -306,6 +319,7 @@ async function handleViewCodexResetCredits(connection: Connection) {
 			data: { ...result, credits },
 		};
 	} catch (error) {
+		if (signal.aborted) return;
 		resetCreditsState.value = {
 			connection,
 			loading: false,
@@ -333,16 +347,6 @@ async function handleDeleteConnection(id: string) {
 			delete nextErrors[id];
 			errors.value = nextErrors;
 
-			try {
-				const cache = getQuotaCache();
-				if (cache[id]) {
-					delete cache[id];
-					window.localStorage.setItem(QUOTA_CACHE_KEY, JSON.stringify(cache));
-				}
-			} catch (e) {
-				console.error("Error deleting cache entry:", e);
-			}
-
 			await reconcileConnectionsPage(fetchConnections, page.value);
 		}
 	} catch (error) {
@@ -361,7 +365,6 @@ async function handleToggleConnectionActive(id: string, isActive: boolean) {
 			body: JSON.stringify({ isActive }),
 		});
 		if (res.ok) {
-			quotaData.value = { ...quotaData.value };
 			await reconcileConnectionsPage(fetchConnections, page.value);
 		}
 	} catch (error) {
@@ -395,38 +398,22 @@ async function handleUpdateConnection(formData: Record<string, any>) {
 }
 
 async function refreshAll() {
-	if (refreshingAll.value) return;
-
+	if (refreshingAll.value || connectionsLoading.value) return;
 	refreshingAll.value = true;
-	countdown.value = 60;
-
 	try {
-		const visibleConnections = await fetchConnections(page.value);
-
-		loading.value = buildLoadingState(visibleConnections);
-		errors.value = filterQuotaStateByConnections(errors.value, visibleConnections);
-		quotaData.value = filterQuotaStateByConnections(quotaData.value, visibleConnections);
-
-		await Promise.all(
-			visibleConnections.map((conn) => fetchQuota(conn.id, conn.provider ?? "")),
-		);
-	} catch (error) {
-		console.error("Error refreshing all providers:", error);
+		await loadPage(pageRequest.signal);
 	} finally {
 		refreshingAll.value = false;
 	}
 }
 
-async function initializeData() {
-	connectionsLoading.value = true;
-	const visibleConnections = await fetchConnections(page.value);
+async function loadPage(signal: AbortSignal) {
+	const visibleConnections = await fetchConnections(page.value, signal);
+	if (signal.aborted) return;
 	connectionsLoading.value = false;
-
-	// Always fetch fresh quota on mount, no cache display
 	loading.value = buildLoadingState(visibleConnections);
 	errors.value = filterQuotaStateByConnections(errors.value, visibleConnections);
 	quotaData.value = filterQuotaStateByConnections(quotaData.value, visibleConnections);
-
 	await Promise.all(visibleConnections.map((conn) => fetchQuota(conn.id, conn.provider ?? "")));
 }
 
@@ -559,9 +546,6 @@ function handleEnableAvailable() {
 	bulkSetActive(ids, true);
 }
 
-const selectedProviderLabel = computed(() =>
-	providerFilter.value === "all" ? "All providers" : providerLabel(providerFilter.value),
-);
 const hasEligibleConnections = computed(() => totals.value.eligibleConnections > 0);
 const hasVisibleConnections = computed(() => sortedConnections.value.length > 0);
 const emptyState = computed(() =>
@@ -602,60 +586,24 @@ function handleAccountFilterChange(event: Event) {
 function selectProvider(value: string) {
 	if (shouldResetPage(providerFilter.value, value)) page.value = 1;
 	providerFilter.value = value;
-	providerMenuOpen.value = false;
 }
 
-function handleVisibilityChange() {
-	if (document.hidden) {
-		if (intervalRef) {
-			clearInterval(intervalRef);
-			intervalRef = null;
-		}
-		if (countdownRef) {
-			clearInterval(countdownRef);
-			countdownRef = null;
-		}
-	} else if (autoRefresh.value && hasHydratedAutoRefresh.value) {
-		intervalRef = setInterval(() => refreshAll(), REFRESH_INTERVAL_MS);
-		countdownRef = setInterval(() => {
-			countdown.value = countdown.value <= 1 ? 60 : countdown.value - 1;
-		}, 1000);
-	}
-}
-
-function startAutoRefresh() {
-	stopAutoRefresh();
-	intervalRef = setInterval(() => refreshAll(), REFRESH_INTERVAL_MS);
-	countdownRef = setInterval(() => {
-		countdown.value = countdown.value <= 1 ? 60 : countdown.value - 1;
-	}, 1000);
-}
-
-function stopAutoRefresh() {
-	if (intervalRef) {
-		clearInterval(intervalRef);
-		intervalRef = null;
-	}
-	if (countdownRef) {
-		clearInterval(countdownRef);
-		countdownRef = null;
-	}
-}
-
-watch(
-	[autoRefresh, hasHydratedAutoRefresh],
-	([enabled, hydrated]) => {
-		if (!hydrated || !enabled) stopAutoRefresh();
-		else startAutoRefresh();
-	},
-);
-
-// Re-init when the pagination or filter inputs change.
-watch([page, accountFilter, pageSize, providerFilter], () => {
-	initializeData();
+const visible = usePageVisible();
+watch([autoRefresh, visible, hasHydratedAutoRefresh], ([enabled, shown, ready], _, onCleanup) => {
+	if (!enabled || !shown || !ready) return;
+	const interval = setInterval(refreshAll, REFRESH_INTERVAL_MS);
+	onCleanup(() => clearInterval(interval));
 });
 
-onMounted(async () => {
+watch([page, accountFilter, pageSize, providerFilter], () => {
+	pageRequest.abort();
+	pageRequest = new AbortController();
+	connectionsLoading.value = true;
+	void loadPage(pageRequest.signal);
+}, { immediate: true });
+
+onMounted(() => {
+	const { signal } = lifetime;
 	try {
 		const stored = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
 		autoRefresh.value = stored === null || stored === "true";
@@ -664,16 +612,14 @@ onMounted(async () => {
 	}
 	hasHydratedAutoRefresh.value = true;
 
-	await initializeData();
-
-	fetch("/api/proxy-pools?isActive=true", { cache: "no-store" })
+	fetch("/api/proxy-pools?isActive=true", { cache: "no-store", signal })
 		.then((res) => res.json())
 		.then((data) => {
 			if (data?.proxyPools) proxyPools.value = data.proxyPools;
 		})
 		.catch(() => {});
 
-	fetch("/api/settings", { cache: "no-store" })
+	fetch("/api/settings", { cache: "no-store", signal })
 		.then((r) => (r.ok ? r.json() : {}))
 		.then((s: any) => {
 			autoPingMaps.value = {
@@ -683,8 +629,6 @@ onMounted(async () => {
 			quotaAutoTrackerEnabled.value = s?.quotaAutoTrackerEnabled === true;
 		})
 		.catch(() => {});
-
-	document.addEventListener("visibilitychange", handleVisibilityChange);
 });
 
 // Persist auto-refresh preference
@@ -698,8 +642,9 @@ watch([autoRefresh, hasHydratedAutoRefresh], () => {
 });
 
 onBeforeUnmount(() => {
-	stopAutoRefresh();
-	document.removeEventListener("visibilitychange", handleVisibilityChange);
+	creditRequest?.abort();
+	lifetime.abort();
+	pageRequest.abort();
 });
 </script>
 
@@ -708,19 +653,10 @@ onBeforeUnmount(() => {
   <Card v-if="!connectionsLoading && !hasEligibleConnections" padding="lg">
     <div class="text-center py-12">
       <AppIcon name="cloud_off" class="text-[64px] text-text-muted opacity-20" />
-      <h3 class="mt-4 text-lg font-semibold text-text-primary">No Providers Connected</h3>
+      <h2 class="mt-4 text-lg font-semibold text-text-primary">No Providers Connected</h2>
       <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">
         Connect to providers with OAuth to track your API quota limits and usage.
       </p>
-    </div>
-  </Card>
-
-  <!-- Eligible but nothing on this page/filter -->
-  <Card v-else-if="!connectionsLoading && !hasVisibleConnections" padding="lg">
-    <div class="text-center py-12">
-      <AppIcon :name="emptyState.icon" class="text-[64px] text-text-muted opacity-20" />
-      <h3 class="mt-4 text-lg font-semibold text-text-primary">{{ emptyState.title }}</h3>
-      <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">{{ emptyState.description }}</p>
     </div>
   </Card>
 
@@ -728,72 +664,17 @@ onBeforeUnmount(() => {
     <!-- Header Controls -->
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-end">
       <div class="flex flex-wrap items-center gap-1.5">
-        <div class="relative">
-          <button
-            type="button"
-            class="flex h-8 items-center justify-between gap-1 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-primary transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
-            aria-haspopup="menu"
-            :aria-expanded="providerMenuOpen"
-            title="Filter quota providers"
-            @click="providerMenuOpen = !providerMenuOpen"
-          >
-            <span class="flex min-w-0 items-center gap-1.5">
-              <AppIcon v-if="providerFilter === 'all'" name="apps" class="text-[14px] text-text-muted" />
-              <ProviderIcon
-                v-else
-                :src="`/providers/${providerFilter}.png`"
-                :alt="providerFilter"
-                :size="18"
-                class-name="size-4.5 rounded object-contain"
-                :fallback-text="providerFilter.slice(0, 2).toUpperCase()"
-              />
-              <span class="truncate hidden lg:inline">{{ selectedProviderLabel }}</span>
-            </span>
-            <AppIcon name="expand_more" class="text-[14px] text-text-muted" />
-          </button>
-
-          <template v-if="providerMenuOpen">
-            <button
-              type="button"
-              class="fixed inset-0 z-30 bg-transparent"
-              aria-label="Close provider filter"
-              @click="providerMenuOpen = false"
-            />
-            <div
-              class="absolute left-0 z-40 mt-2 w-64 overflow-hidden rounded-2xl border border-black/10 bg-surface/95 p-1.5 shadow-xl shadow-black/10 backdrop-blur dark:border-white/10 dark:bg-surface/95 sm:w-72"
-            >
-              <button
-                type="button"
-                :class="`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${providerFilter === 'all' ? 'bg-primary/10 text-primary' : 'text-text-primary hover:bg-black/5 dark:hover:bg-white/10'}`"
-                @click="selectProvider('all')"
-              >
-                <AppIcon name="apps" class="text-[22px]" />
-                <span class="font-medium">All providers</span>
-                <AppIcon v-if="providerFilter === 'all'" name="check" class="ml-auto text-[20px]" />
-              </button>
-              <div class="my-1 h-px bg-black/10 dark:bg-white/10" />
-              <div class="max-h-72 overflow-y-auto pr-1">
-                <button
-                  v-for="provider in providerOptions"
-                  :key="provider"
-                  type="button"
-                  :class="`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${providerFilter === provider ? 'bg-primary/10 text-primary' : 'text-text-primary hover:bg-black/5 dark:hover:bg-white/10'}`"
-                  @click="selectProvider(provider)"
-                >
-                  <ProviderIcon
-                    :src="`/providers/${provider}.png`"
-                    :alt="provider"
-                    :size="24"
-                    class-name="size-6 rounded-md object-contain"
-                    :fallback-text="provider.slice(0, 2).toUpperCase()"
-                  />
-                  <span class="font-medium">{{ providerLabel(provider) }}</span>
-                  <AppIcon v-if="providerFilter === provider" name="check" class="ml-auto text-[20px]" />
-                </button>
-              </div>
-            </div>
-          </template>
-        </div>
+        <select
+          :value="providerFilter"
+          class="h-8 max-w-full rounded-lg border border-border bg-surface px-2 text-xs text-text-main"
+          aria-label="Filter quota providers"
+          @change="selectProvider(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="all">All providers</option>
+          <option v-for="provider in providerOptions" :key="provider" :value="provider">
+            {{ providerLabel(provider) }}
+          </option>
+        </select>
 
         <select
           :value="accountFilter"
@@ -821,7 +702,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :aria-pressed="expiringFirst"
-          :class="`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${expiringFirst ? 'border-amber-500/40 bg-amber-500/10 text-amber-500' : 'border-black/10 text-text-primary hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5'}`"
+          :class="`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${expiringFirst ? 'border-amber-500/40 bg-amber-500/10 text-warning' : 'border-black/10 text-text-primary hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5'}`"
           title="Sort accounts by earliest quota reset time"
           @click="expiringFirst = !expiringFirst"
         >
@@ -833,7 +714,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="bulkToggling"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-red-500/30 px-2 text-xs text-red-500 transition-colors hover:bg-red-500/10 disabled:opacity-50"
+          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-red-500/30 px-2 text-xs text-danger transition-colors hover:bg-red-500/10 disabled:opacity-50"
           title="Disable connections with depleted quota on the current page"
           @click="handleDisableDepleted"
         >
@@ -845,7 +726,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="bulkToggling"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/30 px-2 text-xs text-emerald-500 transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
+          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/30 px-2 text-xs text-success transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
           title="Enable connections that still have quota on the current page"
           @click="handleEnableAvailable"
         >
@@ -872,6 +753,8 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
+          :aria-pressed="autoRefresh"
+          aria-label="Auto-refresh every minute"
           :title="autoRefresh ? 'Disable auto-refresh' : 'Enable auto-refresh'"
           @click="autoRefresh = !autoRefresh"
         >
@@ -881,7 +764,7 @@ onBeforeUnmount(() => {
           />
           <span class="hidden text-text-primary sm:inline">Auto-refresh</span>
           <span v-if="autoRefresh" class="text-[10px] text-text-muted tabular-nums">
-            ({{ countdown }}s)
+            (1 min)
           </span>
         </button>
 
@@ -898,7 +781,15 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Provider cards: 2 columns, compact -->
+    <!-- Eligible but nothing on this page/filter -->
+    <Card v-if="!connectionsLoading && !hasVisibleConnections" padding="lg">
+      <div class="text-center py-12">
+        <AppIcon :name="emptyState.icon" class="text-[64px] text-text-muted opacity-20" />
+        <h2 class="mt-4 text-lg font-semibold text-text-primary">{{ emptyState.title }}</h2>
+        <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">{{ emptyState.description }}</p>
+      </div>
+    </Card>
+
     <div
       v-if="expiringFirst"
       class="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
@@ -912,11 +803,11 @@ onBeforeUnmount(() => {
         v-for="conn in sortedConnections"
         :key="conn.id"
         padding="none"
-        :class-name="`min-w-0 ${conn.isActive === false ? 'opacity-60' : ''}`"
+        :class-name="`min-w-0 ${conn.isActive === false ? 'border-dashed' : ''}`"
       >
         <div class="px-3 py-2 border-b border-black/10 dark:border-white/10">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-auto basis-40 items-center gap-2 min-w-0">
               <div class="w-8 h-8 shrink-0 rounded-md flex items-center justify-center overflow-hidden">
                 <ProviderIcon
                   :src="`/providers/${conn.provider}.png`"
@@ -927,22 +818,22 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div class="min-w-0">
-                <h3 class="text-sm font-semibold text-text-primary truncate">
+                <h2 class="text-sm font-semibold text-text-primary truncate">
                   {{ providerLabel(conn.provider ?? "") }}
-                </h3>
+                </h2>
                 <p v-if="getConnectionLabel(conn)" class="text-xs text-text-muted truncate">
                   {{ getConnectionLabel(conn) }}
                 </p>
                 <p
                   v-if="getConnectionSecondaryLabel(conn)"
-                  class="text-[11px] text-text-muted/80 truncate"
+                  class="text-[11px] text-text-muted truncate"
                 >
                   {{ getConnectionSecondaryLabel(conn) }}
                 </p>
               </div>
             </div>
 
-            <div class="flex items-center gap-1 shrink-0">
+            <div class="flex flex-wrap items-center gap-1">
               <template v-if="conn.provider === 'codex'">
                 <Tooltip
                   :text="
@@ -1068,7 +959,7 @@ onBeforeUnmount(() => {
                     resettingLimitId === conn.id
                   "
                   aria-label="Delete connection"
-                  class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-red-500 transition-colors disabled:opacity-50"
+                  class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-danger transition-colors disabled:opacity-50"
                   @click="handleDeleteConnection(conn.id)"
                 >
                   <AppIcon name="delete" :class="`text-[18px] ${deletingId === conn.id ? 'animate-pulse' : ''}`" />
@@ -1080,6 +971,7 @@ onBeforeUnmount(() => {
               >
                 <Toggle
                   size="sm"
+                  :aria-label="`Active connection ${getConnectionLabel(conn)}`"
                   :model-value="conn.isActive ?? true"
                   :disabled="
                     deletingId === conn.id ||
@@ -1244,101 +1136,76 @@ onBeforeUnmount(() => {
       "
     />
 
-    <div
-      v-if="resetCreditsState"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm"
-    >
+    <Modal v-if="resetCreditsState" is-open title="Codex reset credit expiry" size="full" @close="closeCredits">
+      <p class="mb-3 wrap-anywhere text-xs text-text-muted">
+        {{ getConnectionLabel(resetCreditsState.connection) || "Codex account" }}
+      </p>
       <div
-        class="w-full max-w-2xl overflow-hidden rounded-2xl border border-black/15 bg-white shadow-2xl ring-1 ring-black/10 dark:border-white/15 dark:bg-neutral-950 dark:ring-white/10"
+        v-if="resetCreditsState.loading"
+        class="flex items-center justify-center gap-2 py-10 text-sm text-text-muted"
       >
+        <AppIcon name="progress_activity" class="animate-spin text-[20px]" />
+        Loading reset credits...
+      </div>
+      <div
+        v-else-if="resetCreditsState.error"
+        class="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-800 dark:text-red-300"
+      >
+        {{ resetCreditsState.error }}
+      </div>
+      <div v-else-if="resetCreditsState.data?.credits?.length" class="space-y-3">
         <div
-          class="flex items-start justify-between gap-3 border-b border-black/10 bg-black/3 px-4 py-3 dark:border-white/10 dark:bg-white/4"
+          class="flex items-center justify-between rounded-xl border border-black/10 bg-black/2 px-3 py-2 text-xs text-text-muted dark:border-white/10 dark:bg-white/3"
         >
-          <div class="min-w-0">
-            <h3 class="text-base font-semibold text-text-primary">Codex Reset Credit Expiry</h3>
-            <p class="mt-0.5 truncate text-xs text-text-muted">
-              {{ getConnectionLabel(resetCreditsState.connection) || "Codex account" }}
-            </p>
-          </div>
-          <button
-            type="button"
-            class="flex h-8 w-8 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-black/5 hover:text-text-primary dark:hover:bg-white/5"
-            aria-label="Close reset credit expiry modal"
-            @click="resetCreditsState = null"
-          >
-            <AppIcon name="close" class="text-[18px]" />
-          </button>
+          <span>
+            {{ resetCreditsState.data.credits.length }} reset credit{{
+              resetCreditsState.data.credits.length === 1 ? "" : "s"
+            }}
+          </span>
+          <span>{{ resetCreditsState.data.availableCount ?? 0 }} available</span>
         </div>
-
-        <div class="max-h-[70vh] overflow-auto bg-white p-4 dark:bg-neutral-950">
-          <div
-            v-if="resetCreditsState.loading"
-            class="flex items-center justify-center gap-2 py-10 text-sm text-text-muted"
-          >
-            <AppIcon name="progress_activity" class="animate-spin text-[20px]" />
-            Loading reset credits...
-          </div>
-          <div
-            v-else-if="resetCreditsState.error"
-            class="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-600 dark:text-red-300"
-          >
-            {{ resetCreditsState.error }}
-          </div>
-          <div v-else-if="resetCreditsState.data?.credits?.length" class="space-y-3">
-            <div
-              class="flex items-center justify-between rounded-xl border border-black/10 bg-black/2 px-3 py-2 text-xs text-text-muted dark:border-white/10 dark:bg-white/3"
+        <div class="overflow-x-auto rounded-xl border border-black/10 dark:border-white/10">
+          <table class="w-full min-w-140 text-left text-sm">
+            <thead
+              class="bg-black/3 text-xs uppercase tracking-wide text-text-muted dark:bg-white/4"
             >
-              <span>
-                {{ resetCreditsState.data.credits.length }} reset credit{{
-                  resetCreditsState.data.credits.length === 1 ? "" : "s"
-                }}
-              </span>
-              <span>{{ resetCreditsState.data.availableCount ?? 0 }} available</span>
-            </div>
-            <div class="overflow-x-auto rounded-xl border border-black/10 dark:border-white/10">
-              <table class="w-full min-w-140 text-left text-sm">
-                <thead
-                  class="bg-black/3 text-xs uppercase tracking-wide text-text-muted dark:bg-white/4"
-                >
-                  <tr>
-                    <th class="px-3 py-2 font-medium">Status</th>
-                    <th class="px-3 py-2 font-medium">Granted At</th>
-                    <th class="px-3 py-2 font-medium">Expires At</th>
-                    <th class="px-3 py-2 font-medium">Remaining</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="(credit, index) in resetCreditsState.data.credits"
-                    :key="`${credit.status}-${credit.expiresAt || index}`"
-                    class="border-t border-black/5 dark:border-white/5"
+              <tr>
+                <th class="px-3 py-2 font-medium">Status</th>
+                <th class="px-3 py-2 font-medium">Granted At</th>
+                <th class="px-3 py-2 font-medium">Expires At</th>
+                <th class="px-3 py-2 font-medium">Remaining</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(credit, index) in resetCreditsState.data.credits"
+                :key="`${credit.status}-${credit.expiresAt || index}`"
+                class="border-t border-black/5 dark:border-white/5"
+              >
+                <td class="px-3 py-2">
+                  <span
+                    class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
                   >
-                    <td class="px-3 py-2">
-                      <span
-                        class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
-                      >
-                        {{ credit.status || "unknown" }}
-                      </span>
-                    </td>
-                    <td class="px-3 py-2 text-text-muted">{{ formatCreditDate(credit.grantedAt) }}</td>
-                    <td class="px-3 py-2 text-text-primary">{{ formatCreditDate(credit.expiresAt) }}</td>
-                    <td class="px-3 py-2 font-medium text-text-primary">
-                      {{ formatTimeRemaining(credit.expiresAt) }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-          <div
-            v-else
-            class="rounded-xl border border-black/10 bg-black/2 px-3 py-8 text-center text-sm text-text-muted dark:border-white/10 dark:bg-white/3"
-          >
-            No reset credit details returned for this account.
-          </div>
+                    {{ credit.status || "unknown" }}
+                  </span>
+                </td>
+                <td class="px-3 py-2 text-text-muted">{{ formatCreditDate(credit.grantedAt) }}</td>
+                <td class="px-3 py-2 text-text-primary">{{ formatCreditDate(credit.expiresAt) }}</td>
+                <td class="px-3 py-2 font-medium text-text-primary">
+                  {{ formatTimeRemaining(credit.expiresAt) }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
-    </div>
+      <div
+        v-else
+        class="rounded-xl border border-black/10 bg-black/2 px-3 py-8 text-center text-sm text-text-muted dark:border-white/10 dark:bg-white/3"
+      >
+        No reset credit details returned for this account.
+      </div>
+    </Modal>
 
     <EditConnectionModal
       :is-open="showEditModal"

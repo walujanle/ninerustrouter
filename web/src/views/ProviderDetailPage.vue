@@ -1123,7 +1123,7 @@ watch(connections, () => {
       class="flex items-center gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30"
     >
       <AppIcon name="warning" class="text-[16px] text-yellow-500 mt-0.5 shrink-0" />
-      <p class="text-xs text-red-600 dark:text-yellow-400 leading-relaxed">{{ providerInfo.deprecationNotice }}</p>
+      <p class="text-xs text-red-800 dark:text-yellow-400 leading-relaxed">{{ providerInfo.deprecationNotice }}</p>
     </div>
 
     <div
@@ -1131,13 +1131,13 @@ watch(connections, () => {
       class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center"
     >
       <AppIcon name="info" class="text-[16px] text-blue-500 shrink-0" />
-      <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-600 dark:text-blue-400">{{ providerInfo.notice.text }}</p>
+      <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-800 dark:text-blue-300">{{ providerInfo.notice.text }}</p>
       <a
         v-if="providerInfo.notice.apiKeyUrl"
         :href="providerInfo.notice.apiKeyUrl"
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex justify-center rounded bg-blue-500 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-600 sm:py-0.5"
+        class="inline-flex justify-center rounded bg-blue-700 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 sm:py-0.5"
       >
         Get API Key →
       </a>
@@ -1225,7 +1225,7 @@ watch(connections, () => {
           <!-- Round Robin toggle -->
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs text-text-muted font-medium">Round Robin</span>
-            <Toggle
+            <Toggle aria-label="Round-robin account selection"
               :model-value="providerStrategy === 'round-robin'"
               @update:model-value="handleRoundRobinToggle"
             />

@@ -11,10 +11,10 @@ import {
 } from "chart.js";
 import { computed, ref, shallowRef, watch } from "vue";
 import { Line } from "vue-chartjs";
-
 import Card from "@/components/ui/UiCard.vue";
 import { get } from "@/utils/api";
 import { fmtCompactTokens } from "@/utils/formatTokens";
+import { hexToRgba, tooltipStyle, useTickColor } from "./chartStyle";
 
 ChartJS.register(CategoryScale, LinearScale, LineElement, PointElement, ChartTooltip, Legend, Filler);
 
@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{ period?: string }>(), { period: "7d" })
 
 const data = shallowRef<Array<Record<string, any>>>([]);
 const loading = ref(true);
+const failed = ref(false);
 const viewMode = ref("tokens");
 
 const fmtTokens = (n: number) => fmtCompactTokens(n);
@@ -45,11 +46,16 @@ watch(() => props.period, async (period, _oldPeriod, onCleanup) => {
 	const { signal } = controller;
 	onCleanup(() => controller.abort());
 	loading.value = true;
+	failed.value = false;
 	try {
 		const next = (await get(`/api/usage/chart?period=${period}`, { signal })) as Array<Record<string, any>>;
-		if (!signal.aborted && Array.isArray(next)) data.value = next;
-	} catch (e) {
-		if (!signal.aborted) console.error("Failed to fetch chart data:", e);
+		if (!Array.isArray(next)) throw new Error("Invalid chart data");
+		if (!signal.aborted) data.value = next;
+	} catch {
+		if (!signal.aborted) {
+			failed.value = true;
+			data.value = [];
+		}
 	} finally {
 		if (!signal.aborted) loading.value = false;
 	}
@@ -58,15 +64,7 @@ watch(() => props.period, async (period, _oldPeriod, onCleanup) => {
 const cfg = computed(() => VIEW_CONFIG[viewMode.value]);
 const hasData = computed(() => data.value.some((d) => (d[cfg.value.dataKey] || 0) > 0));
 
-function hexToRgba(hex: string, alpha: number) {
-	const n = Number.parseInt(hex.slice(1), 16);
-	return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-}
-
-function tickColor() {
-	const v = getComputedStyle(document.documentElement).getPropertyValue("--color-text-muted").trim();
-	return v || "#6B7280";
-}
+const tickColor = useTickColor();
 
 const chartData = computed(() => ({
 	labels: data.value.map((d) => d.label),
@@ -95,17 +93,12 @@ const chartOptions = computed(() => {
 	const c = cfg.value;
 	return {
 		responsive: true,
+		animation: false as const,
 		maintainAspectRatio: false,
 		plugins: {
 			legend: { display: false },
 			tooltip: {
-				backgroundColor: getComputedStyle(document.documentElement).getPropertyValue("--color-bg").trim() || "#ffffff",
-				borderColor: getComputedStyle(document.documentElement).getPropertyValue("--color-border").trim() || "#e5e7eb",
-				borderWidth: 1,
-				cornerRadius: 8,
-				bodyFont: { size: 12 },
-				titleFont: { size: 12 },
-				displayColors: false,
+				...tooltipStyle,
 				callbacks: {
 					label: (ctx: any) => `${c.label}: ${c.formatter(ctx.parsed.y)}`,
 				},
@@ -115,12 +108,12 @@ const chartOptions = computed(() => {
 			x: {
 				grid: { color: "rgba(128,128,128,0.1)" },
 				border: { display: false },
-				ticks: { color: tickColor(), font: { size: 10 }, maxRotation: 0 },
+				ticks: { color: tickColor.value, font: { size: 10 }, maxRotation: 0 },
 			},
 			y: {
 				grid: { color: "rgba(128,128,128,0.1)" },
 				border: { display: false },
-				ticks: { color: tickColor(), font: { size: 10 }, callback: (v: any) => c.formatter(Number(v)) },
+				ticks: { color: tickColor.value, font: { size: 10 }, callback: (v: any) => c.formatter(Number(v)) },
 			},
 		},
 	};
@@ -137,7 +130,8 @@ const chartOptions = computed(() => {
         v-for="m in VIEW_MODES"
         :key="m.value"
         type="button"
-        :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === m.value ? 'bg-primary text-white shadow-sm' : 'text-text-muted hover:text-text hover:bg-surface-3'}`"
+        :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === m.value ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text hover:bg-surface-3'}`"
+        :aria-pressed="viewMode === m.value"
         @click="viewMode = m.value"
       >
         {{ m.label }}
@@ -145,9 +139,10 @@ const chartOptions = computed(() => {
     </div>
 
     <div v-if="loading" class="h-48 flex items-center justify-center text-text-muted text-sm">Loading...</div>
+    <p v-else-if="failed" role="alert" class="py-8 text-center text-sm text-danger">Could not load the chart for this period.</p>
     <div v-else-if="!hasData" class="h-48 flex items-center justify-center text-text-muted text-sm">No data for this period</div>
     <div v-else class="h-55 w-full">
-      <Line :data="chartData" :options="chartOptions" />
+      <Line aria-label="Usage over time" :data="chartData" :options="chartOptions" />
     </div>
   </Card>
 </template>

@@ -124,7 +124,7 @@ function save(file: string, content: string) {
 	}).catch(() => {});
 }
 
-// Step 1 → Step 3: source → OpenAI intermediate
+// Step 1 → Step 3: source OpenAI intermediate
 async function handleToOpenAI() {
 	setLoad("toOpenAI", true);
 	try {
@@ -269,13 +269,9 @@ function handleEditorChange(id: number, value: string | undefined) {
 </script>
 
 <template>
-  <div class="p-8 space-y-3">
+  <div class="space-y-3">
     <!-- Header -->
-    <div class="flex items-center justify-between mb-2">
-      <div>
-        <h1 class="text-2xl font-bold text-text-main">Translator Debug</h1>
-        <p class="text-sm text-text-muted mt-1">Replay request flow — matches log files</p>
-      </div>
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
       <div v-if="meta" class="flex items-center gap-2 flex-wrap justify-end">
         <MetaBadge label="src" :value="meta.sourceFormat" color="blue" />
         <AppIcon name="arrow_forward" class="text-text-muted text-[14px]" />
@@ -286,28 +282,32 @@ function handleEditorChange(id: number, value: string | undefined) {
     </div>
 
     <Card v-for="step in STEPS" :key="step.id">
-      <div class="p-4 space-y-3">
+      <div class="space-y-3">
         <!-- Step header -->
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h2 class="min-w-0 flex-auto">
           <button
             type="button"
-            class="flex items-center gap-2 flex-1 text-left group"
+            :aria-expanded="isExpanded(step.id)"
+            class="flex w-full flex-wrap items-center gap-2 text-left group wrap-anywhere"
             @click="toggle(step.id)"
           >
             <AppIcon
               :name="isExpanded(step.id) ? 'expand_more' : 'chevron_right'"
               class="text-[20px] text-text-muted group-hover:text-primary transition-colors"
             />
-            <span class="text-xs font-mono text-text-muted/60 w-4">{{ step.id }}</span>
-            <h3 class="text-sm font-semibold text-text-main">{{ step.label }}</h3>
-            <span class="text-xs text-text-muted/60 font-mono">{{ step.file }}</span>
+            <span class="text-xs font-mono text-text-muted w-4">{{ step.id }}</span>
+            <span class="text-sm font-semibold text-text-main">{{ step.label }}</span>
+            <span class="text-xs text-text-muted font-mono">{{ step.file }}</span>
             <span v-if="contentOf(step.id)" class="text-xs text-green-500">({{ contentOf(step.id).length }} chars)</span>
           </button>
+          </h2>
           <div v-if="!isExpanded(step.id)" class="flex gap-1 shrink-0">
             <Button
               size="sm"
               variant="ghost"
               icon="folder_open"
+              :aria-label="`Load ${step.label}`"
               :loading="loading[`load-${step.id}`]"
               @click="handleLoad(step.id)"
             />
@@ -318,7 +318,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               :loading="loading.toOpenAI"
               @click="handleToOpenAI"
             >
-              → OpenAI
+              OpenAI
             </Button>
             <Button
               v-else-if="step.id === 3"
@@ -327,7 +327,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               :loading="loading.toTarget"
               @click="handleToTarget"
             >
-              → Target
+              Target
             </Button>
             <Button v-else-if="step.id === 4" size="sm" icon="send" :loading="loading.send" @click="handleSend">
               Send
@@ -352,6 +352,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               size="sm"
               variant="outline"
               icon="folder_open"
+              :aria-label="`Load ${step.label}`"
               :loading="loading[`load-${step.id}`]"
               @click="handleLoad(step.id)"
             >
@@ -366,7 +367,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               :loading="loading.toOpenAI"
               @click="handleToOpenAI"
             >
-              → OpenAI
+              OpenAI
             </Button>
             <Button
               v-else-if="step.id === 3"
@@ -375,7 +376,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               :loading="loading.toTarget"
               @click="handleToTarget"
             >
-              → Target
+              Target
             </Button>
             <Button v-else-if="step.id === 4" size="sm" icon="send" :loading="loading.send" @click="handleSend">
               Send

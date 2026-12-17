@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-
 import CardSkeleton from "@/components/ui/CardSkeleton.vue";
+import Button from "@/components/ui/UiButton.vue";
+import Modal from "@/components/ui/UiModal.vue";
 import { useProviders } from "@/constants/providers";
 import { useHeaderSearchStore } from "@/stores/headerSearch";
 import { useNotificationStore } from "@/stores/notification";
 import { getErrorCode, getRelativeTime } from "@/utils";
 import AddCompatibleModal from "./providers/components/AddCompatibleModal.vue";
-import ModelAvailabilityBadge from "./providers/components/ModelAvailabilityBadge.vue";
 import ProviderCard from "./providers/components/ProviderCard.vue";
 
 const STATUS_FILTER_OPTIONS = [
@@ -59,7 +59,8 @@ const statusFilter = ref("all");
 const notify = useNotificationStore();
 const headerSearch = useHeaderSearchStore();
 
-const searchQuery = computed(() => headerSearch.query);
+const searchQuery = computed(() => headerSearch.query.trim().toLowerCase());
+const requests = new AbortController();
 
 onMounted(() => {
 	headerSearch.register("Search providers...");
@@ -67,13 +68,14 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+	requests.abort();
 	headerSearch.unregister();
 });
 
 function matchSearch(name: string | undefined): boolean {
-	if (!searchQuery.value.trim()) return true;
+	if (!searchQuery.value) return true;
 	if (!name) return false;
-	return name.toLowerCase().includes(searchQuery.value.trim().toLowerCase());
+	return name.toLowerCase().includes(searchQuery.value);
 }
 
 function getConnectionErrorTag(connection: Record<string, any> | null): string | null {
@@ -117,10 +119,21 @@ function getConnectionErrorTag(connection: Record<string, any> | null): string |
 	return "ERR";
 }
 
+// Filtering and sorting reuse the same provider groups for the current snapshot.
+const byProvider = computed(() => {
+	const groups = new Map<string, Record<string, any>[]>();
+	for (const connection of connections.value) {
+		const group = groups.get(connection.provider);
+		if (group) group.push(connection);
+		else groups.set(connection.provider, [connection]);
+	}
+	return groups;
+});
+
 function getProviderStats(providerId: string, authType: string | string[]) {
 	const authTypes = Array.isArray(authType) ? authType : [authType];
-	const providerConnections = connections.value.filter(
-		(c) => c.provider === providerId && authTypes.includes(c.authType),
+	const providerConnections = (byProvider.value.get(providerId) ?? []).filter(
+		(c) => authTypes.includes(c.authType),
 	);
 
 	const getEffectiveStatus = (conn: Record<string, any>) => {
@@ -170,15 +183,15 @@ function matchStatus(
 async function fetchData() {
 	try {
 		const [connectionsRes, nodesRes] = await Promise.all([
-			fetch("/api/providers"),
-			fetch("/api/provider-nodes"),
+			fetch("/api/providers", { signal: requests.signal }),
+			fetch("/api/provider-nodes", { signal: requests.signal }),
 		]);
 		const connectionsData = await connectionsRes.json();
 		const nodesData = await nodesRes.json();
 		if (connectionsRes.ok) connections.value = connectionsData.connections || [];
 		if (nodesRes.ok) providerNodes.value = nodesData.nodes || [];
-	} catch (error) {
-		console.log("Error fetching data:", error);
+	} catch {
+		if (!requests.signal.aborted) notify.error("Could not load provider connections.");
 	} finally {
 		loading.value = false;
 	}
@@ -366,7 +379,7 @@ const apikeyEntries = computed(() =>
 );
 
 const isApikeySearching = computed(
-	() => !!searchQuery.value.trim() || statusFilter.value !== "all",
+	() => !!searchQuery.value || statusFilter.value !== "all",
 );
 const visibleApikeyEntries = computed(() =>
 	isApikeySearching.value || showAllApikey.value
@@ -433,36 +446,19 @@ const testModeLabel = computed(() => {
     <!-- Custom Providers (OpenAI/Anthropic Compatible) — dynamic -->
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg sm:text-xl font-semibold flex items-center gap-2 leading-tight">
-          Custom Providers (OpenAI/Anthropic Compatible){{ " " }}
-        </h2>
-        <div class="grid grid-cols-1 gap-2 sm:flex sm:w-auto">
-          <button
-            type="button"
-            class="inline-flex h-7 items-center justify-center gap-2 rounded-lg bg-brand-500 px-3 text-xs font-semibold text-white shadow-sm transition-all duration-150 ease-out hover:bg-brand-600 active:scale-[0.97] w-full sm:w-auto"
-            @click="showAddAnthropicCompatibleModal = true"
-          >
-            <AppIcon name="add" class="text-[18px]" />
-            Add Anthropic Compatible
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 items-center justify-center gap-2 rounded-lg bg-surface-2 px-3 text-xs font-semibold text-text-main border border-border transition-all duration-150 ease-out hover:bg-surface-3 active:scale-[0.97] w-full sm:w-auto"
-            @click="showAddCompatibleModal = true"
-          >
-            <AppIcon name="add" class="text-[18px]" />
-            Add OpenAI Compatible
-          </button>
+        <h2 class="text-lg font-semibold">Custom providers</h2>
+        <div class="grid gap-2 sm:flex sm:flex-wrap">
+          <Button icon="add" @click="showAddAnthropicCompatibleModal = true">Add Anthropic compatible</Button>
+          <Button variant="outline" icon="add" @click="showAddCompatibleModal = true">Add OpenAI compatible</Button>
         </div>
       </div>
       <div
         v-if="compatibleProviders.length === 0 && anthropicCompatibleProviders.length === 0"
-        class="flex items-center justify-center gap-2 py-2 border border-dashed border-border rounded-xl text-text-muted text-sm"
+        class="flex items-center justify-center gap-2 p-4 border border-dashed border-border rounded-xl text-text-muted text-sm"
       >
-        <AppIcon name="extension" class="text-[18px]" />
-        <span>No custom providers — use buttons above to add OpenAI/Anthropic compatible endpoints</span>
+        <span>No custom endpoints configured.</span>
       </div>
-      <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
+      <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
           v-for="info in [...compatibleProviders, ...anthropicCompatibleProviders]"
           :key="info.id"
@@ -478,11 +474,10 @@ const testModeLabel = computed(() => {
     <!-- OAuth Providers -->
     <div v-if="oauthEntries.length > 0" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg sm:text-xl font-semibold flex items-center gap-2 leading-tight">
+        <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
           OAuth Providers
         </h2>
         <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-          <ModelAvailabilityBadge />
           <button
             type="button"
             :disabled="!!testingMode"
@@ -500,7 +495,7 @@ const testModeLabel = computed(() => {
           </button>
         </div>
       </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
           v-for="[key, info] in oauthEntries"
           :key="key"
@@ -515,7 +510,7 @@ const testModeLabel = computed(() => {
     <!-- Free Tier Providers -->
     <div v-if="freeEntries.length > 0 || freeTierEntries.length > 0" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg sm:text-xl font-semibold flex items-center gap-2 leading-tight">
+        <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
           Free Tier Providers
         </h2>
         <button
@@ -534,7 +529,7 @@ const testModeLabel = computed(() => {
           {{ testingMode === "free" ? "Testing..." : "Test All" }}
         </button>
       </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
           v-for="[key, info] in freeEntries"
           :key="key"
@@ -558,7 +553,7 @@ const testModeLabel = computed(() => {
     <!-- API Key Providers — fixed list -->
     <div v-if="apikeyEntries.length > 0" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg sm:text-xl font-semibold flex items-center gap-2 leading-tight">
+        <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
           API Key Providers{{ " " }}
         </h2>
         <button
@@ -577,7 +572,7 @@ const testModeLabel = computed(() => {
           {{ testingMode === "apikey" ? "Testing..." : "Test All" }}
         </button>
       </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
           v-for="[key, info] in visibleApikeyEntries"
           :key="key"
@@ -612,87 +607,60 @@ const testModeLabel = computed(() => {
       @created="(node: Record<string, any>) => onCompatibleCreated(node, 'anthropic')"
     />
 
-    <!-- Test Results Modal -->
-    <div
-      v-if="testResults"
-      class="fixed inset-0 z-50 flex items-start justify-center px-3 pt-[6vh] sm:pt-[10vh]"
-    >
-      <button
-        type="button"
-        class="absolute inset-0 bg-black/60 backdrop-blur-sm"
-        aria-label="Close test results"
-        @click="testResults = null"
-      />
-      <div
-        class="relative bg-surface border border-border rounded-xl w-full max-w-150 max-h-[86vh] sm:max-h-[80vh] overflow-y-auto shadow-2xl"
-      >
-        <div class="sticky top-0 z-10 flex items-center justify-between px-5 py-3 border-b border-border bg-surface/95 backdrop-blur-sm rounded-t-xl">
-          <h3 class="font-semibold">Test Results</h3>
-          <button
-            type="button"
-            class="p-1 rounded-lg hover:bg-bg text-text-muted hover:text-text-main transition-colors"
-            aria-label="Close test results"
-            @click="testResults = null"
+    <Modal v-if="testResults" is-open title="Test results" size="xl" @close="testResults = null">
+      <div v-if="testResults.error && !testResults.results" class="text-center py-6">
+        <AppIcon name="error" class="text-red-500 text-[32px] mb-2 block" />
+        <p class="text-sm text-red-800 dark:text-red-300">{{ testResults.error }}</p>
+      </div>
+      <div v-else class="flex min-w-0 flex-col gap-3">
+        <div
+          v-if="testResults.summary"
+          class="flex flex-wrap items-center gap-2 text-xs mb-1 sm:gap-3"
+        >
+          <span class="text-text-muted">{{ testModeLabel }} Test</span>
+          <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-medium">
+            {{ testResults.summary.passed }} passed
+          </span>
+          <span
+            v-if="testResults.summary.failed > 0"
+            class="px-2 py-0.5 rounded bg-red-500/15 text-red-800 dark:text-red-300 font-medium"
           >
-            <AppIcon name="close" class="text-lg" />
-          </button>
+            {{ testResults.summary.failed }} failed
+          </span>
+          <span class="text-text-muted sm:ml-auto">{{ testResults.summary.total }} tested</span>
         </div>
-        <div class="p-5">
-          <div v-if="testResults.error && !testResults.results" class="text-center py-6">
-            <AppIcon name="error" class="text-red-500 text-[32px] mb-2 block" />
-            <p class="text-sm text-red-400">{{ testResults.error }}</p>
+        <div
+          v-for="(r, i) in testResults.results || []"
+          :key="r.connectionId || i"
+          class="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-black/3 px-3 py-2 text-xs dark:bg-white/3 sm:flex-nowrap"
+        >
+          <AppIcon
+            :name="r.valid ? 'check_circle' : 'error'"
+            :class="`text-[16px] ${r.valid ? 'text-emerald-500' : 'text-red-500'}`"
+          />
+          <div class="min-w-0 flex-[1_1_160px]">
+            <span class="block truncate font-medium sm:inline">{{ r.connectionName }}</span>
+            <span class="block truncate text-text-muted sm:ml-1.5 sm:inline">({{ r.provider }})</span>
           </div>
-          <div v-else class="flex min-w-0 flex-col gap-3">
-            <div
-              v-if="testResults.summary"
-              class="flex flex-wrap items-center gap-2 text-xs mb-1 sm:gap-3"
-            >
-              <span class="text-text-muted">{{ testModeLabel }} Test</span>
-              <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-medium">
-                {{ testResults.summary.passed }} passed
-              </span>
-              <span
-                v-if="testResults.summary.failed > 0"
-                class="px-2 py-0.5 rounded bg-red-500/15 text-red-400 font-medium"
-              >
-                {{ testResults.summary.failed }} failed
-              </span>
-              <span class="text-text-muted sm:ml-auto">{{ testResults.summary.total }} tested</span>
-            </div>
-            <div
-              v-for="(r, i) in testResults.results || []"
-              :key="r.connectionId || i"
-              class="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-black/3 px-3 py-2 text-xs dark:bg-white/3 sm:flex-nowrap"
-            >
-              <AppIcon
-                :name="r.valid ? 'check_circle' : 'error'"
-                :class="`text-[16px] ${r.valid ? 'text-emerald-500' : 'text-red-500'}`"
-              />
-              <div class="min-w-0 flex-[1_1_160px]">
-                <span class="block truncate font-medium sm:inline">{{ r.connectionName }}</span>
-                <span class="block truncate text-text-muted sm:ml-1.5 sm:inline">({{ r.provider }})</span>
-              </div>
-              <span
-                v-if="r.latencyMs !== undefined"
-                class="shrink-0 text-text-muted font-mono tabular-nums"
-              >{{ r.latencyMs }}ms</span>
-              <span
-                :class="`shrink-0 text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${
-                  r.valid ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'
-                }`"
-              >
-                {{ r.valid ? "OK" : r.diagnosis?.type || "ERROR" }}
-              </span>
-            </div>
-            <div
-              v-if="(testResults.results || []).length === 0"
-              class="text-center py-4 text-text-muted text-sm"
-            >
-              No active connections found for this group.
-            </div>
-          </div>
+          <span
+            v-if="r.latencyMs !== undefined"
+            class="shrink-0 text-text-muted font-mono tabular-nums"
+          >{{ r.latencyMs }}ms</span>
+          <span
+            :class="`shrink-0 text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${
+              r.valid ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300' : 'bg-red-500/15 text-red-800 dark:text-red-300'
+            }`"
+          >
+            {{ r.valid ? "OK" : r.diagnosis?.type || "ERROR" }}
+          </span>
+        </div>
+        <div
+          v-if="(testResults.results || []).length === 0"
+          class="text-center py-4 text-text-muted text-sm"
+        >
+          No active connections found for this group.
         </div>
       </div>
-    </div>
+    </Modal>
   </div>
 </template>

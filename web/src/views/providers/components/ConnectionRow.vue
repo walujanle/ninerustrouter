@@ -133,41 +133,26 @@ const secondaryDisplayName = computed(() => {
 	return null;
 });
 
-// The earliest model-lock timestamp; the interval only runs while one exists.
-const modelLockUntil = computed(
-	() =>
-		Object.entries(props.connection)
-			.filter(([k]) => k.startsWith("modelLock_"))
-			.map(([, v]) => v)
-			.filter((v) => !!v)
-			.sort()[0] || null,
-);
+const lockTimes = computed(() => Object.entries(props.connection)
+	.filter(([key]) => key.startsWith("modelLock_"))
+	.map(([, value]) => Date.parse(String(value)))
+	.filter(Number.isFinite)
+	.sort((a, b) => a - b));
 
-const isCooldown = ref(false);
-let cooldownInterval: ReturnType<typeof setInterval> | null = null;
+const modelLockUntil = ref<string | null>(null);
+const isCooldown = computed(() => !!modelLockUntil.value);
 
-function checkCooldown() {
-	const until =
-		Object.entries(props.connection)
-			.filter(([k]) => k.startsWith("modelLock_"))
-			.map(([, v]) => v)
-			.filter((v) => v && new Date(v as string).getTime() > Date.now())
-			.sort()[0] || null;
-	isCooldown.value = !!until;
-}
-
-watch(
-	modelLockUntil,
-	(until) => {
-		checkCooldown();
-		if (cooldownInterval) {
-			clearInterval(cooldownInterval);
-			cooldownInterval = null;
-		}
-		if (until) cooldownInterval = setInterval(checkCooldown, 1000);
-	},
-	{ immediate: true },
-);
+watch(lockTimes, (locks, _, onCleanup) => {
+	let timer: ReturnType<typeof setTimeout>;
+	function schedule() {
+		const now = Date.now();
+		const until = locks.find((time) => time > now);
+		modelLockUntil.value = until ? new Date(until).toISOString() : null;
+		if (until) timer = setTimeout(schedule, Math.min(until - now, 2_147_483_647));
+	}
+	schedule();
+	onCleanup(() => clearTimeout(timer));
+}, { immediate: true });
 
 const effectiveStatus = computed(() =>
 	props.connection.testStatus === "unavailable" && !isCooldown.value
@@ -247,7 +232,6 @@ onBeforeUnmount(() => {
 	document.removeEventListener("mousedown", handleProxyOutsideClick);
 	window.removeEventListener("scroll", closeOnScrollOrResize, true);
 	window.removeEventListener("resize", closeOnScrollOrResize);
-	if (cooldownInterval) clearInterval(cooldownInterval);
 });
 
 async function handleSelectProxy(poolId: string) {
@@ -301,7 +285,7 @@ async function handleSelectProxy(poolId: string) {
           <Badge v-if="hasAnyProxy" :variant="proxyBadgeVariant" size="sm">Proxy</Badge>
           <CooldownTimer
             v-if="isCooldown && props.connection.isActive !== false && modelLockUntil"
-            :until="modelLockUntil as string"
+            :until="modelLockUntil"
           />
           <span
             v-if="props.connection.lastError && props.connection.isActive !== false"

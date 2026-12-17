@@ -977,7 +977,7 @@ function handleConfirm() {
           </div>
 
           <div class="flex items-center justify-end gap-1">
-            <Toggle
+            <Toggle aria-label="Active proxy pool"
               size="sm"
               :model-value="pool.isActive === true"
               :title="pool.isActive ? 'Disable' : 'Enable'"
@@ -1293,7 +1293,7 @@ function handleConfirm() {
             <p class="font-medium text-sm">Active</p>
             <p class="text-xs text-text-muted">Inactive pools are ignored by runtime resolution.</p>
           </div>
-          <Toggle v-model="formData.isActive" :disabled="saving" />
+          <Toggle aria-label="Active" v-model="formData.isActive" :disabled="saving" />
         </div>
 
         <div class="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1301,7 +1301,7 @@ function handleConfirm() {
             <p class="font-medium text-sm">Strict Proxy</p>
             <p class="text-xs text-text-muted">Fail request if proxy is unreachable instead of falling back to direct.</p>
           </div>
-          <Toggle v-model="formData.strictProxy" :disabled="saving" />
+          <Toggle aria-label="Strict proxy" v-model="formData.strictProxy" :disabled="saving" />
         </div>
 
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">

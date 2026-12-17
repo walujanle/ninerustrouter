@@ -18,22 +18,22 @@ const paddings: Record<string, string> = {
 	none: "",
 	xs: "p-3",
 	sm: "p-4",
-	md: "p-6",
-	lg: "p-8",
+	md: "p-4 sm:p-6",
+	lg: "p-4 sm:p-8",
 };
 </script>
 
 <template>
   <div
     :class="cn(
-      'bg-surface border border-border-subtle',
-      props.elev ? 'rounded-[14px] shadow-elev' : 'rounded-[14px] shadow-soft',
+      'min-w-0 bg-surface border border-border',
+      props.elev ? 'rounded-xl shadow-elev' : 'rounded-xl shadow-soft',
       props.hover && 'hover:shadow-warm hover:border-brand-500/30 transition-all cursor-pointer',
       paddings[props.padding],
       props.className,
     )"
   >
-    <div v-if="props.title || $slots.action" class="flex items-center justify-between mb-4">
+    <div v-if="props.title || $slots.action" class="flex items-center justify-between gap-3 flex-wrap mb-4">
       <div class="flex items-center gap-3">
         <div v-if="props.icon" class="p-2 rounded-[10px] bg-bg text-text-muted">
           <AppIcon :name="props.icon" class="text-[20px]" />

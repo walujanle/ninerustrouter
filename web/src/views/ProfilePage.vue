@@ -7,14 +7,14 @@ import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { APP_CONFIG } from "@/constants/config";
-import { useTheme } from "@/hooks/useTheme";
+import { useThemeStore } from "@/stores/theme";
 import { cn } from "@/utils/cn";
 
 type Status = { type: string; message: string };
 
 const THEME_OPTIONS: Array<"light" | "dark" | "system"> = ["light", "dark", "system"];
 
-const { theme, setTheme } = useTheme();
+const themeStore = useThemeStore();
 const shutdownOpen = ref(false);
 const isShuttingDown = ref(false);
 const settings = ref<Record<string, any>>({ fallbackStrategy: "fill-first" });
@@ -500,11 +500,12 @@ async function handleLogout(): Promise<void> {
               type="button"
               :class="cn(
                 'flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-md font-medium transition-all flex-1 sm:flex-initial',
-                theme === option
+                themeStore.theme === option
                   ? 'bg-white dark:bg-white/10 text-text-main shadow-sm'
                   : 'text-text-muted hover:text-text-main'
               )"
-              @click="setTheme(option)"
+              :aria-pressed="themeStore.theme === option"
+              @click="themeStore.setTheme(option)"
             >
               <AppIcon
                 :name="option === 'light' ? 'light_mode' : option === 'dark' ? 'dark_mode' : 'contrast'"
@@ -582,7 +583,7 @@ async function handleLogout(): Promise<void> {
                 When ON, dashboard requires password. When OFF, access without login.
               </p>
             </div>
-            <Toggle
+            <Toggle aria-label="Require login"
               :model-value="settings.requireLogin === true"
               :disabled="loading"
               @update:model-value="updateRequireLogin(!(settings.requireLogin === true))"
@@ -658,7 +659,7 @@ async function handleLogout(): Promise<void> {
                 Cycle through accounts to distribute load
               </p>
             </div>
-            <Toggle
+            <Toggle aria-label="Round-robin account selection"
               :model-value="settings.fallbackStrategy === 'round-robin'"
               :disabled="loading"
               @update:model-value="updateFallbackStrategy(settings.fallbackStrategy === 'round-robin' ? 'fill-first' : 'round-robin')"
@@ -695,7 +696,7 @@ async function handleLogout(): Promise<void> {
                 Cycle through providers in combos instead of always starting with first
               </p>
             </div>
-            <Toggle
+            <Toggle aria-label="Round-robin combo selection"
               :model-value="settings.comboStrategy === 'round-robin'"
               :disabled="loading"
               @update:model-value="updateComboStrategy(settings.comboStrategy === 'round-robin' ? 'fallback' : 'round-robin')"
@@ -749,7 +750,7 @@ async function handleLogout(): Promise<void> {
               <p class="font-medium text-sm sm:text-base">Outbound Proxy</p>
               <p class="text-xs sm:text-sm text-text-muted">Enable proxy for OAuth + provider outbound requests.</p>
             </div>
-            <Toggle
+            <Toggle aria-label="Outbound proxy"
               :model-value="settings.outboundProxyEnabled === true"
               :disabled="loading || proxyLoading"
               @update:model-value="updateOutboundProxyEnabled(!(settings.outboundProxyEnabled === true))"
@@ -825,7 +826,7 @@ async function handleLogout(): Promise<void> {
                 Checks the GitHub release once a day and at startup. When OFF, no network check runs.
               </p>
             </div>
-            <Toggle
+            <Toggle aria-label="Check for updates automatically"
               :model-value="settings.autoUpdateCheck === true"
               :disabled="loading"
               @update:model-value="updateAutoUpdateCheck(!(settings.autoUpdateCheck === true))"

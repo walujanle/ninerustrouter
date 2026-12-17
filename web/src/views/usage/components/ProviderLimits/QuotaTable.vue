@@ -68,7 +68,7 @@ function formatResetTimeDisplay(resetTime: string | null | undefined) {
 function getColorClasses(remainingPercentage: number) {
 	if (remainingPercentage > 70) {
 		return {
-			text: "text-green-600 dark:text-green-400",
+			text: "text-success",
 			bg: "bg-green-500",
 			bgLight: "bg-green-500/10",
 			icon: "check_circle",
@@ -78,7 +78,7 @@ function getColorClasses(remainingPercentage: number) {
 
 	if (remainingPercentage >= 30) {
 		return {
-			text: "text-yellow-600 dark:text-yellow-400",
+			text: "text-warning",
 			bg: "bg-yellow-500",
 			bgLight: "bg-yellow-500/10",
 			icon: "warning",
@@ -87,11 +87,11 @@ function getColorClasses(remainingPercentage: number) {
 	}
 
 	return {
-		text: "text-red-600 dark:text-red-400",
+		text: "text-danger",
 		bg: "bg-red-500",
 		bgLight: "bg-red-500/10",
 		icon: "error",
-			status: "Critical",
+		status: "Critical",
 	};
 }
 
@@ -178,7 +178,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         :class="`flex items-center gap-2 border-b border-black/5 dark:border-white/5 hover:bg-black/2 dark:hover:bg-white/2 transition-colors ${cellPad}`"
       >
         <!-- Name -->
-        <div class="flex w-36 min-w-0 items-center gap-1.5">
+        <div class="flex w-1/3 max-w-36 min-w-0 items-center gap-1.5">
           <AppIcon
             :name="getColorClasses(quota.remaining).icon"
             class="text-[13px] shrink-0"
@@ -228,7 +228,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
               }}
             </span>
             <span
-              :class="`font-medium ${quota.unlimited === true ? 'text-green-600 dark:text-green-400' : quota.isCreditBalance === true ? 'text-blue-600 dark:text-blue-400' : getColorClasses(quota.remaining).text} shrink-0`"
+              :class="`font-medium ${quota.unlimited === true ? 'text-success' : quota.isCreditBalance === true ? 'text-blue-600 dark:text-blue-400' : getColorClasses(quota.remaining).text} shrink-0`"
             >
               {{
                 quota.unlimited === true

@@ -70,7 +70,7 @@ const copyId = computed(() => `model-${props.model.id}`);
       <div class="flex min-w-0 flex-1 flex-col gap-1">
         <code class="max-w-[72vw] truncate rounded bg-sidebar px-1.5 py-0.5 font-mono text-xs text-text-muted sm:max-w-90">{{ displayModel }}</code>
         <span class="flex min-w-0 items-center text-[9px] gap-1 pl-1">
-          <span v-if="props.model.name" class="truncate text-[9px] italic text-text-muted/70">{{ props.model.name }}</span>
+          <span v-if="props.model.name" class="truncate text-xs text-text-muted">{{ props.model.name }}</span>
           <CapacityBadges :caps="props.caps" color-override="text-text-muted/70" :size="12" />
         </span>
       </div>

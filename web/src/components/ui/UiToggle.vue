@@ -5,6 +5,7 @@ const props = withDefaults(
 	defineProps<{
 		modelValue?: boolean;
 		label?: string;
+		id?: string;
 		description?: string;
 		disabled?: boolean;
 		size?: "sm" | "md" | "lg";
@@ -22,8 +23,8 @@ const props = withDefaults(
 const emit = defineEmits<{ "update:modelValue": [value: boolean] }>();
 
 const sizes: Record<string, { track: string; thumb: string; translate: string }> = {
-	sm: { track: "w-8 h-4", thumb: "size-3", translate: "translate-x-4" },
-	md: { track: "w-11 h-6", thumb: "size-5", translate: "translate-x-5" },
+	sm: { track: "w-10 h-6", thumb: "size-5", translate: "translate-x-[18px]" },
+	md: { track: "w-11 h-6", thumb: "size-5", translate: "translate-x-[22px]" },
 	lg: { track: "w-14 h-7", thumb: "size-6", translate: "translate-x-7" },
 };
 
@@ -33,19 +34,20 @@ function handleClick() {
 </script>
 
 <template>
-  <div :class="cn('flex items-center gap-3', props.disabled && 'opacity-50 cursor-not-allowed', props.className)">
+  <div :class="cn('flex shrink-0 items-center gap-3', props.disabled && 'opacity-50 cursor-not-allowed', props.className)">
     <button
       type="button"
       role="switch"
+      :id="props.id"
       :aria-checked="props.modelValue"
-      :aria-label="props.ariaLabel ?? props.label"
+      :aria-label="props.ariaLabel ?? props.label ?? props.title"
       :title="props.title"
       :disabled="props.disabled"
       :class="cn(
         'relative inline-flex shrink-0 cursor-pointer rounded-full',
         'transition-colors duration-200 ease-in-out',
         'focus:outline-none focus:ring-2 focus:ring-brand-500/30',
-        props.modelValue ? 'bg-brand-500' : 'bg-surface-3',
+        props.modelValue ? 'bg-brand-700 dark:bg-brand-600' : 'bg-slate-500',
         sizes[props.size].track,
         props.disabled && 'cursor-not-allowed',
       )"

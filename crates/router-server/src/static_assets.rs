@@ -15,8 +15,9 @@ use rust_embed::RustEmbed;
 
 const DOCUMENT_POLICY: &str = concat!(
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; ",
+    "script-src-attr 'none'; style-src-elem 'self'; ",
     "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; ",
-    "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
 );
 
 /// `web/dist` relative to this crate. `AGENTS.md` states the release build
@@ -161,6 +162,21 @@ fn cache_control(path: &str) -> &'static str {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn dashboard_policy_allows_dynamic_styles_but_limits_stylesheets() {
+        let directives: Vec<_> = DOCUMENT_POLICY.split("; ").collect();
+        for rule in [
+            "script-src 'self'",
+            "script-src-attr 'none'",
+            "style-src 'self' 'unsafe-inline'",
+            "style-src-elem 'self'",
+            "connect-src 'self'",
+            "base-uri 'none'",
+        ] {
+            assert!(directives.contains(&rule), "missing {rule}");
+        }
+    }
 
     #[tokio::test]
     async fn the_document_policy_survives_shell_revalidation() {

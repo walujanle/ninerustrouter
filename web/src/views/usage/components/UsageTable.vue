@@ -14,7 +14,7 @@ export function fmtTime(iso?: string | null): string {
 </script>
 
 <script setup lang="ts">
-import { defineComponent, h, onMounted, ref, watch } from "vue";
+import { computed, defineComponent, h, onMounted, ref, watch } from "vue";
 
 import Card from "@/components/ui/UiCard.vue";
 
@@ -29,7 +29,6 @@ const props = withDefaults(
 		title: string;
 		columns: Column[];
 		groupedData: Array<Record<string, any>>;
-		tableType: string;
 		sortBy: string;
 		sortOrder: string;
 		viewMode: string;
@@ -39,9 +38,8 @@ const props = withDefaults(
 	{},
 );
 
-const emit = defineEmits<{ "toggle-sort": [tableType: string, field: string] }>();
+const emit = defineEmits<{ "toggle-sort": [field: string] }>();
 
-// Render 3 token or cost cells based on viewMode.
 const ValueCells = defineComponent({
 	props: {
 		item: { type: Object as () => Record<string, any>, required: true },
@@ -53,21 +51,34 @@ const ValueCells = defineComponent({
 			const item = p.item;
 			if (p.viewMode === "tokens") {
 				return [
-					h("td", { class: "px-6 py-3 text-right text-text-muted" }, p.isSummary && item.promptTokens === undefined ? "—" : fmt(item.promptTokens)),
-					h("td", { class: "px-6 py-3 text-right text-text-muted" }, item.cachedTokens ? fmt(item.cachedTokens) : "—"),
-					h("td", { class: "px-6 py-3 text-right text-text-muted" }, p.isSummary && item.completionTokens === undefined ? "—" : fmt(item.completionTokens)),
-					h("td", { class: "px-6 py-3 text-right font-medium" }, fmt(item.totalTokens)),
+					h("td", { class: "px-4 py-3 text-right text-text-muted" }, p.isSummary && item.promptTokens === undefined ? "—" : fmt(item.promptTokens)),
+					h("td", { class: "px-4 py-3 text-right text-text-muted" }, item.cachedTokens ? fmt(item.cachedTokens) : "—"),
+					h("td", { class: "px-4 py-3 text-right text-text-muted" }, p.isSummary && item.completionTokens === undefined ? "—" : fmt(item.completionTokens)),
+					h("td", { class: "px-4 py-3 text-right font-medium" }, fmt(item.totalTokens)),
 				];
 			}
 			return [
-				h("td", { class: "px-6 py-3 text-right text-text-muted" }, p.isSummary && item.inputCost === undefined ? "—" : fmtCost(item.inputCost)),
-				h("td", { class: "px-6 py-3 text-right text-text-muted" }, item.cachedCost ? fmtCost(item.cachedCost) : "—"),
-				h("td", { class: "px-6 py-3 text-right text-text-muted" }, p.isSummary && item.outputCost === undefined ? "—" : fmtCost(item.outputCost)),
-				h("td", { class: "px-6 py-3 text-right font-medium text-warning" }, fmtCost(item.totalCost || item.cost)),
+				h("td", { class: "px-4 py-3 text-right text-text-muted" }, p.isSummary && item.inputCost === undefined ? "—" : fmtCost(item.inputCost)),
+				h("td", { class: "px-4 py-3 text-right text-text-muted" }, item.cachedCost ? fmtCost(item.cachedCost) : "—"),
+				h("td", { class: "px-4 py-3 text-right text-text-muted" }, p.isSummary && item.outputCost === undefined ? "—" : fmtCost(item.outputCost)),
+				h("td", { class: "px-4 py-3 text-right font-medium text-warning" }, fmtCost(item.totalCost || item.cost)),
 			];
 		};
 	},
 });
+
+const pageSize = 50;
+const page = ref(1);
+const search = ref("");
+const filtered = computed(() => {
+	const term = search.value.trim().toLowerCase();
+	if (!term) return props.groupedData;
+	return props.groupedData.filter((group) => group.groupKey.toLowerCase().includes(term));
+});
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)));
+const rows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+watch([search, () => props.sortBy, () => props.sortOrder], () => { page.value = 1; });
+watch(pages, (count) => { page.value = Math.min(page.value, count); });
 
 const expanded = ref<Set<string>>(new Set());
 
@@ -110,69 +121,67 @@ const valueColumns: Record<string, Column[]> = {
 		{ field: "totalTokens", label: "Total Tokens" },
 	],
 	costs: [
-		{ field: "promptTokens", label: "Input Cost" },
+		{ field: "inputCost", label: "Input Cost" },
 		{ field: "cachedCost", label: "Cached Cost" },
-		{ field: "completionTokens", label: "Output Cost" },
-		{ field: "cost", label: "Total Cost" },
+		{ field: "outputCost", label: "Output Cost" },
+		{ field: "totalCost", label: "Total Cost" },
 	],
 };
 </script>
 
 <template>
-  <Card class="overflow-hidden">
-    <div class="p-4 border-b border-border bg-surface-2/50">
-      <h3 class="font-semibold">{{ props.title }}</h3>
+  <Card class="overflow-hidden" padding="none">
+    <div class="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-border bg-surface-2/50">
+      <h2 class="font-semibold">{{ props.title }}</h2>
+      <input
+        v-if="props.groupedData.length > 10 || search"
+        v-model="search"
+        type="search"
+        :aria-label="`Filter ${props.title}`"
+        :placeholder="`Filter by ${props.columns[0].label.toLowerCase()}`"
+        class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm sm:w-56"
+      />
+      <nav v-if="pages > 1" aria-label="Usage pages" class="flex items-center gap-2 text-sm">
+        <button type="button" class="rounded-md border border-border px-2 py-1.5 disabled:opacity-50" :disabled="page === 1" @click="page--">Previous</button>
+        <span role="status" class="tabular-nums">{{ page }} / {{ pages }}</span>
+        <button type="button" class="rounded-md border border-border px-2 py-1.5 disabled:opacity-50" :disabled="page === pages" @click="page++">Next</button>
+      </nav>
     </div>
     <div class="overflow-x-auto">
-      <table class="w-full text-sm text-left">
+      <table :aria-label="props.title" class="w-full text-sm text-left">
         <thead class="bg-surface-2/30 text-text-muted uppercase text-xs">
           <tr>
             <th
-              v-for="col in props.columns"
+              v-for="(col, i) in [...props.columns, ...valueColumns[props.viewMode]]"
               :key="col.field"
               class="p-0"
               :aria-sort="ariaSort(col.field)"
             >
               <button
                 type="button"
-                :class="`w-full px-6 py-3 text-xs font-medium uppercase tracking-wide cursor-pointer hover:bg-surface-2/50 ${col.align === 'right' ? 'text-right' : 'text-left'}`"
-                @click="emit('toggle-sort', props.tableType, col.field)"
+                class="w-full whitespace-nowrap px-4 py-3 text-xs font-medium uppercase tracking-wide hover:bg-surface-2"
+                :class="col.align === 'right' || i >= props.columns.length ? 'text-right' : 'text-left'"
+                @click="emit('toggle-sort', col.field)"
               >
                 {{ col.label }}
-                <span v-if="props.sortBy !== col.field" class="ml-1 opacity-20">↕</span>
-                <span v-else class="ml-1">{{ props.sortOrder === "asc" ? "↑" : "↓" }}</span>
-              </button>
-            </th>
-            <th
-              v-for="col in valueColumns[props.viewMode]"
-              :key="col.field"
-              class="p-0"
-              :aria-sort="ariaSort(col.field)"
-            >
-              <button
-                type="button"
-                class="w-full px-6 py-3 text-xs font-medium uppercase tracking-wide text-right cursor-pointer hover:bg-surface-2/50"
-                @click="emit('toggle-sort', props.tableType, col.field)"
-              >
-                {{ col.label }}
-                <span v-if="props.sortBy !== col.field" class="ml-1 opacity-20">↕</span>
-                <span v-else class="ml-1">{{ props.sortOrder === "asc" ? "↑" : "↓" }}</span>
+                <span aria-hidden="true" class="ml-1">{{ props.sortBy !== col.field ? '↕' : props.sortOrder === 'asc' ? '↑' : '↓' }}</span>
               </button>
             </th>
           </tr>
         </thead>
         <tbody class="divide-y divide-border">
-          <template v-for="group in props.groupedData" :key="group.groupKey">
+          <template v-for="group in rows" :key="group.groupKey">
             <tr
               class="group-summary cursor-pointer hover:bg-surface-2/50 transition-colors"
-              tabindex="0"
-              :aria-expanded="expanded.has(group.groupKey)"
               @click="toggleGroup(group.groupKey)"
-              @keydown.enter.prevent="toggleGroup(group.groupKey)"
-              @keydown.space.prevent="toggleGroup(group.groupKey)"
             >
-              <td class="px-6 py-3">
-                <div class="flex items-center gap-2">
+              <td class="px-4 py-3">
+                <button
+                  type="button"
+                  class="flex items-center gap-2 text-left"
+                  :aria-expanded="expanded.has(group.groupKey)"
+                  @click.stop="toggleGroup(group.groupKey)"
+                >
                   <AppIcon
                     name="chevron_right"
                     :class="`text-[18px] text-text-muted transition-transform ${expanded.has(group.groupKey) ? 'rotate-90' : ''}`"
@@ -180,7 +189,7 @@ const valueColumns: Record<string, Column[]> = {
                   <span :class="`font-medium transition-colors ${group.summary.pending > 0 ? 'text-primary' : ''}`">
                     {{ group.groupKey }}
                   </span>
-                </div>
+                </button>
               </td>
               <slot name="summary-cells" :group="group" />
               <ValueCells :item="group.summary" :view-mode="props.viewMode" is-summary />
@@ -191,14 +200,14 @@ const valueColumns: Record<string, Column[]> = {
                 :key="`detail-${item.key}`"
                 class="group-detail hover:bg-surface-2/20 transition-colors"
               >
-                <slot name="detail-cells" :item="item" />
+                <slot name="detail-cells" :item="item" :group-key="group.groupKey" />
                 <ValueCells :item="item" :view-mode="props.viewMode" />
               </tr>
             </template>
           </template>
-          <tr v-if="props.groupedData.length === 0">
+          <tr v-if="!rows.length">
             <td :colspan="props.columns.length + valueColumns[props.viewMode].length" class="px-6 py-8 text-center text-text-muted">
-              {{ props.emptyMessage }}
+              {{ search ? "No matching groups." : props.emptyMessage }}
             </td>
           </tr>
         </tbody>

@@ -385,10 +385,10 @@ function getManualConfigs() {
         </div>
         <div class="min-w-0">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <h3 class="font-medium text-sm">{{ props.tool.name }}</h3>
-            <span v-if="configStatus === 'configured'" class="px-1.5 py-0.5 text-[10px] font-medium bg-green-500/10 text-green-600 dark:text-green-400 rounded-full">Connected</span>
-            <span v-if="configStatus === 'not_configured'" class="px-1.5 py-0.5 text-[10px] font-medium bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 rounded-full">Not configured</span>
-            <span v-if="configStatus === 'other'" class="px-1.5 py-0.5 text-[10px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-full">Other</span>
+            <h2 class="font-medium text-sm">{{ props.tool.name }}</h2>
+            <span v-if="configStatus === 'configured'" class="px-1.5 py-0.5 text-[10px] font-medium bg-green-500/10 text-green-800 dark:text-green-300 rounded-full">Connected</span>
+            <span v-if="configStatus === 'not_configured'" class="px-1.5 py-0.5 text-[10px] font-medium bg-yellow-500/10 text-yellow-800 dark:text-yellow-300 rounded-full">Not configured</span>
+            <span v-if="configStatus === 'other'" class="px-1.5 py-0.5 text-[10px] font-medium bg-blue-500/10 text-blue-800 dark:text-blue-300 rounded-full">Other</span>
           </div>
           <p class="text-xs text-text-muted truncate">{{ props.tool.description }}</p>
         </div>

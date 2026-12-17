@@ -81,7 +81,7 @@ function handleToggle(active: boolean) {
             />
           </div>
           <div class="min-w-0">
-            <h3 class="font-semibold text-sm">{{ provider.name }}</h3>
+            <h2 class="font-semibold text-sm">{{ provider.name }}</h2>
             <div class="flex items-center gap-2 mt-0.5 flex-wrap">
               <Badge v-if="isCustom" variant="default" size="sm">Custom</Badge>
               <Badge v-if="isNoAuth" variant="success" size="sm">Ready</Badge>

@@ -2,6 +2,7 @@ import { onBeforeUnmount, ref } from "vue";
 
 /** Copy-to-clipboard with a per-target "copied" flag that resets after `resetDelay` ms. */
 export function useCopyToClipboard(resetDelay = 2000) {
+	let generation = 0;
 	const copied = ref<string | null>(null);
 	let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -14,14 +15,26 @@ export function useCopyToClipboard(resetDelay = 2000) {
 		textarea.value = text;
 		textarea.style.position = "fixed";
 		textarea.style.opacity = "0";
+		const previous = document.activeElement;
 		document.body.appendChild(textarea);
-		textarea.select();
-		document.execCommand("copy");
-		document.body.removeChild(textarea);
+		try {
+			textarea.select();
+			if (!document.execCommand("copy")) throw new Error("Copy failed");
+		} finally {
+			textarea.remove();
+			if (previous instanceof HTMLElement) previous.focus();
+		}
 	}
 
-	function copy(text: string, id = "default") {
-		write(text).catch(() => {});
+	async function copy(text: string, id = "default") {
+		const current = ++generation;
+		try {
+			await write(text);
+		} catch {
+			if (current === generation) copied.value = null;
+			return;
+		}
+		if (current !== generation) return;
 		copied.value = id;
 		if (timer) clearTimeout(timer);
 		timer = setTimeout(() => {
@@ -30,6 +43,7 @@ export function useCopyToClipboard(resetDelay = 2000) {
 	}
 
 	onBeforeUnmount(() => {
+		generation++;
 		if (timer) clearTimeout(timer);
 	});
 

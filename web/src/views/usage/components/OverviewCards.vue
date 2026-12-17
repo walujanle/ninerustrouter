@@ -1,34 +1,26 @@
 <script setup lang="ts">
-import Card from "@/components/ui/UiCard.vue";
+import { computed } from "vue";
 
-const props = defineProps<{ stats: Record<string, any> }>();
-
-const fmt = (n?: number) => new Intl.NumberFormat("en-US").format(n || 0);
-const fmtCost = (n?: number) => `$${(n || 0).toFixed(2)}`;
+const props = defineProps<{ stats: Record<string, number> }>();
+const numbers = new Intl.NumberFormat("en-US");
+const metrics = computed(() => [
+	{ label: "Requests", value: numbers.format(props.stats.totalRequests || 0) },
+	{ label: "Input tokens", value: numbers.format(props.stats.totalPromptTokens || 0) },
+	{ label: "Cached tokens", value: numbers.format(props.stats.totalCachedTokens || 0) },
+	{ label: "Output tokens", value: numbers.format(props.stats.totalCompletionTokens || 0) },
+	{ label: "Estimated cost", value: `$${(props.stats.totalCost || 0).toFixed(2)}` },
+]);
 </script>
 
 <template>
-  <div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 sm:gap-4">
-    <Card class="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-      <span class="text-text-muted text-xs uppercase font-semibold sm:text-sm">Total Requests</span>
-      <span class="w-full truncate text-lg font-bold xl:text-xl" :title="fmt(props.stats.totalRequests)">{{ fmt(props.stats.totalRequests) }}</span>
-    </Card>
-    <Card class="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-      <span class="text-text-muted text-xs uppercase font-semibold sm:text-sm">Total Input Tokens</span>
-      <span class="w-full truncate text-lg font-bold text-primary xl:text-xl" :title="fmt(props.stats.totalPromptTokens)">{{ fmt(props.stats.totalPromptTokens) }}</span>
-    </Card>
-    <Card class="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-      <span class="text-text-muted text-xs uppercase font-semibold sm:text-sm">Cached Tokens</span>
-      <span class="w-full truncate text-lg font-bold text-info xl:text-xl" :title="fmt(props.stats.totalCachedTokens)">{{ fmt(props.stats.totalCachedTokens) }}</span>
-    </Card>
-    <Card class="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-      <span class="text-text-muted text-xs uppercase font-semibold sm:text-sm">Output Tokens</span>
-      <span class="w-full truncate text-lg font-bold text-success xl:text-xl" :title="fmt(props.stats.totalCompletionTokens)">{{ fmt(props.stats.totalCompletionTokens) }}</span>
-    </Card>
-    <Card class="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-      <span class="text-text-muted text-xs uppercase font-semibold sm:text-sm">Est. Cost</span>
-      <span class="w-full truncate text-lg font-bold text-warning xl:text-xl" :title="`~${fmtCost(props.stats.totalCost)}`">~{{ fmtCost(props.stats.totalCost) }}</span>
-      <span class="text-[10px] text-text-muted">Estimated, not actual billing</span>
-    </Card>
-  </div>
+  <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-5">
+    <div
+      v-for="item in metrics"
+      :key="item.label"
+      class="bg-surface p-3 last:col-span-2 sm:last:col-span-1 xl:px-5"
+    >
+      <dt class="text-xs font-medium text-text-muted">{{ item.label }}</dt>
+      <dd class="mt-1 wrap-anywhere text-lg font-semibold tabular-nums xl:text-xl">{{ item.value }}</dd>
+    </div>
+  </dl>
 </template>

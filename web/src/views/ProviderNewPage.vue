@@ -127,16 +127,17 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
           <legend class="text-sm font-medium">
             Authentication Method <span class="text-red-500">*</span>
           </legend>
-          <div class="flex gap-3">
+          <div class="flex flex-wrap gap-3">
             <button
               v-for="method in authMethodOptions"
               :key="method.value"
               type="button"
-              :class="`flex-1 flex items-center justify-center gap-2 p-4 rounded-lg border transition-all ${
+              :class="`flex-1 flex items-center justify-center gap-2 p-2 rounded-lg border transition-all ${
                 formData.authMethod === method.value
                   ? 'border-primary bg-primary/5 text-primary'
                   : 'border-border hover:border-primary/50'
               }`"
+              :aria-pressed="formData.authMethod === method.value"
               @click="handleChange('authMethod', method.value)"
             >
               <AppIcon :name="method.value === 'apikey' ? 'key' : 'lock'" />
@@ -153,7 +154,6 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
           type="password"
           :placeholder="'Enter your API key'"
           :error="errors.apiKey || undefined"
-          :hint="'Your API key will be encrypted and stored securely.'"
           required
         />
 
@@ -182,11 +182,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
 
         <!-- Actions -->
         <div class="flex gap-3 pt-4 border-t border-border">
-          <RouterLink to="/dashboard/providers" class="flex-1">
-            <Button type="button" variant="ghost" full-width>
-              Cancel
-            </Button>
-          </RouterLink>
+          <RouterLink to="/dashboard/providers" class="flex flex-1 items-center justify-center rounded-lg text-sm font-medium text-text-muted hover:bg-surface-2">Cancel</RouterLink>
           <Button type="submit" :loading="loading" full-width class="flex-1">
             Create Provider
           </Button>

@@ -5,6 +5,7 @@ import { cn } from "@/utils/cn";
 defineOptions({ inheritAttrs: false });
 
 const uid = useId();
+const helpId = `help-${uid}`;
 
 const props = withDefaults(
 	defineProps<{
@@ -27,10 +28,10 @@ defineEmits<{ "update:modelValue": [value: string] }>();
 </script>
 
 <template>
-  <div :class="cn('flex flex-col gap-1.5', props.className)">
+  <div :class="cn('flex min-w-0 flex-col gap-1.5', props.className)">
     <label v-if="props.label" :for="`input-${uid}`" class="text-sm font-medium text-text-main">
       {{ props.label }}
-      <span v-if="props.required" class="text-red-500 ml-1">*</span>
+      <span v-if="props.required" class="text-danger ml-1">*</span>
     </label>
     <div class="relative">
       <div v-if="props.icon" class="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-text-muted">
@@ -42,12 +43,15 @@ defineEmits<{ "update:modelValue": [value: string] }>();
         :type="props.type"
         :placeholder="props.placeholder"
         :value="props.modelValue"
+        :required="props.required"
+        :aria-invalid="props.error ? true : undefined"
+        :aria-describedby="props.error || props.hint || $slots.hint ? helpId : ($attrs['aria-describedby'] as string)"
         :disabled="props.disabled"
         :class="cn(
           'w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px]',
-          'border border-transparent placeholder-text-muted/70',
+          'border border-border placeholder-text-muted/70',
           'focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500/40',
-          'transition-all duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed',
+          'transition-colors duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed',
           'text-[16px] sm:text-sm',
           props.icon && 'pl-10',
           props.error && 'ring-1 ring-red-500 focus:ring-2 focus:ring-red-500/40 border-red-500/40',
@@ -56,11 +60,11 @@ defineEmits<{ "update:modelValue": [value: string] }>();
         @input="$emit('update:modelValue', ($event.target as HTMLInputElement).value)"
       />
     </div>
-    <p v-if="props.error" class="text-xs text-red-500 flex items-center gap-1">
+    <p v-if="props.error" :id="helpId" role="alert" class="text-xs text-danger flex items-center gap-1">
       <AppIcon name="error" class="text-[14px]" />
       {{ props.error }}
     </p>
-    <p v-else-if="props.hint || $slots.hint" class="text-xs text-text-muted">
+    <p :id="helpId" v-else-if="props.hint || $slots.hint" class="text-xs text-text-muted">
       <slot name="hint">{{ props.hint }}</slot>
     </p>
   </div>

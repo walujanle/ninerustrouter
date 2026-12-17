@@ -443,19 +443,19 @@ routes. There is no compile-time API contract: every page talks to the backend t
 | `src/utils/providerIcon.ts` | Provider icon path resolver with session-level 404 memoization. |
 | `src/utils/providerCustomModels.ts` | Builds custom/alias model rows per provider type for display. |
 | `src/utils/providerModelsFetcher.ts` | Fetches suggested models for providers with a public models API, 10-min cache. |
+| `src/utils/chatStream.ts` | Decodes chat deltas and releases the stream reader. |
+| `src/utils/groupUsage.ts` | Groups and sorts usage totals and individual records. |
 | `src/utils/thinkingLevels.ts` | Derives a model's thinking-level set from reasoning flag, registry rows, pattern overrides. |
 | `src/constants/config.ts` | App config: name/version, updater, live port, theme, endpoints, `CLIENT_STORE_TTL_MS`. |
-| `src/constants/colors.ts` | Claude-inspired light/dark palette for the endpoint proxy UI. |
 | `src/constants/models.ts` | `CAPACITY_META`, model kind, `useModels` accessors. |
 | `src/constants/providers.ts` | `THINKING_CONFIG`, auth methods, compatible/custom-embedding prefixes, `useProviders`. |
 | `src/constants/cliTools.ts` | CLI-tool descriptors (claude, codex, hermes) driving the CLI-tools pages. |
 | `src/constants/skills.ts` | Agent-skill metadata for the skills page; builds copy URLs from the live origin. |
-| `src/hooks/*` | `useCopyToClipboard`, `useModelCaps`, `useTheme`. |
+| `src/hooks/*` | `useCopyToClipboard`, `useModelCaps`, `usePageVisible`. |
 
 ### Views and components
 
-Dashboard pages (`src/views/`): `EndpointPage.vue` and `EndpointConfigPage.vue` (both wrap
-`endpoint/EndpointPageClient.vue`), `ProvidersPage.vue`, `ProviderDetailPage.vue`,
+Dashboard pages (`src/views/`): `endpoint/EndpointPageClient.vue`, `ProvidersPage.vue`, `ProviderDetailPage.vue`,
 `ProviderNewPage.vue`, `CombosPage.vue`, `UsagePage.vue`, `QuotaPage.vue`, `TokenSaverPage.vue`,
 `CliToolsPage.vue`, `CliToolDetailPage.vue`, `ConsoleLogPage.vue`, `TranslatorPage.vue`,
 `ProxyPoolsPage.vue`, `SkillsPage.vue`, `ProfilePage.vue`, `BasicChatPage.vue`, `PricingPage.vue`,
@@ -463,11 +463,11 @@ plus bare `LandingPage.vue`, `LoginPage.vue`, `CallbackPage.vue`, `NotFoundPage.
 
 Nested view folders:
 
-- `views/endpoint/` — `EndpointPageClient.vue`, `components/EndpointRow.vue`, `components/SecurityWarning.vue`.
+- `views/endpoint/` — `EndpointPageClient.vue`, `components/SecurityWarning.vue`.
 - `views/providers/components/` — `ProviderCard`, `ConnectionsCard`, `ConnectionRow`, `ModelsCard`,
   `ModelRow`, `AddApiKeyModal`, `AddCompatibleModal`, `AddCustomModelModal`,
   `CompatibleModelsSection`, `EditCompatibleNodeModal`, `EditConnectionModal`,
-  `ModelAvailabilityBadge`, `CooldownTimer`, `BulkImportCodexModal`.
+  `CooldownTimer`, `BulkImportCodexModal`.
 - `views/combos/` — `utils.ts` (types + pure helpers), `components/ComboCard.vue`,
   `components/CapacityAdapterSection.vue`, `components/CapacityAdapterCap.vue`.
 - `views/cli-tools/components/` — `ClaudeToolCard`, `CodexToolCard`, `HermesToolCard`,
@@ -477,9 +477,9 @@ Nested view folders:
   `MediaProviderDetailPage`, `MediaComboDetailPage`, plus `components/` (`MediaProviderCard`,
   `ComboList`, `EmbeddingExampleCard`, `GenericExampleCard`, `MediaRow`, `exampleShared.ts`).
 - `views/usage/components/` — `OverviewCards`, `ProviderBarChart`, `TopModelsChart`, `UsageChart`,
-  `UsageTable`, `ProviderTopology`, and `ProviderLimits/` (`ProviderLimitsPanel`, `QuotaTable`, `utils.ts`).
+  `UsageTable`, `chartStyle.ts`, `ProviderTopology`, and `ProviderLimits/` (`ProviderLimitsPanel`, `QuotaTable`, `utils.ts`).
 - `views/landing/components/` — `HeroSection`, `LandingNavigation`, `LandingFeatures`, `HowItWorks`,
-  `FlowAnimation`, `GetStarted`, `LandingFooter`.
+  `GetStarted`, `LandingFooter`.
 
 Shared components (`src/components/`): `layouts/DashboardLayout.vue`, `AppHeader.vue`,
 `AppSidebar.vue`, `HeaderMenu.vue`, `ComboFormModal.vue`, `ModelSelectModal.vue`, `OAuthModal.vue`,
@@ -488,7 +488,7 @@ Shared components (`src/components/`): `layouts/DashboardLayout.vue`, `AppHeader
 `UsageStats.vue`.
 
 UI primitives (`src/components/ui/`): `UiButton`, `UiCard`, `UiInput`, `UiSelect`, `UiModal`,
-`UiToggle`, `UiBadge`, `UiTooltip`, `UiSpinner`, `UiSkeleton`, `CardSkeleton`, `CardSection`,
+`UiToggle`, `UiBadge`, `UiTooltip`, `UiSkeleton`, `CardSkeleton`, `CardSection`,
 `ConfirmModal`, `SegmentedControl`, `ThemeToggle`, `ProviderIcon`, `CapacityBadges`.
 
 ---

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-
+import { ref, shallowRef, watch } from "vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { CONSOLE_LOG_CONFIG } from "@/constants/config";
+import { usePageVisible } from "@/hooks/usePageVisible";
 
 const LOG_LEVEL_COLORS: Record<string, string> = {
 	LOG: "text-green-400",
@@ -19,10 +19,10 @@ function lineColor(line: string): string {
 	return LOG_LEVEL_COLORS[levelTag ?? ""] || "text-green-400";
 }
 
-const logs = ref<string[]>([]);
+const logs = shallowRef<string[]>([]);
 const connected = ref(false);
 const logRef = ref<HTMLElement | null>(null);
-let source: EventSource | null = null;
+const visible = usePageVisible();
 
 async function handleClear() {
 	try {
@@ -33,9 +33,13 @@ async function handleClear() {
 	}
 }
 
-onMounted(() => {
+watch(visible, (shown, _, onCleanup) => {
+	if (!shown) return;
 	const es = new EventSource("/api/translator/console-logs/stream");
-	source = es;
+	onCleanup(() => {
+		es.close();
+		connected.value = false;
+	});
 
 	es.onopen = () => {
 		connected.value = true;
@@ -45,18 +49,12 @@ onMounted(() => {
 		const msg = JSON.parse(e.data);
 		if (msg.type === "init") {
 			logs.value = msg.logs.slice(-CONSOLE_LOG_CONFIG.maxLines);
-		} else if (msg.type === "line") {
-			const next = [...logs.value, msg.line];
-			logs.value =
-				next.length > CONSOLE_LOG_CONFIG.maxLines
-					? next.slice(-CONSOLE_LOG_CONFIG.maxLines)
-					: next;
-		} else if (msg.type === "lines") {
-			const next = [...logs.value, ...msg.lines];
-			logs.value =
-				next.length > CONSOLE_LOG_CONFIG.maxLines
-					? next.slice(-CONSOLE_LOG_CONFIG.maxLines)
-					: next;
+		} else if (msg.type === "line" || msg.type === "lines") {
+			const lines = msg.type === "line" ? [msg.line] : msg.lines;
+			const limit = CONSOLE_LOG_CONFIG.maxLines;
+			logs.value = lines.length >= limit
+				? lines.slice(-limit)
+				: logs.value.slice(lines.length - limit).concat(lines);
 		} else if (msg.type === "clear") {
 			logs.value = [];
 		}
@@ -65,17 +63,13 @@ onMounted(() => {
 	es.onerror = () => {
 		connected.value = false;
 	};
-});
-
-onBeforeUnmount(() => {
-	source?.close();
-});
+}, { immediate: true });
 
 // Auto-scroll to bottom on new logs
 watch(logs, () => {
 	if (!logRef.value) return;
 	logRef.value.scrollTop = logRef.value.scrollHeight;
-});
+}, { flush: "post" });
 </script>
 
 <template>
@@ -84,7 +78,7 @@ watch(logs, () => {
       <div class="flex items-center justify-between px-4 pt-3 pb-2">
         <span
           class="inline-flex items-center gap-1.5 text-xs"
-          :class="connected ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'"
+          :class="connected ? 'text-green-800 dark:text-green-400' : 'text-red-800 dark:text-red-400'"
         >
           <span class="size-2 rounded-full" :class="connected ? 'bg-green-500' : 'bg-red-500'" />
           {{ connected ? "Connected" : "Disconnected" }}
@@ -95,9 +89,9 @@ watch(logs, () => {
       </div>
       <div
         ref="logRef"
-        class="bg-black rounded-b-lg p-4 text-xs font-mono h-[calc(100vh-220px)] overflow-y-auto"
+        class="bg-black rounded-b-lg p-4 text-xs font-mono wrap-anywhere h-[max(10rem,calc(100dvh-14rem))] overflow-y-auto"
       >
-        <span v-if="logs.length === 0 && connected" class="text-text-muted">No console logs yet.</span>
+        <span v-if="logs.length === 0 && connected" class="text-gray-300">No console logs yet.</span>
         <span v-else-if="logs.length === 0" class="text-red-400">
           Log stream disconnected. Reload the page to reconnect.
         </span>

@@ -14,7 +14,7 @@ const props = withDefaults(
 defineEmits<{ "update:modelValue": [value: string] }>();
 
 const sizes: Record<string, string> = {
-	sm: "h-7 text-xs",
+	sm: "h-8 text-xs",
 	md: "h-9 text-sm",
 	lg: "h-11 text-base",
 };
@@ -26,8 +26,9 @@ const sizes: Record<string, string> = {
       v-for="option in props.options"
       :key="option.value"
       type="button"
+      :aria-pressed="props.modelValue === option.value"
       :class="cn(
-        'shrink-0 px-4 rounded-lg font-medium transition-all',
+        'shrink-0 grow px-2 sm:px-4 rounded-lg font-medium transition-colors',
         sizes[props.size],
         props.modelValue === option.value ? 'bg-surface text-text-main shadow-sm' : 'text-text-muted hover:text-text-main',
       )"

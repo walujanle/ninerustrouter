@@ -36,12 +36,7 @@
 	}
 }
 
-/* ============================================================
-   NineRustRouter palette — adopted from 9remote_private/web
-   Brand orange (dark) / soft coral (light), neutral warm bases
-   ============================================================ */
 :root {
-	/* Brand scale (light) - centered on #E56A4A */
 	--color-brand-50: #fdf1ed;
 	--color-brand-100: #fadccf;
 	--color-brand-200: #f4b59c;
@@ -53,33 +48,32 @@
 	--color-brand-800: #7a2f1d;
 	--color-brand-900: #4d1e12;
 
-	/* Primary (legacy alias for backward compat with existing components) */
-	--color-primary: var(--color-brand-500);
-	--color-primary-hover: var(--color-brand-600);
+	--color-primary: #a23618;
+	--color-primary-hover: #852b12;
 
 	/* Surfaces & backgrounds (light) */
-	--color-bg: #fdfaf6;
-	--color-bg-alt: #f7f3ee;
+	--color-bg: #f6f7f9;
+	--color-bg-alt: #eef0f3;
 	--color-surface: #ffffff;
 	--color-surface-2: #f4f4f5;
 	--color-surface-3: #e7e7e9;
-	--color-sidebar: rgba(244, 241, 236, 0.85);
+	--color-sidebar: #ffffff;
 
 	/* Borders */
-	--color-border: #e5e7eb;
-	--color-border-subtle: #f1f1f3;
+	--color-border: #d8dce2;
+	--color-border-subtle: #e3e6eb;
 
 	/* Text */
-	--color-text: #0a0a0a;
-	--color-text-main: #0a0a0a;
-	--color-text-muted: #6b7280;
-	--color-text-subtle: #9ca3af;
+	--color-text: #191d24;
+	--color-text-main: #191d24;
+	--color-text-muted: #58616e;
+	--color-text-subtle: #697280;
 
 	/* Status */
 	--color-danger: #cf222e;
-	--color-success: #10b981;
-	--color-warning: #f59e0b;
-	--color-info: #3b82f6;
+	--color-success: #087442;
+	--color-warning: #935000;
+	--color-info: #2057ad;
 
 	/* Radius */
 	--radius-brand: 10px;
@@ -98,38 +92,26 @@
 }
 
 .dark {
-	/* Brand scale (dark) - centered on #E56A4A, same as light for consistency */
-	--color-brand-50: #fdf1ed;
-	--color-brand-100: #fadccf;
-	--color-brand-200: #f4b59c;
-	--color-brand-300: #ee8d6a;
-	--color-brand-400: #ea7855;
-	--color-brand-500: #e56a4a;
-	--color-brand-600: #cc5236;
-	--color-brand-700: #a64027;
-	--color-brand-800: #7a2f1d;
-	--color-brand-900: #4d1e12;
+	--color-primary: #ff9d78;
+	--color-primary-hover: #ffb397;
 
-	--color-primary: #e56a4a;
-	--color-primary-hover: #cc5236;
-
-	/* Surfaces (dark - Claude-like neutral warm) */
-	--color-bg: #1a1a1a;
+	/* Dark surfaces */
+	--color-bg: #161719;
 	--color-bg-alt: #1f1f1e;
-	--color-surface: #262626;
-	--color-surface-2: #303030;
+	--color-surface: #202124;
+	--color-surface-2: #2b2d31;
 	--color-surface-3: #3a3a3a;
-	--color-sidebar: rgba(30, 30, 30, 0.85);
+	--color-sidebar: #202124;
 
-	--color-border: #333333;
-	--color-border-subtle: #2a2a2a;
+	--color-border: #41444b;
+	--color-border-subtle: #36383d;
 
 	--color-text: #ededed;
 	--color-text-main: #ededed;
-	--color-text-muted: #9ca3af;
-	--color-text-subtle: #6b7280;
+	--color-text-muted: #b4bbc6;
+	--color-text-subtle: #a3abb6;
 
-	--color-danger: #ef4444;
+	--color-danger: #ff8888;
 	--color-success: #22c55e;
 	--color-warning: #fbbf24;
 	--color-info: #60a5fa;
@@ -193,6 +175,7 @@ select {
 	--color-border-subtle: var(--color-border-subtle);
 	--color-text: var(--color-text);
 	--color-text-main: var(--color-text-main);
+	--color-text-primary: var(--color-text-main);
 	--color-text-muted: var(--color-text-muted);
 	--color-text-subtle: var(--color-text-subtle);
 	--color-accent: var(--color-brand-500);
@@ -203,17 +186,17 @@ select {
 
 	/* Static fallbacks (explicit per-mode usage if needed) */
 	--color-bg-light: #fcfbf9;
-	--color-bg-dark: #1a1a1a;
+	--color-bg-dark: #161719;
 	--color-surface-light: #ffffff;
-	--color-surface-dark: #262626;
+	--color-surface-dark: #202124;
 	--color-sidebar-light: #f4f1ec;
 	--color-sidebar-dark: #1f1f1e;
-	--color-border-light: #e5e7eb;
-	--color-border-dark: #333333;
-	--color-text-main-light: #0a0a0a;
+	--color-border-light: #d8dce2;
+	--color-border-dark: #41444b;
+	--color-text-main-light: #191d24;
 	--color-text-main-dark: #ededed;
-	--color-text-muted-light: #6b7280;
-	--color-text-muted-dark: #9ca3af;
+	--color-text-muted-light: #58616e;
+	--color-text-muted-dark: #697280;
 
 	/* Radius */
 	--radius-brand: var(--radius-brand);
@@ -248,136 +231,38 @@ body {
 /* Selection - brand-tinted */
 ::selection {
 	background-color: rgba(229, 106, 74, 0.25);
-	color: var(--color-primary);
+	color: var(--color-text-main);
 }
-.dark ::selection {
-	background-color: rgba(229, 106, 74, 0.3);
-	color: var(--color-brand-300);
-}
-
 /* iOS keyboard accent */
 input,
 textarea {
 	accent-color: var(--color-primary);
 }
 
-/* Scrollbar (custom-scrollbar utility kept for compat) */
-.custom-scrollbar::-webkit-scrollbar {
-	width: 6px;
-}
-.custom-scrollbar::-webkit-scrollbar-track {
-	background: transparent;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb {
-	background-color: rgba(156, 163, 175, 0.3);
-	border-radius: 20px;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-	background-color: var(--color-primary);
+/* Keep focus visible on controls with a custom ring. */
+:focus-visible {
+	outline: 2px solid var(--color-primary);
+	outline-offset: 2px;
 }
 
-/* Thin horizontal scrollbar - brand colored */
-.scroll-thin-x {
-	scrollbar-width: thin;
-	scrollbar-color: rgba(229, 106, 74, 0.55) transparent;
-}
-.dark .scroll-thin-x {
-	scrollbar-color: rgba(229, 106, 74, 0.55) transparent;
-}
-.scroll-thin-x::-webkit-scrollbar {
-	height: 3px;
-}
-.scroll-thin-x::-webkit-scrollbar-track {
-	background: transparent;
-}
-.scroll-thin-x::-webkit-scrollbar-thumb {
-	background: rgba(229, 106, 74, 0.55);
-	border-radius: 3px;
-}
-.dark .scroll-thin-x::-webkit-scrollbar-thumb {
-	background: rgba(229, 106, 74, 0.55);
+@layer base {
+	:where(button, [role="button"]) {
+		min-block-size: 1.5rem;
+		min-inline-size: 1.5rem;
+	}
 }
 
-/* Global thin mac-like scrollbars (overrides clunky Windows/Linux default) */
-* {
-	scrollbar-width: thin;
-	scrollbar-color: rgba(120, 120, 120, 0.35) transparent;
-}
-.dark * {
-	scrollbar-color: rgba(180, 180, 180, 0.3) transparent;
-}
-*::-webkit-scrollbar {
-	width: 8px;
-	height: 8px;
-}
-*::-webkit-scrollbar-track {
-	background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-	background-color: rgba(120, 120, 120, 0.35);
-	border-radius: 9999px;
-	border: 2px solid transparent;
-	background-clip: padding-box;
-}
-*::-webkit-scrollbar-thumb:hover {
-	background-color: rgba(120, 120, 120, 0.55);
-}
-.dark *::-webkit-scrollbar-thumb {
-	background-color: rgba(180, 180, 180, 0.3);
-}
-.dark *::-webkit-scrollbar-thumb:hover {
-	background-color: rgba(180, 180, 180, 0.5);
-}
-
-/* Reusable elevated card */
-.card-soft {
-	background-color: var(--color-surface);
-	box-shadow: var(--shadow-soft);
-	border-radius: var(--radius-brand-lg);
-}
-.card-elev {
-	background-color: var(--color-surface);
-	box-shadow: var(--shadow-elev);
-	border-radius: var(--radius-brand-lg);
-}
-
-/* Hero gradient (compat) */
-.bg-hero-gradient {
-	background: linear-gradient(
-		180deg,
-		var(--color-bg-alt) 0%,
-		var(--color-bg) 100%
-	);
-}
-
-/* macOS Vibrancy */
-.bg-vibrancy {
-	backdrop-filter: blur(20px);
-	-webkit-backdrop-filter: blur(20px);
-	background: rgba(255, 255, 255, 0.72);
-}
-.dark .bg-vibrancy {
-	background: rgba(38, 38, 38, 0.72);
-}
-
-/* macOS Traffic Lights */
-.traffic-lights {
-	display: flex;
-	gap: 8px;
-}
-.traffic-light {
-	width: 12px;
-	height: 12px;
-	border-radius: 50%;
-}
-.traffic-light.red {
-	background: #ff5f56;
-}
-.traffic-light.yellow {
-	background: #ffbd2e;
-}
-.traffic-light.green {
-	background: #27c93f;
+@media (forced-colors: active) {
+	:focus-visible {
+		outline-color: Highlight;
+	}
+	button,
+	[role="switch"] {
+		border: 1px solid ButtonText;
+	}
+	[role="switch"] > span {
+		background: ButtonText;
+	}
 }
 
 /* Disable text selection on buttons */
@@ -399,294 +284,6 @@ button:disabled,
 	cursor: not-allowed;
 }
 
-/* ============================================================
-   Animations
-   ============================================================ */
-@keyframes spin {
-	from {
-		transform: rotate(0deg);
-	}
-	to {
-		transform: rotate(360deg);
-	}
-}
-.animate-spin {
-	animation: spin 1s linear infinite;
-}
-
-@keyframes pulse {
-	0%,
-	100% {
-		opacity: 1;
-	}
-	50% {
-		opacity: 0.5;
-	}
-}
-.animate-pulse {
-	animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-@keyframes border-glow {
-	0%,
-	100% {
-		box-shadow:
-			0 0 5px rgba(229, 106, 74, 0.3),
-			0 0 10px rgba(229, 106, 74, 0.2);
-		border-color: rgba(229, 106, 74, 0.5);
-	}
-	50% {
-		box-shadow:
-			0 0 10px rgba(229, 106, 74, 0.5),
-			0 0 20px rgba(229, 106, 74, 0.3);
-		border-color: rgba(229, 106, 74, 0.8);
-	}
-}
-.animate-border-glow {
-	animation: border-glow 2s ease-in-out infinite;
-}
-
-@keyframes slideInFromRight {
-	from {
-		transform: translateX(100%);
-		opacity: 0;
-	}
-	to {
-		transform: translateX(0);
-		opacity: 1;
-	}
-}
-@keyframes fadeIn {
-	from {
-		opacity: 0;
-	}
-	to {
-		opacity: 1;
-	}
-}
-@keyframes slideInFromTop {
-	from {
-		transform: translateY(-10px);
-		opacity: 0;
-	}
-	to {
-		transform: translateY(0);
-		opacity: 1;
-	}
-}
-.slide-in-right {
-	animation: slideInFromRight 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-.fade-in {
-	animation: fadeIn 0.2s ease-out forwards;
-}
-.slide-in-top {
-	animation: slideInFromTop 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-@keyframes pulseGlow {
-	0%,
-	100% {
-		opacity: 0.4;
-		transform: scale(1);
-	}
-	50% {
-		opacity: 0.7;
-		transform: scale(1.05);
-	}
-}
-.animate-pulse-glow {
-	animation: pulseGlow 3s ease-in-out infinite;
-}
-
-/* CTA shimmer + glow pulse */
-@keyframes ctaShimmer {
-	0% {
-		transform: translateX(-120%) skewX(-20deg);
-	}
-	100% {
-		transform: translateX(220%) skewX(-20deg);
-	}
-}
-@keyframes ctaGlowPulse {
-	0%,
-	100% {
-		box-shadow:
-			0 8px 24px -8px rgba(229, 106, 74, 0.45),
-			0 0 0 0 rgba(229, 106, 74, 0.5);
-	}
-	50% {
-		box-shadow:
-			0 12px 32px -8px rgba(229, 106, 74, 0.6),
-			0 0 0 8px rgba(229, 106, 74, 0);
-	}
-}
-.btn-cta {
-	position: relative;
-	overflow: hidden;
-	isolation: isolate;
-	animation: ctaGlowPulse 2.4s ease-in-out infinite;
-}
-.btn-cta::before {
-	content: "";
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: 50%;
-	height: 100%;
-	background: linear-gradient(
-		90deg,
-		transparent,
-		rgba(255, 255, 255, 0.35),
-		transparent
-	);
-	animation: ctaShimmer 2.8s ease-in-out infinite;
-	pointer-events: none;
-	z-index: 1;
-}
-.btn-cta > * {
-	position: relative;
-	z-index: 2;
-}
-
-/* Dot Grid Background Pattern */
-.dot-grid-bg {
-	background-color: var(--color-bg);
-	background-image:
-		radial-gradient(
-			circle at 15% 20%,
-			rgba(229, 106, 74, 0.1) 0%,
-			transparent 40%
-		),
-		radial-gradient(
-			circle at 85% 80%,
-			rgba(229, 106, 74, 0.06) 0%,
-			transparent 40%
-		);
-}
-.dark .dot-grid-bg {
-	background-image:
-		radial-gradient(
-			circle at 15% 20%,
-			rgba(229, 106, 74, 0.18) 0%,
-			transparent 40%
-		),
-		radial-gradient(
-			circle at 85% 80%,
-			rgba(229, 106, 74, 0.1) 0%,
-			transparent 40%
-		);
-}
-
-/* Landing-style faint grid overlay (use absolute pos inside relative parent) */
-.landing-grid {
-	background-image:
-		linear-gradient(to right, var(--color-accent) 1px, transparent 1px),
-		linear-gradient(to bottom, var(--color-accent) 1px, transparent 1px);
-	background-size: 40px 40px;
-	opacity: 0.08;
-}
-.dark .landing-grid {
-	opacity: 0.04;
-}
-
-/* Topology: router card pulse (no flying rings) + electric edge beam */
-@keyframes topology-router-pulse {
-	0%,
-	100% {
-		transform: scale(1);
-		box-shadow:
-			0 0 8px #fde047,
-			0 0 20px color-mix(in srgb, var(--color-primary) 65%, transparent),
-			0 0 32px rgba(34, 211, 238, 0.4),
-			inset 0 0 10px rgba(253, 224, 71, 0.3);
-	}
-	50% {
-		transform: scale(1.06);
-		box-shadow:
-			0 0 14px #fef08a,
-			0 0 28px #facc15,
-			0 0 44px rgba(34, 211, 238, 0.6),
-			inset 0 0 14px rgba(255, 255, 255, 0.25);
-	}
-}
-@keyframes topology-router-icon-shake {
-	0%,
-	100% {
-		transform: rotate(0deg) scale(1);
-		filter: drop-shadow(0 0 2px #fde047);
-	}
-	25% {
-		transform: rotate(-5deg) scale(1.08);
-		filter: drop-shadow(0 0 6px #facc15);
-	}
-	75% {
-		transform: rotate(5deg) scale(1.08);
-		filter: drop-shadow(0 0 6px #22d3ee);
-	}
-}
-@keyframes topology-router-label-flicker {
-	0%,
-	100% {
-		text-shadow:
-			0 0 6px #fde047,
-			0 0 12px #22d3ee;
-	}
-	50% {
-		text-shadow:
-			0 0 10px #fff,
-			0 0 18px #facc15;
-	}
-}
-@keyframes topology-edge-dash {
-	to {
-		stroke-dashoffset: -36;
-	}
-}
-@keyframes topology-edge-flicker {
-	0%,
-	100% {
-		opacity: 0.85;
-	}
-	40% {
-		opacity: 1;
-	}
-	55% {
-		opacity: 0.55;
-	}
-	70% {
-		opacity: 1;
-	}
-}
-.topology-router-core {
-	animation: topology-router-pulse 0.75s ease-in-out infinite;
-	border-color: #fde047;
-}
-.topology-router-icon {
-	animation: topology-router-icon-shake 0.45s ease-in-out infinite;
-}
-.topology-router-label {
-	animation: topology-router-label-flicker 0.7s ease-in-out infinite;
-}
-.topology-router-badge {
-	box-shadow:
-		0 0 10px #fde047,
-		0 0 16px rgba(34, 211, 238, 0.6);
-}
-.topology-edge-kame {
-	stroke-dasharray: 8 6;
-	animation: topology-edge-dash 0.22s linear infinite;
-}
-.topology-edge-halo {
-	animation: topology-edge-flicker 0.18s steps(2) infinite;
-}
-.topology-edge-plasma {
-	stroke-dasharray: 14 10;
-	animation:
-		topology-edge-dash 0.18s linear infinite,
-		topology-edge-flicker 0.22s steps(3) infinite;
-}
-
 /* Vue Flow controls: match app theme */
 .vue-flow-controls-custom {
 	background: var(--color-surface);
@@ -697,6 +294,8 @@ button:disabled,
 }
 
 .vue-flow-controls-custom button {
+	width: 2rem;
+	height: 2rem;
 	background: var(--color-surface);
 	color: var(--color-text-main);
 	border: 0;

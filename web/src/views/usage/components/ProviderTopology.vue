@@ -2,18 +2,10 @@
 import type { Edge, EdgeTypesObject, Node, NodeTypesObject } from "@vue-flow/core";
 import { BaseEdge, getBezierPath, Handle, Panel, Position, VueFlow, type VueFlowStore } from "@vue-flow/core";
 import "@vue-flow/core/dist/style.css";
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, type PropType, ref, useTemplateRef, watch } from "vue";
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, type PropType, ref, shallowRef, useTemplateRef, watch } from "vue";
 
 import { useProviders } from "@/constants/providers";
 import { getProviderIconSrc, markProviderIconMissing } from "@/utils/providerIcon";
-
-// Force-stop FE animation if a provider stays active longer than this
-const FE_ACTIVE_TIMEOUT_MS = 60000;
-const FE_ACTIVE_TICK_MS = 1000;
-
-// Kame + electric particles along active edges
-const KAME_PARTICLE_COUNT = 6;
-const SPARK_COUNT = 5;
 
 const HANDLE_CLASS = "!bg-transparent !border-0 !w-0 !h-0";
 
@@ -36,16 +28,15 @@ const ProviderNode = defineComponent({
 		const imgError = ref(false);
 		return () => {
 			const { label, color, imageUrl, textIcon, provider } = props.data;
-            const active = activeSet.value.has(provider);
+			const active = activeSet.value.has(provider);
 			const showImg = imageUrl && !imgError.value;
 			return h(
 				"div",
 				{
 					class:
-						"flex items-center gap-2.5 px-4 py-2.5 rounded-lg border-2 transition-all duration-300 bg-bg",
+						"flex items-center gap-2.5 px-4 py-2.5 rounded-lg border-2 bg-surface",
 					style: {
 						borderColor: active ? color : "var(--color-border)",
-						boxShadow: active ? `0 0 16px ${color}40` : "none",
 						minWidth: "150px",
 					},
 				},
@@ -63,7 +54,7 @@ const ProviderNode = defineComponent({
 							showImg
 								? h("img", {
 										src: imageUrl as string,
-										alt: label,
+										alt: "",
 										class: "w-6 h-6 rounded-sm object-contain",
 										loading: "lazy",
 										decoding: "async",
@@ -78,60 +69,40 @@ const ProviderNode = defineComponent({
 					),
 					h(
 						"span",
-						{ class: "text-base font-medium truncate", style: { color: active ? color : "var(--color-text)" } },
+						{ class: "text-base font-medium truncate" },
 						label,
 					),
-					active
-						? h("span", { class: "relative flex h-2 w-2 shrink-0" }, [
-								h("span", {
-									class: "animate-ping absolute inline-flex h-full w-full rounded-full opacity-75",
-									style: { backgroundColor: color },
-								}),
-								h("span", { class: "relative inline-flex rounded-full h-2 w-2", style: { backgroundColor: color } }),
-							])
-						: null,
+					active ? h("span", { class: "text-xs font-medium text-success" }, "Active") : null,
 				],
 			);
 		};
 	},
 });
 
-// Center NineRustRouter node — pulse/glow on card only (no expanding rings)
 const RouterNode = defineComponent({
 	name: "RouterNode",
 	setup() {
 		return () => {
-            const activeCount = activeSet.value.size;
-			const powering = activeCount > 0;
+			const activeCount = activeSet.value.size;
 			return h(
 				"div",
-				{
-					class: `relative z-1 flex items-center justify-center px-5 py-3 rounded-xl border-2 min-w-32.5 ${
-						powering
-							? "topology-router-core border-yellow-300 bg-gradient-to-br from-primary/30 via-yellow-400/20 to-cyan-400/25"
-							: "border-primary bg-primary/5 shadow-md"
-					}`,
-				},
+				{ class: "relative flex items-center justify-center px-5 py-3 rounded-lg border-2 border-primary bg-surface" },
 				[
 					...HANDLE_POSITIONS.map((position, i) =>
 						h(Handle, { key: position, type: "source", position, id: HANDLE_IDS[i], class: HANDLE_CLASS }),
 					),
 					h("img", {
 						src: "/favicon.svg",
-						alt: "NineRustRouter",
-						class: `w-6 h-6 mr-2 ${powering ? "topology-router-icon" : ""}`,
+						alt: "",
+						class: "w-6 h-6 mr-2",
 						loading: "lazy",
 						decoding: "async",
 					}),
-					h(
-						"span",
-						{ class: `text-sm font-bold ${powering ? "topology-router-label text-yellow-300" : "text-primary"}` },
-						"NineRustRouter",
-					),
+					h("span", { class: "text-sm font-semibold text-primary" }, "NineRustRouter"),
 					activeCount > 0
 						? h(
 								"span",
-								{ class: "ml-2 px-1.5 py-0.5 rounded-full bg-yellow-400 text-black text-xs font-bold topology-router-badge" },
+								{ class: "ml-2 px-1.5 py-0.5 rounded-full bg-brand-700 text-white text-xs font-semibold" },
 								activeCount,
 							)
 						: null,
@@ -141,7 +112,6 @@ const RouterNode = defineComponent({
 	},
 });
 
-// Active: electric kame beam (multi-layer stroke + sparks). Idle/last/error: solid BaseEdge.
 const TopologyEdge = defineComponent({
 	name: "TopologyEdge",
 	props: {
@@ -165,94 +135,16 @@ const TopologyEdge = defineComponent({
 				targetPosition: props.targetPosition,
 			});
 			const provider = props.data.provider;
-            const isActive = activeSet.value.has(provider);
-			const filterId = `topo-electric-${props.id}`;
-
-			if (!isActive) {
-				const style = provider === errorKey.value
-                    ? { stroke: "#ef4444", strokeWidth: 2.5, opacity: 0.9 }
-                    : provider === lastKey.value
-                        ? { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.7 }
-                        : { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.3 };
-                return h(BaseEdge, { id: props.id, path: edgePath, style });
-			}
-
-			const particles = Array.from({ length: KAME_PARTICLE_COUNT }, (_, i) =>
-				h(
-					"circle",
-					{
-						key: `${props.id}-p-${i}`,
-						r: i % 2 === 0 ? 4 : 2.5,
-						fill: i % 3 === 0 ? "#fde047" : i % 3 === 1 ? "#67e8f9" : "#fff",
-						opacity: 0.95,
-						style: { filter: "drop-shadow(0 0 4px #22d3ee)" },
-					},
-					[h("animateMotion", { dur: `${0.4 + i * 0.08}s`, repeatCount: "indefinite", path: edgePath, begin: `${i * 0.09}s` })],
-				),
-			);
-
-			const sparks = Array.from({ length: SPARK_COUNT }, (_, i) =>
-				h("circle", { key: `${props.id}-s-${i}`, r: 1.8, fill: "#e0f2fe", opacity: 0 }, [
-					h("animate", {
-						attributeName: "opacity",
-						values: "0;1;0;0;1;0",
-						dur: `${0.35 + (i % 3) * 0.1}s`,
-						begin: `${i * 0.07}s`,
-						repeatCount: "indefinite",
-					}),
-					h("animateMotion", { dur: `${0.28 + i * 0.05}s`, repeatCount: "indefinite", path: edgePath, begin: `${i * 0.11}s` }),
-				]),
-			);
-
-			return h("g", { class: "topology-edge-electric" }, [
-				h("defs", [
-					h("filter", { id: filterId, x: "-40%", y: "-40%", width: "180%", height: "180%" }, [
-						h("feTurbulence", { type: "fractalNoise", baseFrequency: "0.9", numOctaves: "2", seed: "2", result: "noise" }, [
-							h("animate", {
-								attributeName: "baseFrequency",
-								values: "0.8;1.4;0.8",
-								dur: "0.25s",
-								repeatCount: "indefinite",
-							}),
-						]),
-						h("feDisplacementMap", {
-							in: "SourceGraphic",
-							in2: "noise",
-							scale: "3.5",
-							xChannelSelector: "R",
-							yChannelSelector: "G",
-						}),
-					]),
-				]),
-				h("path", {
-					d: edgePath,
-					fill: "none",
-					stroke: "#22d3ee",
-					strokeWidth: 10,
-					strokeOpacity: 0.35,
-					strokeLinecap: "round",
-					filter: `url(#${filterId})`,
-					class: "topology-edge-halo",
-				}),
-				h("path", {
-					d: edgePath,
-					fill: "none",
-					stroke: "#4ade80",
-					strokeWidth: 5,
-					strokeOpacity: 0.85,
-					strokeLinecap: "round",
-					filter: `url(#${filterId})`,
-					class: "topology-edge-plasma",
-				}),
-				h(BaseEdge, {
-					id: props.id,
-					path: edgePath,
-					style: { stroke: "#f8fafc", strokeWidth: 2.2, opacity: 1 },
-					class: "topology-edge-kame",
-				}),
-				...particles,
-				...sparks,
-			]);
+			const active = activeSet.value.has(provider);
+			const stroke = active ? "var(--color-success)"
+				: provider === errorKey.value ? "var(--color-danger)"
+				: provider === lastKey.value ? "var(--color-warning)"
+				: "var(--color-border)";
+			return h(BaseEdge, {
+				id: props.id,
+				path: edgePath,
+				style: { stroke, strokeWidth: active ? 3 : 1.5 },
+			});
 		};
 	},
 });
@@ -275,59 +167,9 @@ function getProviderConfig(providerId: string) {
 	return AI_PROVIDERS[providerId] || { color: "#6b7280", name: providerId };
 }
 
-// Serialize to stable string keys so the layout only re-runs when values change
-const activeKey = computed(() =>
-	props.activeRequests
-		.map((r) => r.provider?.toLowerCase())
-		.filter(Boolean)
-		.sort()
-		.join(","),
-);
+const activeSet = computed(() => new Set(props.activeRequests.map((r) => r.provider?.toLowerCase()).filter(Boolean)));
 const lastKey = computed(() => props.lastProvider?.toLowerCase() || "");
 const errorKey = computed(() => props.errorProvider?.toLowerCase() || "");
-
-const rawActiveSet = computed(() => new Set(activeKey.value ? activeKey.value.split(",") : []));
-
-// Track firstSeen per active provider; drop provider if running too long (BE stuck)
-const firstSeen: Record<string, number> = {};
-const tick = ref(0);
-
-function syncFirstSeen() {
-	const now = Date.now();
-	for (const p of rawActiveSet.value) {
-		if (!firstSeen[p]) firstSeen[p] = now;
-	}
-	for (const p of Object.keys(firstSeen)) {
-		if (!rawActiveSet.value.has(p)) delete firstSeen[p];
-	}
-}
-
-const activeSet = computed(() => {
-	void tick.value;
-	const now = Date.now();
-	const filtered = new Set<string>();
-	for (const p of rawActiveSet.value) {
-		const ts = firstSeen[p];
-		if (!ts || now - ts < FE_ACTIVE_TIMEOUT_MS) filtered.add(p);
-	}
-	return filtered;
-});
-
-let tickTimer: ReturnType<typeof setInterval> | null = null;
-
-function stopTick() {
-	if (tickTimer) clearInterval(tickTimer);
-	tickTimer = null;
-}
-
-function startTick() {
-	stopTick();
-	if (rawActiveSet.value.size === 0) return;
-	tickTimer = setInterval(() => {
-		syncFirstSeen();
-		tick.value += 1;
-	}, FE_ACTIVE_TICK_MS);
-}
 
 // Place N nodes evenly along an ellipse around the router center.
 function buildLayout(
@@ -363,7 +205,7 @@ function buildLayout(
 
 	providers.forEach((p, i) => {
 		const config = getProviderConfig(p.provider);
-        const provider = p.provider.toLowerCase();
+		const provider = p.provider.toLowerCase();
 		const nodeId = `provider-${p.provider}`;
 		const data: ProviderNodeData = {
 			label: (config.name !== p.provider ? config.name : null) || p.nodeName || p.name || p.provider,
@@ -425,8 +267,8 @@ const edges = computed(() => layout.value.edges);
 const nodeTypes = { provider: ProviderNode, router: RouterNode } as unknown as NodeTypesObject;
 const edgeTypes = { topology: TopologyEdge } as unknown as EdgeTypesObject;
 
-const fitOpts = { padding: 0.2, duration: 200 };
-const flow = ref<VueFlowStore | null>(null);
+const fitOpts = { padding: 0.2, duration: 0 };
+const flow = shallowRef<VueFlowStore | null>(null);
 let resizeObserver: ResizeObserver | null = null;
 let fitTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -445,8 +287,6 @@ function refit() {
 }
 
 onMounted(() => {
-	syncFirstSeen();
-	startTick();
 	const el = containerRef.value;
 	if (el) {
 		resizeObserver = new ResizeObserver(refit);
@@ -455,25 +295,16 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-	stopTick();
 	clearTimeout(fitTimer);
 	resizeObserver?.disconnect();
 });
 
 watch(() => nodes.value.length, refit);
-watch(rawActiveSet, () => {
-	syncFirstSeen();
-	startTick();
-});
 </script>
 
 <template>
   <div ref="container" class="h-80 w-full min-w-0 rounded-lg border border-border bg-surface-2/30 sm:h-120">
-    <div v-if="props.providers.length === 0" class="h-full flex items-center justify-center text-text-muted text-sm">
-      No providers connected
-    </div>
     <VueFlow
-      v-else
       :nodes="nodes"
       :edges="edges"
       :node-types="nodeTypes"

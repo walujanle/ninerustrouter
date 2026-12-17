@@ -31,7 +31,9 @@ path and links to the setup instructions. Interactive dashboard pages require Ja
 
 The same-origin `theme-init.js` script applies the theme before first paint. It
 reads the Pinia theme store's `{state:{theme}}` envelope and falls back to the
-browser preference when storage is unavailable.
+browser preference when storage is unavailable. While system mode is active, the app
+listens for colour scheme changes once. The store exposes the effective dark mode to
+the theme button and canvas charts.
 
 **`src/style.css`** holds the global stylesheet. `@import "tailwindcss" source("../")` sets the Tailwind scan base to `web/`. Getting this wrong produces an empty utility sheet and a completely unstyled app **that still builds successfully**. Silent failure, high blast radius.
 
@@ -63,12 +65,22 @@ The wrapper provides shared GETs, request timeouts and consistent error handling
 - **The browser revalidates the static registry using an ETag.** Pinia holds one raw registry snapshot
   for dashboard pages in the current document. The session endpoint uses `no-store`.
 
-The dashboard shares one sidebar across screen sizes. The usage route loads its Overview and Logs
-tabs on demand. Overview closes its SSE connection on exit and aborts old queries when the reporting
-period changes. Live events carry activity, recent requests, the last error and
-pending counts. Usage tables sort by group totals, and activity styling can
-update without rebuilding the topology layout. Logs allow one poll at a time, pause scheduled polls while the tab is hidden, and
-abort a pending request on exit. OAuth poll timers, ports and listeners follow the open modal.
+## Requests and background work
+
+The endpoint view creates a Default Key only when the initial key request returns a valid,
+empty list. A failed request shows Retry. Retrying only reads the list. The model picker
+loads on demand and cancels its lookups on close.
+
+`usePageVisible` tracks document visibility. Usage Overview and Console Log close their
+event streams when hidden or unmounted. On return, the usage stream supplies a current
+snapshot. Overview retains the live fields separately from the selected period's totals.
+The timestamp clock runs only while recent requests are visible. The topology loads when
+there are providers to display, and activity changes reuse the layout.
+
+The Logs tab polls only while enabled and visible. Quota Tracker uses one minute-long
+refresh interval while visible and enabled. Changing the page or filters cancels the old
+page's requests. Only the refresh preference needs browser storage for this feature.
+OAuth poll timers, ports and listeners follow the open modal.
 
 ## Overlay stack (`src/utils/overlayStack.ts`)
 
@@ -105,20 +117,27 @@ both.
 
 A catch-all `/:pathMatch(.*)*` renders the not-found view.
 
-Two layout slots: a `DashboardLayout` wrapper for `/dashboard/*` children, a bare layout for `/landing`, `/login`, `/callback`. The `basic-chat` route gets `flex`/`h-full`/no padding from a route-name check in `DashboardLayout`; everything else gets `max-w-7xl p-6 lg:p-10`.
+`DashboardLayout` shares one sidebar between desktop navigation and the mobile drawer.
+Navigation returns scroll and focus to the main content. Basic Chat fills the available
+height and scrolls its messages independently. Other dashboard pages use a centred,
+width-limited content area with responsive padding. Public pages have a bare layout.
 
 The media-providers tree serves the four kinds in `MEDIA_PROVIDER_KINDS`: `embedding` and `systemone` have their own listing pages, `webSearch` and `webFetch` share the combined `/web` page, and every kind has a detail page and a combo editor. The `agent skills` markdown is served by the app at `GET /api/skills/{id}/SKILL.md` (`routes/skills.rs`), and the copy link is built from `window.location.origin`.
 
-## Large views
+## Large data sets
 
-Six views carry most of the frontend complexity; budget accordingly before touching them.
+- `groupUsage.ts` sorts the complete set by group totals before `UsageTable.vue` filters
+  group names and paginates them in sets of 50. Expanded detail rows stay with their group.
+  The cost columns sort by the amounts displayed. Component costs are estimates based on
+  token shares. The total cost comes from the API.
 
-- `views/ProviderDetailPage.vue`: 1,657 lines, 7 distinct modal components, model-caps resolution.
-- `views/usage/components/ProviderLimits/ProviderLimitsPanel.vue` + `utils.ts`: 1,377 + 571 lines.
-- `views/ProxyPoolsPage.vue`: 1,335 lines. Status filter and shift-click bulk selection live in `src/utils/proxyPoolSelection.ts` so bulk actions never touch a filtered-out row.
-- `views/BasicChatPage.vue`: 1,155 lines.
-- `components/UsageStats.vue`: 552 lines, one SSE stream (`/api/usage/stream`), plus the `TimeAgo` component that confines its 1-second re-render to the timestamp span so per-event updates do not jank the page.
-- `views/usage/components/ProviderTopology.vue`: 509 lines of graph layout.
+- `BasicChatPage.vue` reads streaming replies through `src/utils/chatStream.ts`. It saves
+  history when a send starts and finishes, including a stop or page exit. Draft changes
+  use separate storage. Streaming deltas update the visible reply in memory.
+- `PricingModal.vue` renders the selected provider's editable rows. Changing providers
+  preserves pending edits. Save submits the complete pricing data.
+- `ProxyPoolsPage.vue` delegates selection to `src/utils/proxyPoolSelection.ts` so bulk
+  actions only affect visible pools.
 
 ## Client-side constants coupling
 
@@ -153,7 +172,7 @@ dashboard navigation.
 
 `web/public/` holds `favicon.svg`, `icons/` (PWA icons), `fonts/` (self-hosted Geist and JetBrains Mono) and a `providers/` tree of PNGs — one per shipped provider, plus the shared refs `claude`, `codex`, `hermes`, `ollama` and the compatibility badges `oai-r`, `oai-cc`, `anthropic-m`. A provider with no PNG is not a bug: `providerIcon.ts` caches the 404 and `ProviderIcon.vue` renders an initial badge, so a provider added later still renders.
 
-**The logo is four files and they are not interchangeable.** `src/assets/logo.svg` is the master mark (512 box, transparent, gradient). `icons/icon-192.svg` and `icon-512.svg` carry the same geometry on a `#0a0a0a` badge. `favicon.svg` is a deliberate small-size variant: the terminal dots are dropped and the stroke thickened, because at 16px the dots fill the fork's counters and the mark renders as a solid blob. `components/BrandMark.vue` is the inline, `currentColor` copy used by the sidebar, the landing nav/footer/flow animation and the how-it-works step, so it takes the colour of whatever tile it sits in. There is no `<text>` in any of them — a font glyph renders differently per platform. Do not "sync" the favicon to the master; that re-breaks the 16px render.
+**The logo is four files and they are not interchangeable.** `src/assets/logo.svg` is the master mark (512 box, transparent, gradient). `icons/icon-192.svg` and `icon-512.svg` carry the same geometry on a `#0a0a0a` badge. `favicon.svg` is a deliberate small-size variant: the terminal dots are dropped and the stroke thickened, because at 16px the dots fill the fork's counters and the mark renders as a solid blob. `components/BrandMark.vue` is the inline, `currentColor` copy used by the sidebar, the landing page and the how-it-works step, so it takes the colour of whatever tile it sits in. There is no `<text>` in any of them — a font glyph renders differently per platform. Do not "sync" the favicon to the master; that re-breaks the 16px render.
 
 `src/utils/providerIcon.ts` resolves `/providers/{id}.png` from a normalised provider id and remembers a 404 for the rest of the session, so a missing icon does not re-request on every mount. `ProviderIcon.vue` calls it and renders a text fallback when the file is absent.
 
@@ -164,8 +183,10 @@ fall back to `index.html`, and missing bundles under `assets/` return 404. Hashe
 immutable and most unhashed files get a day. The shell and its theme script
 revalidate with an ETag. Embedded file responses share the binary's static bytes.
 The shell serves a Content Security Policy that limits scripts, fonts, and API
-requests to the same origin. It permits inline styles for Vue and chart layout,
-and allows HTTPS, data, and blob images. Vite's development server has its own
+requests to the same origin. It blocks base URL overrides and inline script handlers.
+`style-src-elem 'self'` limits stylesheet sources in supporting browsers while `style-src`
+permits inline style attributes for Vue and chart layout. HTTPS, data, and blob images
+remain available. Vite's development server has its own
 headers and does not enforce the production policy.
 
 The dashboard asks crawlers to stay out. `public/robots.txt` requests that

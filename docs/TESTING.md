@@ -114,4 +114,15 @@ No such test ships today; the executor tests use local inputs.
 ## Coverage gaps
 
 - The frontend unit suite (`web/test/*.test.ts`) runs via `npm test` in Node's built-in test runner. `npm run build` checks the Vue app and Vite config with TypeScript 7.1 RC before running Biome and Vite. Browser interactions and the production CSP need a browser check against the Rust server.
+  - Use an isolated data directory. Check phone and desktop sizes, both themes, keyboard focus in
+    the navigation drawer and nested dialogs, and the browser console for CSP violations. Include
+    populated quota and usage tables. Wide tables should scroll within their own panels.
+  - Switch between Usage, Console Log, Quota Tracker and Endpoint. Check that streams close on
+    exit and scheduled refreshes pause in hidden tabs. Stop a streaming chat reply and verify the
+    partial message survives navigation. A failed key-list request must never provision a key.
+  - With more than 50 model groups, verify that the Usage table can find a group on a later
+    page, expand it with the keyboard and sort all groups by total cost. Test an unavailable
+    reporting period and confirm that the previous totals disappear.
+  - In the pricing editor, enter fractional rates across two providers before saving. Check
+    that an unsuccessful reset shows an error and keeps the pending edits.
 - The DB round trip and the differential harness are not automated. The DB tests use in-memory SQLite, so opening a real shared file from two processes stays a manual check.

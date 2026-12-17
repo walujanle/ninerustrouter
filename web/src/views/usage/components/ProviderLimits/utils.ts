@@ -41,7 +41,7 @@ export interface QuotaEntry {
 	quotas: QuotaRow[];
 	plan?: string | null;
 	message?: string | null;
-	raw?: Record<string, any>;
+	resetCredits?: { availableCount?: number };
 }
 
 export type QuotaData = Record<string, QuotaEntry>;
@@ -65,7 +65,6 @@ export interface EmptyState {
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
-export const QUOTA_CACHE_KEY = "quotaCacheData";
 export const REFRESH_INTERVAL_MS = 60000;
 export const DEPLETED_QUOTA_THRESHOLD = 5;
 export const AUTO_REFRESH_STORAGE_KEY = "quotaAutoRefresh";
@@ -293,34 +292,6 @@ export async function reconcileConnectionsPage(
 	targetPage: number,
 ): Promise<Connection[]> {
 	return await fetchConnections(targetPage);
-}
-
-export function getQuotaCache(): Record<string, any> {
-	if (typeof window === "undefined") return {};
-	try {
-		const cached = window.localStorage.getItem(QUOTA_CACHE_KEY);
-		return cached ? JSON.parse(cached) : {};
-	} catch (error) {
-		console.error("Error reading quota cache:", error);
-		return {};
-	}
-}
-
-export function setQuotaCache(
-	connectionId: string,
-	quotaEntry: Record<string, any>,
-): void {
-	if (typeof window === "undefined") return;
-	try {
-		const cache = getQuotaCache();
-		cache[connectionId] = {
-			...quotaEntry,
-			cachedAt: new Date().toISOString(),
-		};
-		window.localStorage.setItem(QUOTA_CACHE_KEY, JSON.stringify(cache));
-	} catch (error) {
-		console.error("Error writing quota cache:", error);
-	}
 }
 
 /**

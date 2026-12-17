@@ -284,7 +284,7 @@ async function handleTest() {
             <p class="text-sm font-medium">Round Robin</p>
             <p class="text-xs text-text-muted">Rotate providers across requests instead of strict fallback order.</p>
           </div>
-          <Toggle :model-value="roundRobin" @update:model-value="handleToggleRoundRobin" />
+          <Toggle aria-label="Round-robin model selection" :model-value="roundRobin" @update:model-value="handleToggleRoundRobin" />
         </div>
       </div>
     </Card>

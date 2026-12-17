@@ -26,10 +26,6 @@ const router = useRouter();
 
 const period = ref("today");
 
-function setPeriod(value: string) {
-	period.value = value;
-}
-
 const activeTab = computed(() => {
 	const tab = route.query.tab as string | undefined;
 	return tab && ["overview", "logs"].includes(tab) ? tab : "overview";
@@ -62,7 +58,7 @@ function handleTabChange(value: string) {
       />
     </div>
 
-    <UsageStats v-if="activeTab === 'overview'" :period="period" :set-period="setPeriod" hide-period-selector />
+    <UsageStats v-if="activeTab === 'overview'" :period="period" />
     <RequestLogger v-else-if="activeTab === 'logs'" />
   </div>
 </template>

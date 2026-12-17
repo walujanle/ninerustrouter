@@ -142,7 +142,7 @@ onMounted(async () => {
             git/grep/ls/tree/logs → 60-90% fewer input tokens
           </p>
         </div>
-        <Toggle
+        <Toggle aria-label="RTK"
           :model-value="rtkEnabled"
           @update:model-value="handleRtkEnabled"
         />
@@ -175,7 +175,7 @@ onMounted(async () => {
                 :class="[
                   'px-3 py-1.5 rounded text-xs font-medium border transition-colors',
                   cavemanLevel === lvl.id
-                    ? 'bg-primary text-white border-primary'
+                    ? 'bg-brand-700 text-white border-primary'
                     : 'bg-transparent border-border text-text-muted hover:bg-surface-2',
                 ]"
                 @click="handleCavemanLevel(lvl.id)"
@@ -187,7 +187,7 @@ onMounted(async () => {
               {{ CAVEMAN_LEVELS.find((lvl) => lvl.id === cavemanLevel)?.desc }}
             </p>
           </div>
-          <Toggle
+          <Toggle aria-label="Caveman"
             :model-value="cavemanEnabled"
             @update:model-value="handleCavemanEnabled"
           />
@@ -221,7 +221,7 @@ onMounted(async () => {
                 :class="[
                   'px-3 py-1.5 rounded text-xs font-medium border transition-colors',
                   ponytailLevel === lvl.id
-                    ? 'bg-primary text-white border-primary'
+                    ? 'bg-brand-700 text-white border-primary'
                     : 'bg-transparent border-border text-text-muted hover:bg-surface-2',
                 ]"
                 @click="handlePonytailLevel(lvl.id)"
@@ -233,7 +233,7 @@ onMounted(async () => {
               {{ PONYTAIL_LEVELS.find((lvl) => lvl.id === ponytailLevel)?.desc }}
             </p>
           </div>
-          <Toggle
+          <Toggle aria-label="Ponytail"
             :model-value="ponytailEnabled"
             @update:model-value="handlePonytailEnabled"
           />
@@ -246,7 +246,7 @@ onMounted(async () => {
             Appends your own instruction to every request, independently of the savers above
           </p>
         </div>
-        <Toggle
+        <Toggle aria-label="Custom prompt"
           :model-value="customPromptEnabled"
           @update:model-value="handleCustomPromptEnabled"
         />

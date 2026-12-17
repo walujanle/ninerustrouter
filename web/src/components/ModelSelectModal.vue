@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 import CapacityBadges from "@/components/ui/CapacityBadges.vue";
 import ProviderIcon from "@/components/ui/ProviderIcon.vue";
@@ -74,7 +74,6 @@ const NO_AUTH_PROVIDER_IDS = Object.keys(FREE_PROVIDERS).filter((id) => FREE_PRO
 
 const searchQuery = ref("");
 const fetchedConnections = ref<ActiveProvider[] | null>(null);
-let connectionsAbort: AbortController | null = null;
 const combos = ref<Array<Record<string, any>>>([]);
 const providerNodes = ref<Array<Record<string, any>>>([]);
 const customModels = ref<Array<Record<string, any>>>([]);
@@ -86,91 +85,31 @@ const disabledModels = ref<Record<string, string[]>>({});
  * another tab would not appear. On failure the prop stays authoritative rather
  * than blanking the picker.
  */
-async function fetchConnections() {
-	connectionsAbort?.abort();
-	const controller = new AbortController();
-	connectionsAbort = controller;
-	try {
-		const data = (await get("/api/providers", {
-			signal: controller.signal,
-		})) as { connections?: ActiveProvider[] };
-		fetchedConnections.value = data?.connections || [];
-	} catch (error) {
-		if (controller.signal.aborted) return;
-		console.error("Error fetching providers in ModelSelectModal:", error);
-		fetchedConnections.value = null;
-	}
-}
-
-async function fetchCombos() {
-	try {
-		const res = await fetch("/api/combos");
-		if (!res.ok) throw new Error(`Failed to fetch combos: ${res.status}`);
-		const data = await res.json();
-		combos.value = data.combos || [];
-	} catch (error) {
-		console.error("Error fetching combos:", error);
-		combos.value = [];
-	}
-}
-
-async function fetchProviderNodes() {
-	try {
-		const res = await fetch("/api/provider-nodes");
-		if (!res.ok) throw new Error(`Failed to fetch provider nodes: ${res.status}`);
-		const data = await res.json();
-		providerNodes.value = data.nodes || [];
-	} catch (error) {
-		console.error("Error fetching provider nodes:", error);
-		providerNodes.value = [];
-	}
-}
-
-async function fetchCustomModels() {
-	try {
-		const res = await fetch("/api/models/custom");
-		if (!res.ok) throw new Error(`Failed to fetch custom models: ${res.status}`);
-		const data = await res.json();
-		customModels.value = data.models || [];
-	} catch (error) {
-		console.error("Error fetching custom models:", error);
-		customModels.value = [];
-	}
-}
-
-async function fetchDisabledModels() {
-	try {
-		const res = await fetch("/api/models/disabled");
-		if (!res.ok) throw new Error(`Failed to fetch disabled models: ${res.status}`);
-		const data = await res.json();
-		disabledModels.value = data.disabled || {};
-	} catch (error) {
-		console.error("Error fetching disabled models:", error);
-		disabledModels.value = {};
-	}
-}
-
 watch(
 	() => props.isOpen,
-	(open) => {
-		if (!open) {
-			connectionsAbort?.abort();
-			connectionsAbort = null;
-			return;
+	(open, _, onCleanup) => {
+		if (!open) return;
+		const controller = new AbortController();
+		const { signal } = controller;
+		onCleanup(() => controller.abort());
+
+		async function load(url: string, assign: (data: Record<string, any>) => void) {
+			try {
+				const data = await get(url, { signal }) as Record<string, any>;
+				if (!signal.aborted) assign(data ?? {});
+			} catch {
+				if (!signal.aborted) assign({});
+			}
 		}
-		fetchConnections();
-		fetchCombos();
-		fetchProviderNodes();
-		fetchCustomModels();
-		fetchDisabledModels();
+
+		void load("/api/providers", (data) => { fetchedConnections.value = data.connections ?? null; });
+		void load("/api/combos", (data) => { combos.value = data.combos ?? []; });
+		void load("/api/provider-nodes", (data) => { providerNodes.value = data.nodes ?? []; });
+		void load("/api/models/custom", (data) => { customModels.value = data.models ?? []; });
+		void load("/api/models/disabled", (data) => { disabledModels.value = data.disabled ?? {}; });
 	},
 	{ immediate: true },
 );
-
-onBeforeUnmount(() => {
-	connectionsAbort?.abort();
-	connectionsAbort = null;
-});
 
 const allProviders = computed(() => ({
 	...OAUTH_PROVIDERS,
@@ -610,11 +549,11 @@ function handleClose() {
 </script>
 
 <template>
-  <Modal :is-open="props.isOpen" :title="props.title" :size="props.size" class-name="p-4!" @close="handleClose">
+  <Modal :is-open="props.isOpen" :title="props.title" :size="props.size" @close="handleClose">
     <!-- Info bar -->
     <div class="flex items-center gap-2 mb-3 px-2.5 py-2 bg-primary/8 border border-primary/20 rounded-lg text-xs text-text-muted">
       <AppIcon name="info" class="text-primary shrink-0" style="font-size: 14px" />
-      <span>Click to add, click again to remove. Changes are saved automatically.</span>
+      <span>Select a model to add it. Select it again to remove it.</span>
     </div>
 
     <!-- Search - compact -->
@@ -626,7 +565,7 @@ function handleClose() {
           type="text"
           placeholder="Search models or combos. Use !term to exclude, /regex/ for patterns"
           aria-label="Search models and combos"
-          class="w-full pl-8 pr-20 py-1.5 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
+          class="w-full pl-8 pr-20 py-2 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
         />
         <div class="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
           <span
@@ -696,9 +635,9 @@ function handleClose() {
               px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer flex items-center gap-1
               ${
 								props.selectedModel === combo.name
-									? 'bg-primary text-white border-primary'
+									? 'bg-brand-700 text-white border-primary'
 									: props.addedModelValues.includes(combo.name)
-										? 'bg-primary border-primary text-white hover:bg-primary-hover'
+										? 'bg-brand-700 border-brand-700 text-white hover:bg-brand-800'
 										: 'bg-surface border-border text-text-main hover:border-primary/50 hover:bg-primary/5'
 							}
             `"
@@ -742,9 +681,9 @@ function handleClose() {
 								model.isPlaceholder
 									? 'border-dashed border-border text-text-muted hover:border-primary/50 hover:text-primary bg-surface italic'
 									: props.selectedModel === model.value
-										? 'bg-primary text-white border-primary'
+										? 'bg-brand-700 text-white border-primary'
 										: props.addedModelValues.includes(model.value)
-											? 'bg-primary border-primary text-white hover:bg-primary-hover'
+											? 'bg-brand-700 border-brand-700 text-white hover:bg-brand-800'
 											: 'bg-surface border-border text-text-main hover:border-primary/50 hover:bg-primary/5'
 							}
             `"

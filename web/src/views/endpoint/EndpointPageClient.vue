@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import ModelSelectModal from "@/components/ModelSelectModal.vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import CardSkeleton from "@/components/ui/CardSkeleton.vue";
 import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Button from "@/components/ui/UiButton.vue";
@@ -9,8 +8,9 @@ import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import { useNotificationStore } from "@/stores/notification";
 import { useSettingsStore } from "@/stores/settings";
-import EndpointRow from "./components/EndpointRow.vue";
+import { del, get, post, put } from "@/utils/api";
 import SecurityWarning from "./components/SecurityWarning.vue";
 
 interface KeyAccess {
@@ -34,6 +34,8 @@ interface ConfirmState {
 	onConfirm: () => void;
 }
 
+const ModelSelectModal = defineAsyncComponent(() => import("@/components/ModelSelectModal.vue"));
+const notify = useNotificationStore();
 const settingsStore = useSettingsStore();
 const { copied, copy } = useCopyToClipboard();
 
@@ -48,90 +50,61 @@ const accessKeyId = ref<string | null>(null);
 const accessAllow = ref<string[]>([]);
 const showAccessPicker = ref(false);
 
-const requireApiKey = ref(false);
-const requireLogin = ref(true);
-const hasPassword = ref(true);
+const requireApiKey = computed(() => settingsStore.settings?.requireApiKey === true);
+const updatingSettings = ref(false);
+const creating = ref(false);
+const failed = ref(false);
+const visibleKeys = ref(new Set<string>());
+const isRemoteHost = !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+const baseUrl = `${window.location.origin}/v1`;
+const requests = new AbortController();
+const { signal } = requests;
 
-// API key visibility toggle state
-const visibleKeys = ref<Set<string>>(new Set());
+async function fetchKeys() {
+	const data = await get("/api/keys", { signal, cache: "no-store" }) as { keys?: ApiKey[] } | null;
+	if (!Array.isArray(data?.keys)) throw new Error("Invalid key list");
+	return data.keys;
+}
 
-// Client-side local/remote detection (UI hint only, not a security gate)
-const isRemoteHost = ref(false);
-
-const baseUrl = ref("/v1");
-
-async function fetchData() {
+async function loadKeys(provision = false) {
+	failed.value = false;
+	loading.value = true;
 	try {
-		const fetchKeys = async (): Promise<ApiKey[]> => {
-			const res = await fetch("/api/keys");
-			if (!res.ok) return [];
-			const data = await res.json();
-			return data.keys || [];
-		};
-
-		let existing = await fetchKeys();
-		// Auto-provision a default key for first-time users so the endpoint works out of the box.
-		if (existing.length === 0) {
-			try {
-				const createRes = await fetch("/api/keys", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ name: "Default Key" }),
-				});
-				if (createRes.ok) existing = await fetchKeys();
-			} catch {
-				/* fall through to empty render */
-			}
+		const existing = await fetchKeys();
+		// Provision only on a confirmed empty first load, never on a failed read or retry.
+		if (provision && existing.length === 0 && !signal.aborted) {
+			await post("/api/keys", { name: "Default Key" }, { signal });
+			keys.value = await fetchKeys();
+		} else {
+			keys.value = existing;
 		}
-		keys.value = existing;
-	} catch (error) {
-		console.log("Error fetching data:", error);
+	} catch {
+		if (!signal.aborted) failed.value = true;
 	} finally {
 		loading.value = false;
 	}
 }
 
-async function loadSettings() {
-	try {
-		const settingsData = await settingsStore.fetchSettings();
-		if (settingsData) {
-			requireApiKey.value = settingsData.requireApiKey || false;
-			requireLogin.value = settingsData.requireLogin !== false;
-			hasPassword.value = settingsData.hasPassword || false;
-		}
-	} catch (error) {
-		console.log("Error loading settings:", error);
-	}
-}
-
 async function handleRequireApiKey(value: boolean) {
-	try {
-		const updated = await settingsStore.patchSettings({ requireApiKey: value });
-		if (updated) requireApiKey.value = value;
-	} catch (error) {
-		console.log("Error updating requireApiKey:", error);
-	}
+	updatingSettings.value = true;
+	const updated = await settingsStore.patchSettings({ requireApiKey: value });
+	updatingSettings.value = false;
+	if (!updated) notify.error("Could not change the API key requirement.");
 }
 
 async function handleCreateKey() {
-	if (!newKeyName.value.trim()) return;
-
+	const name = newKeyName.value.trim();
+	if (!name || creating.value) return;
+	creating.value = true;
 	try {
-		const res = await fetch("/api/keys", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ name: newKeyName.value }),
-		});
-		const data = await res.json();
-
-		if (res.ok) {
-			createdKey.value = data.key;
-			await fetchData();
-			newKeyName.value = "";
-			showAddModal.value = false;
-		}
-	} catch (error) {
-		console.log("Error creating key:", error);
+		const data = await post("/api/keys", { name }, { signal }) as { key: string };
+		closeAddModal();
+		createdKey.value = data.key;
+		await loadKeys();
+	} catch {
+		if (!signal.aborted) notify.error("Could not create the key. Check the key list before retrying.");
+	} finally {
+		creating.value = false;
 	}
 }
 
@@ -142,15 +115,11 @@ function handleDeleteKey(id: string) {
 		onConfirm: async () => {
 			confirmState.value = null;
 			try {
-				const res = await fetch(`/api/keys/${id}`, { method: "DELETE" });
-				if (res.ok) {
-					keys.value = keys.value.filter((k) => k.id !== id);
-					const next = new Set(visibleKeys.value);
-					next.delete(id);
-					visibleKeys.value = next;
-				}
-			} catch (error) {
-				console.log("Error deleting key:", error);
+				await del(`/api/keys/${encodeURIComponent(id)}`, { signal });
+				keys.value = keys.value.filter((k) => k.id !== id);
+				visibleKeys.value.delete(id);
+			} catch {
+				if (!signal.aborted) notify.error("Could not delete the API key.");
 			}
 		},
 	};
@@ -158,25 +127,16 @@ function handleDeleteKey(id: string) {
 
 async function handleToggleKey(id: string, isActive: boolean) {
 	try {
-		const res = await fetch(`/api/keys/${id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ isActive }),
-		});
-		if (res.ok) {
-			keys.value = keys.value.map((k) => (k.id === id ? { ...k, isActive } : k));
-		}
-	} catch (error) {
-		console.log("Error toggling key:", error);
+		await put(`/api/keys/${encodeURIComponent(id)}`, { isActive }, { signal });
+		const key = keys.value.find((k) => k.id === id);
+		if (key) key.isActive = isActive;
+	} catch {
+		if (!signal.aborted) notify.error("Could not update the API key.");
 	}
 }
 
-function handleKeyToggleValue(key: ApiKey, checked: boolean) {
-	handleKeyToggle(key, checked);
-}
-
 function handleKeyToggle(key: ApiKey, checked: boolean) {
-	if (key.isActive && !checked) {
+	if (key.isActive !== false && !checked) {
 		confirmState.value = {
 			title: "Pause API Key",
 			message: `Pause API key "${key.name}"?\n\nThis key will stop working immediately but can be resumed later.`,
@@ -214,22 +174,12 @@ async function saveAccess(restricted: boolean) {
 		allow: restricted ? accessAllow.value : [],
 	};
 	try {
-		const res = await fetch(`/api/keys/${id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ access }),
-		});
-		const data = await res.json().catch(() => ({}));
-		if (!res.ok) {
-			console.log("Error saving key access:", data?.error);
-			return;
-		}
-		keys.value = keys.value.map((k) =>
-			k.id === id ? { ...k, access: data?.key?.access ?? access } : k,
-		);
+		const data = await put(`/api/keys/${encodeURIComponent(id)}`, { access }, { signal }) as { key: ApiKey };
+		const key = keys.value.find((k) => k.id === id);
+		if (key) key.access = data.key.access ?? access;
 		closeAccessModal();
-	} catch (error) {
-		console.log("Error saving key access:", error);
+	} catch {
+		if (!signal.aborted) notify.error("Could not save the access restrictions.");
 	}
 }
 
@@ -259,16 +209,12 @@ function handleAccessDeselectBatch(models: any[]) {
 	accessAllow.value = accessAllow.value.filter((entry) => !removed.has(entry));
 }
 
-function maskKey(fullKey: string): string {
-	if (!fullKey || fullKey.length <= 10) return fullKey || "";
-	return fullKey.slice(0, 6) + "•".repeat(fullKey.length - 10) + fullKey.slice(-4);
+function maskKey(key: string): string {
+	return key.length > 10 ? `${key.slice(0, 3)}••••••••${key.slice(-4)}` : "••••••••";
 }
 
 function toggleKeyVisibility(keyId: string) {
-	const next = new Set(visibleKeys.value);
-	if (next.has(keyId)) next.delete(keyId);
-	else next.add(keyId);
-	visibleKeys.value = next;
+	if (!visibleKeys.value.delete(keyId)) visibleKeys.value.add(keyId);
 }
 
 function closeAddModal() {
@@ -285,242 +231,206 @@ function handleConfirm() {
 }
 
 onMounted(() => {
-	if (typeof window !== "undefined") {
-		isRemoteHost.value = !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
-		baseUrl.value = `${window.location.origin}/v1`;
-	}
-	fetchData();
-	loadSettings();
+	loadKeys(true);
+	settingsStore.fetchSettings();
 });
+onBeforeUnmount(() => requests.abort());
 </script>
 
 <template>
-  <div class="flex flex-col gap-8">
-    <template v-if="loading">
-      <CardSkeleton />
-      <CardSkeleton />
-    </template>
+  <div class="mx-auto flex max-w-5xl flex-col gap-5">
+    <Card>
+      <h2 class="mb-3 font-semibold">API base URL</h2>
+      <div class="flex items-center gap-2 rounded-lg border border-border bg-bg py-1 pl-3 pr-1">
+        <code class="min-w-0 flex-1 select-all wrap-anywhere text-xs sm:text-sm">{{ baseUrl }}</code>
+        <Button
+          variant="ghost"
+          class-name="shrink-0 px-2!"
+          :icon="copied === 'local_url' ? 'check' : 'content_copy'"
+          aria-label="Copy API base URL"
+          @click="copy(baseUrl, 'local_url')"
+        >
+          <span class="hidden sm:inline">{{ copied === 'local_url' ? 'Copied' : 'Copy' }}</span>
+        </Button>
+      </div>
+    </Card>
 
-    <template v-else>
-      <!-- Endpoint Card -->
-      <Card>
-        <h2 class="text-lg font-semibold mb-4 flex items-center gap-2">
-          <AppIcon name="api" class="text-primary" />
-          API Endpoint
-        </h2>
-
-        <!-- Endpoint rows -->
-        <div class="flex flex-col gap-2">
-          <!-- Local -->
-          <EndpointRow
-            label="Local"
-            :url="baseUrl"
-            copy-id="local_url"
-            :copied="copied"
-            @copy="copy"
-          />
+    <Card id="require-api-key">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="font-semibold">API keys</h2>
+        <Button icon="add" :disabled="loading || failed" @click="showAddModal = true">Create key</Button>
+      </div>
+      <div class="my-4 flex items-center justify-between gap-4 border-b border-border pb-4">
+        <div>
+          <p class="text-sm font-medium">Require API key</p>
+          <p class="mt-1 text-sm text-text-muted">Reject requests without a valid key.</p>
         </div>
-      </Card>
+        <Toggle v-if="settingsStore.settings" aria-label="Require API key" :disabled="updatingSettings" :model-value="requireApiKey" @update:model-value="handleRequireApiKey" />
+        <Button v-else-if="settingsStore.error" variant="outline" @click="settingsStore.fetchSettings()">Retry settings</Button>
+      </div>
+      <div v-if="settingsStore.settings && isRemoteHost && !requireApiKey" class="mb-4 -mt-2">
+        <SecurityWarning message="Endpoint is exposed without an API key." />
+      </div>
 
-      <!-- API Keys -->
-      <Card id="require-api-key">
-        <div class="flex items-center justify-between mb-4">
-          <h2 class="text-lg font-semibold flex items-center gap-2">
-            <AppIcon name="vpn_key" class="text-primary" />
-            API Keys
-          </h2>
-          <Button icon="add" @click="showAddModal = true">Create Key</Button>
-        </div>
-
-        <div class="flex items-center justify-between pb-4 mb-4 border-b border-border">
-          <div>
-            <p class="font-medium">Require API key</p>
-            <p class="text-sm text-text-muted">Requests without a valid key will be rejected</p>
-          </div>
-          <Toggle :model-value="requireApiKey" @update:model-value="handleRequireApiKey" />
-        </div>
-
-        <div v-if="isRemoteHost && !requireApiKey" class="mb-4 -mt-2">
-          <SecurityWarning message="Endpoint is exposed without an API key." />
-        </div>
-
-        <div v-if="keys.length === 0" class="text-center py-12">
-          <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 text-primary mb-4">
-            <AppIcon name="vpn_key" class="text-[32px]" />
-          </div>
-          <p class="text-text-main font-medium mb-1">No API keys yet</p>
-          <p class="text-sm text-text-muted mb-4">Create your first API key to get started</p>
-          <Button icon="add" @click="showAddModal = true">Create Key</Button>
-        </div>
-
-        <div v-else class="flex flex-col">
-          <div
-            v-for="apiKey in keys"
-            :key="apiKey.id"
-            class="group flex items-center justify-between py-3 border-b border-black/3 dark:border-white/3 last:border-b-0"
-            :class="apiKey.isActive === false ? 'opacity-60' : ''"
-          >
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium">{{ apiKey.name }}</p>
-              <div class="flex items-center gap-2 mt-1">
-                <code class="text-xs text-text-muted font-mono">{{ visibleKeys.has(apiKey.id) ? apiKey.key : maskKey(apiKey.key) }}</code>
-                <button
-                  type="button"
-                  class="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                  :title="visibleKeys.has(apiKey.id) ? 'Hide key' : 'Show key'"
-                  @click="toggleKeyVisibility(apiKey.id)"
-                >
-                  <AppIcon :name="visibleKeys.has(apiKey.id) ? 'visibility_off' : 'visibility'" class="text-[14px]" />
-                </button>
-                <button
-                  type="button"
-                  :aria-label="copied === apiKey.id ? 'Copied' : 'Copy API key'"
-                  :title="copied === apiKey.id ? 'Copied' : 'Copy API key'"
-                  class="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                  @click="copy(apiKey.key, apiKey.id)"
-                >
-                  <AppIcon :name="copied === apiKey.id ? 'check' : 'content_copy'" class="text-[14px]" />
-                </button>
-              </div>
-              <p class="text-xs text-text-muted mt-1">
-                Created {{ new Date(apiKey.createdAt).toLocaleDateString("en-US") }}
-              </p>
-              <p v-if="apiKey.isActive === false" class="text-xs text-orange-500 mt-1">Paused</p>
-              <div class="mt-1.5 flex flex-wrap items-center gap-1">
-                <span
-                  v-if="apiKey.access?.restricted"
-                  class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
-                  :title="apiKey.access.allow.join(', ') || 'No models allowed'"
-                >
-                  Restricted · {{ apiKey.access.allow.length }}
-                </span>
-                <button
-                  type="button"
-                  class="rounded border border-border px-1.5 py-0.5 text-[10px] text-text-muted hover:border-primary/50 hover:text-primary"
-                  @click="openAccessModal(apiKey)"
-                >
-                  {{ apiKey.access?.restricted ? "Edit access" : "Restrict access" }}
-                </button>
-              </div>
+      <CardSkeleton v-if="loading" />
+      <div v-else-if="failed" role="alert" class="flex flex-wrap items-center justify-between gap-3 text-sm text-danger">
+        Could not load API keys.
+        <Button variant="outline" @click="loadKeys()">Retry</Button>
+      </div>
+      <p v-else-if="!keys.length" class="py-5 text-center text-sm text-text-muted">No API keys yet.</p>
+      <div v-else class="divide-y divide-border">
+        <div
+          v-for="apiKey in keys"
+          :key="apiKey.id"
+          class="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 md:flex-row md:items-center md:justify-between"
+        >
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h3 class="wrap-anywhere text-sm font-semibold">{{ apiKey.name }}</h3>
+              <span class="text-xs text-text-muted">Created {{ new Date(apiKey.createdAt).toLocaleDateString() }}</span>
+              <span v-if="apiKey.isActive === false" class="text-xs font-medium text-text-muted">Paused</span>
             </div>
-            <div class="flex items-center gap-2">
-              <Toggle
-                size="sm"
-                :model-value="apiKey.isActive ?? true"
-                @update:model-value="handleKeyToggleValue(apiKey, $event)"
-              />
+            <div class="mt-1 flex items-center gap-1">
+              <code class="mr-2 min-w-0 select-all wrap-anywhere text-xs sm:text-sm text-text-muted">{{ visibleKeys.has(apiKey.id) ? apiKey.key : maskKey(apiKey.key) }}</code>
               <button
                 type="button"
-                aria-label="Delete API key"
-                title="Delete API key"
-                class="p-2 hover:bg-red-500/10 rounded text-red-500 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all"
-                @click="handleDeleteKey(apiKey.id)"
+                class="size-9 shrink-0 rounded-md text-text-muted hover:bg-surface-2"
+                :aria-label="(visibleKeys.has(apiKey.id) ? 'Hide key ' : 'Show key ') + apiKey.name"
+                @click="toggleKeyVisibility(apiKey.id)"
               >
-                <AppIcon name="delete" class="text-[18px]" />
+                <AppIcon :name="visibleKeys.has(apiKey.id) ? 'visibility_off' : 'visibility'" class="text-base" />
+              </button>
+              <button
+                type="button"
+                :aria-label="copied === apiKey.id ? 'Copied' : `Copy key ${apiKey.name}`"
+                class="size-9 shrink-0 rounded-md text-text-muted hover:bg-surface-2"
+                @click="copy(apiKey.key, apiKey.id)"
+              >
+                <AppIcon :name="copied === apiKey.id ? 'check' : 'content_copy'" class="text-base" />
               </button>
             </div>
           </div>
-        </div>
-      </Card>
-
-      <ModelSelectModal
-        :is-open="showAccessPicker"
-        title="Allowed models and combos"
-        :active-providers="[]"
-        :added-model-values="accessAllow"
-        :close-on-select="false"
-        size="lg"
-        @close="showAccessPicker = false"
-        @select="handleAccessSelect"
-        @deselect="handleAccessDeselect"
-        @select-batch="handleAccessSelectBatch"
-        @deselect-batch="handleAccessDeselectBatch"
-      />
-
-      <Modal
-        :is-open="accessKeyId !== null"
-        title="Restrict API key access"
-        @close="closeAccessModal"
-      >
-        <div class="flex flex-col gap-3">
-          <p class="text-xs text-text-muted">
-            A restricted key may call only the {{ accessAllow.length }} selected model(s) and
-            combo(s). Matching is exact on the resolved target; an allowed combo grants its
-            members when reached through that combo.
-          </p>
-          <div v-if="accessAllow.length === 0" class="rounded border border-border p-2 text-xs text-text-muted">
-            Nothing selected. A restricted key with an empty list can call nothing.
-          </div>
-          <div class="flex flex-wrap gap-1.5">
-            <span
-              v-for="entry in accessAllow"
-              :key="entry"
-              class="flex items-center gap-1 rounded bg-surface border border-border px-2 py-0.5 text-xs"
-            >
-              {{ entry }}
-              <button
-                type="button"
-                :aria-label="`Remove ${entry}`"
-                class="text-text-muted hover:text-red-500"
-                @click="accessAllow = accessAllow.filter((e) => e !== entry)"
-              >
-                <AppIcon name="close" class="text-[12px]" />
-              </button>
-            </span>
-          </div>
-          <Button variant="secondary" full-width @click="showAccessPicker = true">
-            Choose models and combos
-          </Button>
-          <div class="flex gap-2">
-            <Button full-width @click="saveAccess(true)">Save restriction</Button>
-            <Button variant="ghost" full-width @click="saveAccess(false)">Remove restriction</Button>
-          </div>
-        </div>
-      </Modal>
-
-      <!-- Add Key Modal -->
-      <Modal :is-open="showAddModal" title="Create API Key" @close="closeAddModal">
-        <div class="flex flex-col gap-4">
-          <Input v-model="newKeyName" label="Key Name" placeholder="Production Key" />
-          <div class="flex gap-2">
-            <Button :disabled="!newKeyName.trim()" full-width @click="handleCreateKey">Create</Button>
-            <Button variant="ghost" full-width @click="closeAddModal">Cancel</Button>
-          </div>
-        </div>
-      </Modal>
-
-      <!-- Created Key Modal -->
-      <Modal :is-open="!!createdKey" title="API Key Created" @close="createdKey = null">
-        <div class="flex flex-col gap-4">
-          <div class="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4">
-            <p class="text-sm text-yellow-800 dark:text-yellow-200 mb-2 font-medium">Save this key now!</p>
-            <p class="text-sm text-yellow-700 dark:text-yellow-300">
-              This is the only time you will see this key. Store it securely.
-            </p>
-          </div>
-          <div class="flex gap-2">
-            <Input :model-value="createdKey || ''" readonly class-name="flex-1 font-mono text-sm" />
-            <Button
-              variant="secondary"
-              :icon="copied === 'created_key' ? 'check' : 'content_copy'"
-              @click="copyCreatedKey"
-            >
-              {{ copied === "created_key" ? "Copied!" : "Copy" }}
+          <div class="flex shrink-0 items-center gap-3 sm:gap-5">
+            <Button variant="outline" size="sm" class-name="mr-auto" @click="openAccessModal(apiKey)">
+              {{ apiKey.access?.restricted ? `Edit access (${apiKey.access.allow.length})` : 'Restrict access' }}
             </Button>
+            <Toggle
+              :aria-label="`Active key ${apiKey.name}`"
+              :model-value="apiKey.isActive ?? true"
+              @update:model-value="handleKeyToggle(apiKey, $event)"
+            />
+            <button
+              type="button"
+              :aria-label="`Delete key ${apiKey.name}`"
+              title="Delete API key"
+              class="size-9 shrink-0 rounded-md text-text-muted hover:bg-red-500/10 hover:text-danger"
+              @click="handleDeleteKey(apiKey.id)"
+            >
+              <AppIcon name="delete" class="text-lg" />
+            </button>
           </div>
-          <Button full-width @click="createdKey = null">Done</Button>
         </div>
-      </Modal>
+      </div>
+    </Card>
 
-      <!-- Confirm Modal -->
-      <ConfirmModal
-        :is-open="!!confirmState"
-        :title="confirmState?.title || 'Confirm'"
-        :message="confirmState?.message"
-        variant="danger"
-        @close="confirmState = null"
-        @confirm="handleConfirm"
-      />
-    </template>
+    <ModelSelectModal
+      v-if="showAccessPicker"
+      :is-open="showAccessPicker"
+      title="Allowed models and combos"
+      :active-providers="[]"
+      :added-model-values="accessAllow"
+      :close-on-select="false"
+      size="lg"
+      @close="showAccessPicker = false"
+      @select="handleAccessSelect"
+      @deselect="handleAccessDeselect"
+      @select-batch="handleAccessSelectBatch"
+      @deselect-batch="handleAccessDeselectBatch"
+    />
+
+    <Modal
+      :is-open="accessKeyId !== null"
+      title="Restrict API key access"
+      @close="closeAccessModal"
+    >
+      <div class="flex flex-col gap-3">
+        <p class="text-xs text-text-muted">
+          A restricted key may call only the {{ accessAllow.length }} selected model(s) and
+          combo(s). Matching is exact on the resolved target. An allowed combo grants access to its
+          members when reached through that combo.
+        </p>
+        <div v-if="accessAllow.length === 0" class="rounded border border-border p-2 text-xs text-text-muted">
+          Nothing selected. A restricted key with an empty list can call nothing.
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <span
+            v-for="entry in accessAllow"
+            :key="entry"
+            class="flex min-w-0 wrap-anywhere items-center gap-1 rounded bg-surface border border-border px-2 py-0.5 text-xs"
+          >
+            {{ entry }}
+            <button
+              type="button"
+              :aria-label="`Remove ${entry}`"
+              class="text-text-muted hover:text-red-500"
+              @click="accessAllow = accessAllow.filter((e) => e !== entry)"
+            >
+              <AppIcon name="close" class="text-[12px]" />
+            </button>
+          </span>
+        </div>
+        <Button variant="secondary" full-width @click="showAccessPicker = true">
+          Choose models and combos
+        </Button>
+        <div class="flex flex-col gap-2 sm:flex-row">
+          <Button full-width @click="saveAccess(true)">Save restriction</Button>
+          <Button variant="ghost" full-width @click="saveAccess(false)">Remove restriction</Button>
+        </div>
+      </div>
+    </Modal>
+
+    <!-- Add Key Modal -->
+    <Modal :is-open="showAddModal" title="Create API Key" @close="closeAddModal">
+      <form class="flex flex-col gap-4" @submit.prevent="handleCreateKey">
+        <Input v-model="newKeyName" label="Key Name" placeholder="Production Key" />
+        <div class="flex gap-2">
+          <Button :loading="creating" :disabled="!newKeyName.trim()" full-width type="submit">Create</Button>
+          <Button variant="ghost" full-width @click="closeAddModal">Cancel</Button>
+        </div>
+      </form>
+    </Modal>
+
+    <!-- Created Key Modal -->
+    <Modal :is-open="!!createdKey" title="API Key Created" @close="createdKey = null">
+      <div class="flex flex-col gap-4">
+        <div class="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4">
+          <p class="text-sm text-yellow-800 dark:text-yellow-200 mb-2 font-medium">Save this key now!</p>
+          <p class="text-sm text-yellow-700 dark:text-yellow-300">
+            Store it securely and only share it with trusted clients.
+          </p>
+        </div>
+        <div class="flex gap-2">
+          <Input aria-label="Created API key" :model-value="createdKey || ''" readonly class-name="flex-1 font-mono text-sm" />
+          <Button
+            variant="secondary"
+            :icon="copied === 'created_key' ? 'check' : 'content_copy'"
+            @click="copyCreatedKey"
+          >
+            {{ copied === "created_key" ? "Copied!" : "Copy" }}
+          </Button>
+        </div>
+        <Button full-width @click="createdKey = null">Done</Button>
+      </div>
+    </Modal>
+
+    <!-- Confirm Modal -->
+    <ConfirmModal
+      :is-open="!!confirmState"
+      :title="confirmState?.title || 'Confirm'"
+      :message="confirmState?.message"
+      variant="danger"
+      @close="confirmState = null"
+      @confirm="handleConfirm"
+    />
   </div>
 </template>

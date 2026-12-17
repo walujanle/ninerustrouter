@@ -3,7 +3,6 @@ import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { cn } from "@/utils/cn";
 import { popOverlay, pushOverlay } from "@/utils/overlayStack";
-import Tooltip from "./UiTooltip.vue";
 
 const props = withDefaults(
 	defineProps<{
@@ -11,10 +10,9 @@ const props = withDefaults(
 		title?: string;
 		size?: "sm" | "md" | "lg" | "xl" | "full";
 		closeOnOverlay?: boolean;
-		showTrafficLights?: boolean;
 		className?: string;
 	}>(),
-	{ size: "md", closeOnOverlay: true, showTrafficLights: true },
+	{ size: "md", closeOnOverlay: true },
 );
 
 const emit = defineEmits<{ close: [] }>();
@@ -52,17 +50,21 @@ watch(
 );
 
 onBeforeUnmount(() => {
-	if (token) popOverlay(token);
+	if (token) {
+		popOverlay(token);
+		previouslyFocused?.focus();
+	}
 });
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="props.isOpen" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div v-if="props.isOpen" class="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4">
       <button
         type="button"
-        aria-label="Close modal"
-        class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
+        aria-hidden="true"
+        tabindex="-1"
+        class="absolute inset-0 bg-black/50"
         @click="props.closeOnOverlay ? emit('close') : undefined"
       />
       <div
@@ -72,49 +74,28 @@ onBeforeUnmount(() => {
         :aria-label="props.title"
         tabindex="-1"
         :class="cn(
-          'relative w-full bg-surface outline-none',
+          'relative flex flex-col w-full max-h-[calc(100dvh-2rem)] bg-surface',
           'border border-border-subtle',
           'rounded-[14px] shadow-elev',
-          'fade-in',
           sizes[props.size],
           props.className,
         )"
       >
-        <div v-if="props.title || props.showTrafficLights" class="flex items-center justify-between p-2 border-b border-border-subtle">
-          <div class="flex items-center">
-            <div v-if="props.showTrafficLights" class="hidden md:flex items-center gap-2 mr-4 ml-2">
-              <Tooltip text="Close" position="top" color="#FF5F56">
-                <button
-                  type="button"
-                  aria-label="Close"
-                  title="Close"
-                  class="w-4 h-4 rounded-full bg-[#FF5F56] hover:brightness-90 transition-all cursor-pointer flex items-center justify-center group/dot"
-                  @click="emit('close')"
-                >
-                  <AppIcon
-                    name="close"
-                    class="text-[9px] font-bold text-white opacity-0 group-hover/dot:opacity-100 transition-opacity leading-none"
-                  />
-                </button>
-              </Tooltip>
-              <div class="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed" />
-              <div class="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed" />
-            </div>
-            <h2 v-if="props.title" class="text-lg font-semibold text-text-main">{{ props.title }}</h2>
-          </div>
+        <div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
+          <h2 class="text-base font-semibold wrap-anywhere">{{ props.title }}</h2>
           <button
             type="button"
             aria-label="Close"
-            class="md:hidden p-1.5 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
+            class="shrink-0 p-2 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
             @click="emit('close')"
           >
             <AppIcon name="close" class="text-[20px]" />
           </button>
         </div>
-        <div class="p-6 max-h-[calc(85vh-100px)] overflow-y-auto custom-scrollbar">
+        <div class="min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6">
           <slot />
         </div>
-        <div v-if="$slots.footer" class="flex items-center justify-end gap-3 p-6 border-t border-border-subtle">
+        <div v-if="$slots.footer" class="flex flex-wrap items-center justify-end gap-3 p-4 border-t border-border-subtle">
           <slot name="footer" />
         </div>
       </div>

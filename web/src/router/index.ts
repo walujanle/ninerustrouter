@@ -28,12 +28,12 @@ const routes = [
 			{
 				path: "",
 				name: "dashboard",
-				component: () => import("@/views/EndpointPage.vue"),
+				component: () => import("@/views/endpoint/EndpointPageClient.vue"),
 			},
 			{
 				path: "endpoint",
 				name: "endpoint",
-				component: () => import("@/views/EndpointConfigPage.vue"),
+				component: () => import("@/views/endpoint/EndpointPageClient.vue"),
 			},
 			{
 				path: "providers",

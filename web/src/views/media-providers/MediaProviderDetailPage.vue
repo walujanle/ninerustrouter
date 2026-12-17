@@ -178,13 +178,13 @@ function onSaved(node: Record<string, any>) {
       class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center"
     >
       <AppIcon name="info" class="text-[16px] text-blue-500 shrink-0" />
-      <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-600 dark:text-blue-400">{{ provider.notice.text }}</p>
+      <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-800 dark:text-blue-300">{{ provider.notice.text }}</p>
       <a
         v-if="provider.notice.apiKeyUrl"
         :href="provider.notice.apiKeyUrl"
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex justify-center rounded bg-blue-500 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-600 sm:py-0.5"
+        class="inline-flex justify-center rounded bg-blue-700 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 sm:py-0.5"
       >
         Get API Key →
       </a>

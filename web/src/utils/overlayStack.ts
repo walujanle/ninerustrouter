@@ -20,7 +20,12 @@ function focusables(root: HTMLElement | null): HTMLElement[] {
 		root.querySelectorAll<HTMLElement>(
 			'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
 		),
-	).filter((el) => el.offsetParent !== null);
+	).filter(
+		(el) =>
+			el.tabIndex >= 0 &&
+			el.getClientRects().length > 0 &&
+			!el.closest("[inert]"),
+	);
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -39,7 +44,10 @@ function onKeydown(e: KeyboardEvent) {
 	const first = items[0];
 	const last = items[items.length - 1];
 	const active = document.activeElement;
-	if (e.shiftKey && (active === first || active === top.container())) {
+	if (!items.includes(active as HTMLElement)) {
+		e.preventDefault();
+		(e.shiftKey ? last : first).focus();
+	} else if (e.shiftKey && active === first) {
 		e.preventDefault();
 		last.focus();
 	} else if (!e.shiftKey && active === last) {

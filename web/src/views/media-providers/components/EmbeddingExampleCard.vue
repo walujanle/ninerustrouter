@@ -241,7 +241,7 @@ function copyResult() {
             <button
               type="button"
               :disabled="running || !input.trim() || !modelFull"
-              class="flex w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              class="flex w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-brand-700 text-white text-xs font-medium hover:bg-brand-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               @click="handleRun"
             >
               <AppIcon name="play_arrow" class="text-[14px]" />
