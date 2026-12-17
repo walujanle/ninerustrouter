@@ -5,6 +5,36 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-17
+
+### Added
+
+- Usage tables support filtering groups by name and paging through large reports.
+
+### Changed
+
+- Chat clients requesting JSON can receive assembled replies as soon as the
+  upstream sends `[DONE]`. Cancelled retries stop waiting during backoff.
+- Buffered upstream JSON and modality responses are limited to 64 MiB.
+  SSE assembled into JSON allows 128 MiB and a 120-second idle window.
+  Live streaming keeps its existing record and stall limits.
+
+### Fixed
+
+- A failed chat response conversion no longer clears an account's cooldown.
+
+### Security
+
+- Direct search connections use validated DNS addresses. Search redirects
+  must stay on the same origin to keep provider credentials private.
+  Public URL checks require HTTP or HTTPS without embedded credentials.
+- Dashboard API responses default to `no-store` unless the route declares
+  its own cache policy. Gateway debug logs omit the full upstream chat
+  response and the executor's outbound URL.
+- The dashboard blocks base URL overrides and restricts stylesheets to the
+  router's origin while keeping dynamic layout styles available.
+- A failed key-list request no longer triggers automatic API key creation.
+
 ## [0.1.14] - 2026-12-17
 
 ### Added
