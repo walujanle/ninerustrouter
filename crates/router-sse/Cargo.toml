@@ -16,6 +16,8 @@ dashmap.workspace = true
 futures.workspace = true
 memchr.workspace = true
 hex = "0.4.3"
+http = "1.6.0"
+http-body-util = "0.1.5"
 indexmap = { workspace = true, features = ["serde"] }
 rand = "0.10.5"
 regex.workspace = true

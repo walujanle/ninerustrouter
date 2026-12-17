@@ -18,7 +18,9 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use crate::executors::http::{ProxyOptions, prepare_send_with_redirect_policy};
+use crate::executors::http::{
+    MAX_ERROR_BYTES, MAX_JSON_BYTES, ProxyOptions, limited_text, prepare_send_inner,
+};
 
 /// `BLOCKED_HOSTNAMES`.
 const BLOCKED_HOSTNAMES: [&str; 3] = ["localhost", "ip6-localhost", "ip6-loopback"];
@@ -236,14 +238,24 @@ pub fn is_blocked_host(host: &str) -> bool {
 
 /// `assertPublicUrl(rawUrl)`: layer 1 only.
 pub fn assert_public_url(raw_url: &str) -> Result<(), BlockedUrl> {
+    public_url(raw_url).map(|_| ())
+}
+
+fn public_url(raw_url: &str) -> Result<url::Url, BlockedUrl> {
     let parsed = url::Url::parse(raw_url).map_err(|e| BlockedUrl(e.to_string()))?;
-    let Some(host) = parsed.host_str() else {
-        return Err(BlockedUrl::internal_host());
-    };
+    if !matches!(parsed.scheme(), "https" | "http")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(BlockedUrl(
+            "expected an HTTP(S) URL without credentials".into(),
+        ));
+    }
+    let host = parsed.host_str().ok_or_else(BlockedUrl::internal_host)?;
     if is_blocked_host(&normalize_host(host)) {
         return Err(BlockedUrl::internal_host());
     }
-    Ok(())
+    Ok(parsed)
 }
 
 /// The literal-host check for a parsed `IpAddr`, so layer 2's per-address
@@ -271,32 +283,44 @@ fn is_blocked_addr(addr: &IpAddr) -> bool {
 /// validation time and supplied to a later, unvalidated connect (DNS
 /// rebinding); the caller's fetch error is a worse diagnostic than a 400.
 pub async fn assert_public_url_resolved(raw_url: &str) -> Result<(), BlockedUrl> {
-    let parsed = url::Url::parse(raw_url).map_err(|e| BlockedUrl(e.to_string()))?;
-    let Some(raw_host) = parsed.host_str() else {
-        return Err(BlockedUrl::internal_host());
+    resolve_public(&public_url(raw_url)?).await.map(|_| ())
+}
+
+async fn resolve_public(url: &url::Url) -> Result<Vec<SocketAddr>, BlockedUrl> {
+    let Some(domain) = url.domain() else {
+        // The URL parser already classified and validated the literal IP.
+        return Ok(Vec::new());
     };
-    let host = normalize_host(raw_host);
-    if is_blocked_host(&host) {
-        return Err(BlockedUrl::internal_host());
-    }
-
-    // A literal IPv4/IPv6 address was already covered by layer 1; no lookup
-    // applies.
-    let bracketless = host.trim_start_matches('[').trim_end_matches(']');
-    if ipv4_to_int(bracketless).is_some() || bracketless.contains(':') {
-        return Ok(());
-    }
-
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((bracketless, 0u16))
+    let addresses = tokio::net::lookup_host((domain, url.port_or_known_default().unwrap_or(443)))
         .await
-        .map_err(|e| BlockedUrl(format!("could not resolve host: {e}")))?
-        .collect();
+        .map_err(|_| BlockedUrl("could not resolve host".into()))?;
+    checked_addresses(addresses)
+}
+
+fn checked_addresses(
+    addresses: impl Iterator<Item = SocketAddr>,
+) -> Result<Vec<SocketAddr>, BlockedUrl> {
+    let mut checked = Vec::new();
     for addr in addresses {
         if is_blocked_addr(&addr.ip()) {
             return Err(BlockedUrl::resolved_internal_host());
         }
+        checked.push(addr);
     }
-    Ok(())
+    if checked.is_empty() {
+        return Err(BlockedUrl("no addresses for host".into()));
+    }
+    Ok(checked)
+}
+
+fn redirect_url(base: &url::Url, location: &str) -> Result<url::Url, BlockedUrl> {
+    let next = base.join(location).map_err(|e| BlockedUrl(e.to_string()))?;
+    // Search providers can carry credentials in arbitrary headers or JSON.
+    // Never replay those to another host, scheme or port.
+    if base.origin() != next.origin() || !next.username().is_empty() || next.password().is_some() {
+        return Err(BlockedUrl("cross-origin search redirect".into()));
+    }
+    Ok(next)
 }
 
 /// A `fetchPublic` response: status, content type and the buffered body.
@@ -352,73 +376,73 @@ pub async fn fetch_public_with_max_redirects(
     timeout_ms: u64,
     max_redirects: usize,
 ) -> Result<PublicResponse, BlockedUrl> {
-    assert_public_url_resolved(url).await?;
-    let mut current_url = url.to_string();
-
-    for hop in 0..=max_redirects {
-        // `false` so the client does not follow redirects internally: each hop
-        // is re-validated through layer 2 before being followed.
-        let target = prepare_send_with_redirect_policy(&current_url, proxy_options, false)
-            .await
-            .map_err(|e| BlockedUrl(e.to_string()))?;
-        let client = target.client;
-
-        let mut request = match method {
-            "GET" => client.get(&target.url),
-            _ => client.post(&target.url),
-        };
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        for (name, value) in &target.extra_headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        if let Some(body) = json_body {
-            request = request.json(body);
-        }
-
-        let sent =
-            tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), request.send())
+    tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
+        let mut current_url = public_url(url)?;
+        for hop in 0..=max_redirects {
+            let addresses = resolve_public(&current_url).await?;
+            let target = prepare_send_inner(current_url.as_str(), proxy_options, Some(&addresses))
                 .await
-                .map_err(|_| BlockedUrl("request timed out".to_string()))?
                 .map_err(|e| BlockedUrl(e.to_string()))?;
+            let client = target.client;
 
-        let status = sent.status().as_u16();
-        let location = sent
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let content_type = sent
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/json")
-            .to_string();
+            let mut request = match method {
+                "GET" => client.get(&target.url),
+                _ => client.post(&target.url),
+            };
+            for (name, value) in headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            for (name, value) in &target.extra_headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            if let Some(body) = json_body {
+                request = request.json(body);
+            }
 
-        let is_redirect = (300..400).contains(&status);
-        let Some(location) = location.filter(|_| is_redirect) else {
-            let body = sent.text().await.map_err(|e| BlockedUrl(e.to_string()))?;
-            return Ok(PublicResponse {
-                status,
-                content_type,
-                body,
-            });
-        };
+            let sent = request
+                .send()
+                .await
+                .map_err(|e| BlockedUrl(e.without_url().to_string()))?;
 
-        if hop >= max_redirects {
-            return Err(BlockedUrl::too_many_redirects());
+            let status = sent.status().as_u16();
+            let location = sent
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let content_type = sent
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/json")
+                .to_string();
+
+            let is_redirect = (300..400).contains(&status);
+            let Some(location) = location.filter(|_| is_redirect) else {
+                let limit = if status >= 400 {
+                    MAX_ERROR_BYTES
+                } else {
+                    MAX_JSON_BYTES
+                };
+                let body = limited_text(sent, limit)
+                    .await
+                    .map_err(|e| BlockedUrl(e.to_string()))?;
+                return Ok(PublicResponse {
+                    status,
+                    content_type,
+                    body,
+                });
+            };
+
+            if hop >= max_redirects {
+                return Err(BlockedUrl::too_many_redirects());
+            }
+            current_url = redirect_url(&current_url, &location)?;
         }
-        let base = url::Url::parse(&current_url).map_err(|e| BlockedUrl(e.to_string()))?;
-        let next = base
-            .join(&location)
-            .map_err(|e| BlockedUrl(e.to_string()))?
-            .to_string();
-        assert_public_url_resolved(&next).await?;
-        current_url = next;
-    }
-
-    Err(BlockedUrl::too_many_redirects())
+        Err(BlockedUrl::too_many_redirects())
+    })
+    .await
+    .map_err(|_| BlockedUrl("request timed out".into()))?
 }
 
 #[cfg(test)]
@@ -490,7 +514,34 @@ mod tests {
         assert!(assert_public_url("http://127.0.0.1/").is_err());
         assert!(assert_public_url("http://localhost./").is_err());
         assert!(assert_public_url("https://example.com/").is_ok());
-        assert!(assert_public_url("ftp://example.com/").is_ok());
+        assert!(assert_public_url("ftp://example.com/").is_err());
+        assert!(assert_public_url("https://user:pass@example.com").is_err());
+    }
+
+    #[test]
+    fn search_redirects_preserve_origin_and_never_add_credentials() {
+        let base = public_url("https://search.example/v1/query").unwrap();
+        assert_eq!(redirect_url(&base, "../v2").unwrap().path(), "/v2");
+        for target in [
+            "https://other.example/",
+            "http://search.example/",
+            "//search.example:9000/",
+            "https://user@search.example/",
+        ] {
+            assert!(redirect_url(&base, target).is_err());
+        }
+    }
+
+    #[test]
+    fn all_dns_answers_must_be_public_and_at_least_one_must_exist() {
+        let public = "8.8.8.8:443".parse().unwrap();
+        let private = "127.0.0.1:443".parse().unwrap();
+        assert!(checked_addresses(std::iter::empty()).is_err());
+        assert!(checked_addresses([public, private].into_iter()).is_err());
+        assert_eq!(
+            checked_addresses([public].into_iter()).unwrap(),
+            vec![public]
+        );
     }
 
     #[test]

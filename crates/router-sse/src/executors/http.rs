@@ -365,9 +365,7 @@ fn resolve_proxy_url(
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ClientKey {
     proxy: Option<String>,
-    bypass_host: Option<String>,
-    bypass_ip: Option<std::net::IpAddr>,
-    bypass_port: Option<u16>,
+    pinned: Option<(String, Vec<SocketAddr>)>,
     /// The SSRF guard's manual hop loop needs a client that does not follow
     /// redirects internally; every other caller keeps reqwest's default policy.
     no_redirect: bool,
@@ -377,9 +375,7 @@ impl ClientKey {
     fn direct() -> Self {
         Self {
             proxy: None,
-            bypass_host: None,
-            bypass_ip: None,
-            bypass_port: None,
+            pinned: None,
             no_redirect: false,
         }
     }
@@ -393,9 +389,7 @@ impl ClientKey {
 
     fn pinned(host: &str, ip: std::net::IpAddr, port: u16) -> Self {
         Self {
-            bypass_host: Some(host.to_string()),
-            bypass_ip: Some(ip),
-            bypass_port: Some(port),
+            pinned: Some((host.to_string(), vec![SocketAddr::new(ip, port)])),
             ..Self::direct()
         }
     }
@@ -411,8 +405,7 @@ static CLIENTS: LazyLock<RwLock<HashMap<ClientKey, reqwest::Client>>> =
 
 /// Cap on cached clients. A pinned host whose DoH answer changes mints a new
 /// key, so without a bound the map would grow for the process lifetime. Each
-/// client is cheap to rebuild, so dropping the whole map on overflow costs one
-/// TLS handshake per live key.
+/// new DNS answer should only evict one pool.
 const MAX_CACHED_CLIENTS: usize = 32;
 
 /// The shared client for `key`, building and caching it on first use.
@@ -434,13 +427,29 @@ fn client_for(key: ClientKey) -> Result<reqwest::Client, reqwest::Error> {
     if let Some(proxy) = &key.proxy {
         builder = builder.proxy(reqwest::Proxy::all(proxy)?);
     }
-    if let (Some(host), Some(ip), Some(port)) = (&key.bypass_host, key.bypass_ip, key.bypass_port) {
-        builder = builder.resolve(host, SocketAddr::new(ip, port));
+    if let Some((host, addresses)) = &key.pinned {
+        builder = builder.resolve_to_addrs(host, addresses);
+    }
+    if key.no_redirect && key.proxy.is_none() {
+        // Public searches already selected their proxy explicitly. A second
+        // automatic proxy lookup would bypass the validated DNS answers.
+        builder = builder.no_proxy();
     }
     let client = builder.build()?;
     if let Ok(mut map) = CLIENTS.write() {
+        if let Some(existing) = map.get(&key) {
+            return Ok(existing.clone());
+        }
         if map.len() >= MAX_CACHED_CLIENTS {
-            map.clear();
+            // Rotate one entry without flushing every active provider pool.
+            if let Some(old) = map
+                .keys()
+                .find(|k| k.pinned.is_some())
+                .or_else(|| map.keys().next())
+                .cloned()
+            {
+                map.remove(&old);
+            }
         }
         map.insert(key, client.clone());
     }
@@ -490,19 +499,17 @@ pub async fn prepare_send(
     url: &str,
     proxy_options: &ProxyOptions,
 ) -> Result<SendTarget, SendError> {
-    prepare_send_with_redirect_policy(url, proxy_options, true).await
+    prepare_send_inner(url, proxy_options, None).await
 }
 
-/// [`prepare_send`] with control over reqwest's redirect policy.
-///
-/// `follow_redirects: false` gives the SSRF guard's manual hop loop a client
-/// that will not silently follow a redirect it has not re-validated.
-pub async fn prepare_send_with_redirect_policy(
+/// Public searches must recheck redirects and keep direct connections on
+/// the addresses the SSRF guard approved.
+pub(crate) async fn prepare_send_inner(
     url: &str,
     proxy_options: &ProxyOptions,
-    follow_redirects: bool,
+    public_addresses: Option<&[SocketAddr]>,
 ) -> Result<SendTarget, SendError> {
-    let no_redirect = !follow_redirects;
+    let no_redirect = public_addresses.is_some();
     if let Some(relay) = proxy_options
         .vercel_relay_url
         .as_deref()
@@ -539,7 +546,8 @@ pub async fn prepare_send_with_redirect_policy(
 
     let (proxy_url, proxy_source) = resolve_proxy_url(url, proxy_options);
 
-    if should_bypass_mitm_dns(url)
+    if public_addresses.is_none()
+        && should_bypass_mitm_dns(url)
         && proxy_url.is_none()
         && let Ok(parsed) = url::Url::parse(url)
         && let Some(host) = parsed.host_str()
@@ -596,7 +604,20 @@ pub async fn prepare_send_with_redirect_policy(
         "[ProxyFetch] direct -> {}",
         log_host(url)
     );
-    let client = build_client(url, None, None, no_redirect).map_err(SendError::Build)?;
+    let client = if let Some(addresses) = public_addresses {
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.domain().map(str::to_owned));
+        let key = ClientKey {
+            no_redirect: true,
+            pinned: host.map(|name| (name, addresses.to_vec())),
+            ..ClientKey::direct()
+        };
+        client_for(key)
+    } else {
+        build_client(url, None, None, no_redirect)
+    }
+    .map_err(SendError::Build)?;
     Ok(SendTarget {
         client,
         url: url.to_string(),
@@ -613,9 +634,41 @@ pub enum SendError {
     StrictProxy(String),
 }
 
+pub(crate) const MAX_JSON_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_ERROR_BYTES: usize = 256 * 1024;
+
+/// Bound decoded bytes before charset conversion. Compressed and chunked
+/// responses may not carry a usable Content-Length.
+pub(crate) async fn limited_text(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<String, reqwest::Error> {
+    let response: ::http::Response<reqwest::Body> = response.into();
+    let limited =
+        response.map(|body| reqwest::Body::wrap(http_body_util::Limited::new(body, limit)));
+    reqwest::Response::from(limited)
+        .text()
+        .await
+        .map_err(reqwest::Error::without_url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn buffered_http_bodies_obey_the_decoded_limit_and_keep_the_charset() {
+        let response = || {
+            reqwest::Response::from(
+                ::http::Response::builder()
+                    .header("content-type", "text/plain; charset=windows-1252")
+                    .body(vec![0x63u8, 0x61, 0x66, 0xe9])
+                    .unwrap(),
+            )
+        };
+        assert_eq!(limited_text(response(), 4).await.unwrap(), "caf\u{e9}");
+        assert!(limited_text(response(), 3).await.is_err());
+    }
 
     #[test]
     fn no_proxy_matches_exact_suffix_and_wildcard() {
@@ -716,11 +769,12 @@ mod tests {
         let _ = client_for(pinned).unwrap();
         assert_eq!(CLIENTS.read().unwrap().len(), 2);
 
-        // Overflow drops the map instead of growing it without bound.
+        // Overflow evicts one pool and preserves the direct client.
         for port in 0..MAX_CACHED_CLIENTS as u16 + 1 {
             let _ = client_for(ClientKey::pinned("h", "127.0.0.1".parse().unwrap(), port)).unwrap();
         }
-        assert!(CLIENTS.read().unwrap().len() <= MAX_CACHED_CLIENTS);
+        assert_eq!(CLIENTS.read().unwrap().len(), MAX_CACHED_CLIENTS);
+        assert!(CLIENTS.read().unwrap().contains_key(&ClientKey::direct()));
         CLIENTS.write().unwrap().clear();
     }
 

@@ -87,7 +87,11 @@ OpenAI-compatible provider.
 
 The `Executor` trait's default methods provide the URL fallback loop, per-status retry with backoff,
 connect-timeout abort, and the `should_retry` / `parse_error` / `refresh_credentials` /
-`compute_retry_delay` hooks. `execute` owns the loop and the `CancellationToken` select.
+`retry_delay` hooks. The loop borrows the provider's overrides and uses the runtime
+defaults for missing entries. Each URL has one attempt counter across statuses. Advancing
+to the next fallback resets the counter. Backoff drops the rejected response and wakes on
+cancellation, including Codex overload retries. Debug logging omits the outbound URL and
+the full JSON reply.
 
 `DefaultExecutor` provides: registry-driven auth descriptors, OpenAI/Anthropic-compatible URL
 building, `anthropic-beta` selection, generic OAuth refresh grants.
@@ -192,8 +196,22 @@ and fallback path. The peek scans up to 256 KiB and stops after four minutes.
 
 ## Non-streaming and forced-SSE-to-JSON
 
-Buffered Responses streams have a 120-second idle deadline per upstream read.
-A timeout returns 504 so the next candidate can serve the request.
+When assembling SSE for a JSON client, both Chat Completions and Responses allow
+120 seconds per upstream read and 128 MiB across the full stream. A timeout returns 504
+so the next candidate can serve the request. Invalid or oversized streams return 502.
+Chat Completions consumes complete lines as they arrive, keeps a partial line across
+reads, and stops at `[DONE]` or EOF. It keeps the first event's identity, the latest
+usage, accumulated text and reasoning, and up to 4,096 tool calls in index order.
+Tool argument fragments append directly to each call's string. Live forwarding keeps
+its own per-record and stall checks without an aggregate byte cap.
+
+For ordinary buffered upstream replies the decoded JSON limit is 64 MiB. Error bodies
+and unexpected HTML pages have a 256 KiB diagnostic limit and a ten-second read budget.
+A missing or misleading Content-Length cannot disable the limit. A successful HTTP
+status with an unexpected non-stream content type now yields 502 on the streaming path.
+The account loop clears old errors only when the handler returns success. For a live
+stream this happens at handoff, after the content-type check. A failed buffered
+conversion marks the pending request as failed and returns to account fallback.
 
 `handlers/chat_core/non_streaming.rs` holds hand-written whole-body response converters for Claude /
 Responses → OpenAI, used when no registry entry exists — the registry's response translators

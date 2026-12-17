@@ -583,7 +583,7 @@ pub fn mark_account_unavailable(
 /// `clearAccountError(connectionId, currentConnection, model)`: drop the lock
 /// for the model that just succeeded plus every expired lock, and reset the
 /// error state only when no active lock remains.
-pub fn clear_account_error(
+pub async fn clear_account_error(
     db: &Db,
     connection_id: &str,
     current_connection: &Value,
@@ -656,14 +656,26 @@ pub fn clear_account_error(
         clear.insert("backoffLevel".into(), json!(0));
     }
 
-    if let Err(error) = db.with_conn(|conn| {
-        router_db::repos::connections::update_provider_connection(
-            conn,
-            connection_id,
-            &Value::Object(clear),
-        )
-    }) {
-        tracing::warn!("AUTH | clear failed for {connection_id}: {error}");
+    // Healthy requests return above. Only a real patch needs a blocking task.
+    let db = db.clone();
+    let id = connection_id.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        db.with_conn(|conn| {
+            router_db::repos::connections::update_provider_connection(
+                conn,
+                &id,
+                &Value::Object(clear),
+            )
+            .map(|_| ())
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!("AUTH | clear failed for {connection_id}: {error}");
+        }
+        Err(error) => tracing::warn!("AUTH | cleanup task failed for {connection_id}: {error}"),
     }
 }
 

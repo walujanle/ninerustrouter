@@ -12,12 +12,11 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
 
 use crate::executors::executor::ByteStream;
-use crate::utils::sse::MAX_SSE_RECORD_BYTES;
+use crate::utils::sse::{BufferedSse, MAX_SSE_RECORD_BYTES};
 use crate::utils::stream_helpers::random_base36;
 
 // The dense array fills gaps. Bound the expansion before storing any index.
@@ -166,7 +165,7 @@ fn process_message(msg: &str, state: &mut State) -> io::Result<()> {
 /// Fold the stream into one JSON object.
 ///
 /// Only the unfinished event and the assembled output survive between chunks.
-pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> io::Result<Value> {
+pub async fn convert_responses_stream_to_json(stream: ByteStream) -> io::Result<Value> {
     let mut state = State {
         response_id: String::new(),
         created: router_db::time::now_ms() / 1000,
@@ -177,14 +176,8 @@ pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> io::Res
     };
 
     let mut bytes = Vec::new();
-    while let Some(chunk) = tokio::time::timeout(
-        crate::runtime_config::RESPONSES_JSON_IDLE_TIMEOUT,
-        stream.next(),
-    )
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream Responses stream stalled"))?
-    {
-        let chunk = chunk?;
+    let mut stream = BufferedSse::new(stream);
+    while let Some(chunk) = stream.next_chunk().await? {
         // A separator that straddles two chunks can begin up to three bytes
         // before the new one.
         let scan_from = bytes.len().saturating_sub(3);

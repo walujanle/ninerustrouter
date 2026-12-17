@@ -42,7 +42,8 @@ use crate::config::codex_instructions::CODEX_DEFAULT_INSTRUCTIONS;
 use crate::credentials::Credentials;
 use crate::executors::default::DefaultExecutor;
 use crate::executors::executor::{
-    ExecError, ExecuteRequest, Executor, ExecutorLog, UpstreamBody, UpstreamResponse, insert_header,
+    ExecError, ExecuteRequest, Executor, ExecutorLog, UpstreamBody, UpstreamResponse,
+    insert_header, sleep_abortable,
 };
 use crate::executors::http::ProxyOptions;
 use crate::executors::oauth::{RefreshedCredentials, should_refresh_credentials};
@@ -1225,7 +1226,9 @@ impl Executor for CodexExecutor {
                 target: "router_sse::executor",
                 "CODEX SSE overloaded \"{matched}\" → retry {attempt}/{attempts} in {delay_ms}ms"
             );
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            drop(peek);
+            drop(result);
+            sleep_abortable(Duration::from_millis(delay_ms), cancel.as_ref()).await?;
         }
     }
 }

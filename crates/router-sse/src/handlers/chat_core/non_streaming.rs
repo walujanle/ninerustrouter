@@ -401,8 +401,9 @@ pub async fn handle_non_streaming_response(
     provider_response: UpstreamResponse,
     ctx: &ChatContext<'_>,
 ) -> ChatResult {
-    let headers = provider_response.headers.clone();
-    let content_type = headers
+    let hints = upstream_response_headers(&provider_response.headers);
+    let content_type = provider_response
+        .headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
@@ -474,13 +475,6 @@ pub async fn handle_non_streaming_response(
     // Unwrap before anything reads choices/usage, so usage tracking sees the
     // inner `data` object.
     response_body = unwrap_cline_envelope(response_body, ctx.provider);
-
-    tracing::debug!(
-        target: "router_sse::chat_core",
-        "[ChatCore] {} provider response: {}",
-        ctx.provider,
-        response_body
-    );
 
     let usage = extract_usage_from_response(&response_body);
     let latency = router_db::time::now_ms() - ctx.request_start_time_ms;
@@ -609,7 +603,7 @@ pub async fn handle_non_streaming_response(
         ("Content-Type".to_string(), "application/json".to_string()),
         ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
     ];
-    out_headers.extend(upstream_response_headers(&headers));
+    out_headers.extend(hints);
 
     ChatResult {
         status: 200,

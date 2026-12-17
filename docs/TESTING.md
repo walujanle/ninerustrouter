@@ -41,6 +41,18 @@ Step 5 is the one that catches key ordering and date precision; steps 1 to 4 pas
 
 The in-crate tests cover the parts that need no second process: `driver` tests assert the PRAGMAs (`journal_mode = wal`, `busy_timeout = 5000`), transaction rollback, commit, and pool reuse; `migrations` tests assert `ensure_schema` creates every table, stamps `schemaVersion` and is idempotent; every repo round-trips its own rows. Opening a real shared file from two processes is the manual step.
 
+### Gateway regression checks
+
+The Rust suite checks assembly across split UTF-8 and CRLF boundaries, open connections
+after `[DONE]`, retry cancellation, cumulative response limits, DNS validation and
+same-origin redirects. The server tests cover API cache defaults and key precedence.
+
+For a local parser comparison, build each revision in release mode. Pass the same
+4,096 Chat Completions SSE events to `parse_sse_to_openai_response` with one eight-byte
+content delta per event. Repeat with eight-byte argument fragments for one tool call.
+Check that each result has 32,768 bytes. Discard four warm-ups, time 100 iterations
+per case and report median and p95 separately from HTTP timings.
+
 ### 3. Differential harness
 
 The way to catch a translation regression end to end: record real request bodies, replay them, and diff the upstream request ninerustrouter produces and the SSE frame sequence it returns against the recording. The `/api/translator/*` debug routes (`console-logs`, `load`, `save`, `send`, `translate`) record and replay a single translation and can seed the corpus.

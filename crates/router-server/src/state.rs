@@ -69,9 +69,9 @@ impl AppState {
 
     /// `settings.requireLogin !== false`, defaulting to `true` when the read
     /// fails.
-    pub fn require_login(&self) -> bool {
-        self.db
-            .with_conn(router_db::repos::settings::get_settings)
+    pub async fn require_login(&self) -> bool {
+        self.read(router_db::repos::settings::get_settings)
+            .await
             .map(|s| s.get("requireLogin") != Some(&serde_json::Value::Bool(false)))
             .unwrap_or(true)
     }

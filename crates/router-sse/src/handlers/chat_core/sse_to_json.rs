@@ -18,7 +18,9 @@
 //! [`ChatResult`] for the server layer to persist, the same way
 //! `services/token_refresh.rs` returns a patch instead of writing.
 
+use crate::utils::sse::{BufferedSse, MAX_SSE_RECORD_BYTES};
 use std::collections::{BTreeMap, HashSet};
+use std::io;
 
 use serde_json::{Map, Value, json};
 
@@ -122,164 +124,210 @@ pub fn chat_completion_to_responses(
 /// `Some({"error": …})` when a chunk carried an `error`; `None` when no chunk
 /// survived, which the caller maps to a 502.
 pub fn parse_sse_to_openai_response(raw_sse: &str, fallback_model: Option<&str>) -> Option<Value> {
-    let mut chunks: Vec<Value> = Vec::new();
-    let mut stream_error: Option<Value> = None;
+    let mut assembly = Completion::default();
+    for line in raw_sse.lines() {
+        assembly.line(line).ok()?;
+    }
+    assembly.finish(fallback_model)
+}
 
-    for line in raw_sse.split('\n') {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("data:") else {
-            continue;
+#[derive(Default)]
+struct Completion {
+    first: Option<Value>,
+    error: Option<Value>,
+    text: String,
+    reasoning: String,
+    tools: BTreeMap<i64, Value>,
+    finish_reason: Option<String>,
+    usage: Option<Value>,
+}
+
+impl Completion {
+    fn line(&mut self, line: &str) -> io::Result<()> {
+        let Some(payload) = line.trim().strip_prefix("data:") else {
+            return Ok(());
         };
-        let payload = rest.trim();
+        let payload = payload.trim();
         if payload.is_empty() || payload == "[DONE]" {
-            continue;
+            return Ok(());
         }
-        if let Ok(chunk) = serde_json::from_str::<Value>(payload) {
-            if let Some(error) = chunk.get("error").filter(|e| js_truthy(e)) {
-                stream_error = Some(error.clone());
-            } else {
-                chunks.push(chunk);
-            }
+        let Ok(mut chunk) = serde_json::from_str::<Value>(payload) else {
+            return Ok(());
+        };
+        if let Some(error) = chunk.get_mut("error").filter(|e| js_truthy(e)) {
+            self.error = Some(error.take());
+            return Ok(());
         }
-    }
-
-    if let Some(error) = stream_error {
-        return Some(json!({ "error": error }));
-    }
-    if chunks.is_empty() {
-        return None;
-    }
-
-    let first = &chunks[0];
-    let mut content_parts: Vec<String> = Vec::new();
-    let mut reasoning_parts: Vec<String> = Vec::new();
-    // Keyed by index, which is also the emission order: the map's entries are
-    // sorted numerically before emitting.
-    let mut tool_call_map: BTreeMap<i64, Value> = BTreeMap::new();
-    let mut finish_reason = "stop".to_string();
-    let mut usage: Option<Value> = None;
-
-    for chunk in &chunks {
-        let choice = chunk.get("choices").and_then(|c| c.get(0));
-        let delta = choice
-            .and_then(|c| c.get("delta"))
-            .cloned()
-            .unwrap_or(json!({}));
-
-        if let Some(content) = delta.get("content").and_then(Value::as_str)
-            && !content.is_empty()
-        {
-            content_parts.push(content.to_string());
-        }
-        if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str)
-            && !reasoning.is_empty()
-        {
-            reasoning_parts.push(reasoning.to_string());
-        }
-        if let Some(reason) = choice
-            .and_then(|c| c.get("finish_reason"))
-            .filter(|v| js_truthy(v))
-        {
-            finish_reason = js_string(reason);
-        }
-        if let Some(chunk_usage) = chunk.get("usage").filter(|u| u.is_object() || u.is_array()) {
-            usage = Some(chunk_usage.clone());
+        if self.error.is_some() {
+            return Ok(());
         }
 
-        if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
-            for tool_call in tool_calls {
-                let index = tool_call.get("index").and_then(Value::as_i64).unwrap_or(0);
-                let existing = tool_call_map.entry(index).or_insert_with(|| {
+        let choice = &chunk["choices"][0];
+        let delta = &choice["delta"];
+        if let Some(text) = delta["content"].as_str() {
+            self.text.push_str(text);
+        }
+        if let Some(text) = delta["reasoning_content"].as_str() {
+            self.reasoning.push_str(text);
+        }
+        if js_truthy(&choice["finish_reason"]) {
+            self.finish_reason = Some(js_string(&choice["finish_reason"]));
+        }
+        if let Some(calls) = delta["tool_calls"].as_array() {
+            for call in calls {
+                let index = call["index"].as_i64().unwrap_or(0);
+                if self.tools.len() >= 4096 && !self.tools.contains_key(&index) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "too many tool calls",
+                    ));
+                }
+                let tool = self.tools.entry(index).or_insert_with(|| {
                     json!({
-                        "id": "",
-                        "type": "function",
-                        "function": { "name": "", "arguments": "" },
+                        "id": "", "type": "function", "function": {"name": "", "arguments": ""}
                     })
                 });
-                if let Some(id) = tool_call.get("id").filter(|v| js_truthy(v)) {
-                    existing["id"] = id.clone();
+                if js_truthy(&call["id"]) {
+                    tool["id"] = call["id"].clone();
                 }
-                let function = tool_call.get("function");
-                if let Some(name) = function
-                    .and_then(|f| f.get("name"))
-                    .filter(|v| js_truthy(v))
-                {
-                    let previous = existing["function"]["name"].as_str().unwrap_or("");
-                    existing["function"]["name"] = json!(format!("{previous}{}", js_string(name)));
-                }
-                if let Some(arguments) = function
-                    .and_then(|f| f.get("arguments"))
-                    .filter(|v| js_truthy(v))
-                {
-                    let previous = existing["function"]["arguments"].as_str().unwrap_or("");
-                    existing["function"]["arguments"] =
-                        json!(format!("{previous}{}", js_string(arguments)));
+                for key in ["name", "arguments"] {
+                    let part = &call["function"][key];
+                    if let Value::String(dest) = &mut tool["function"][key] {
+                        if let Some(text) = part.as_str() {
+                            dest.push_str(text);
+                        } else if js_truthy(part) {
+                            dest.push_str(&js_string(part));
+                        }
+                    }
                 }
             }
         }
+        if let Some(usage) = chunk
+            .get_mut("usage")
+            .filter(|u| u.is_object() || u.is_array())
+        {
+            self.usage = Some(usage.take());
+        }
+        if self.first.is_none() {
+            // Only the first event supplies identity, even if a later event fills gaps.
+            if let Some(obj) = chunk.as_object_mut() {
+                obj.retain(|k, _| matches!(k.as_str(), "id" | "created" | "model"));
+            }
+            self.first = Some(chunk);
+        }
+        Ok(())
     }
 
-    let joined_content = content_parts.join("");
-    let content = if !joined_content.is_empty() {
-        json!(joined_content)
-    } else if !tool_call_map.is_empty() {
-        Value::Null
-    } else {
-        json!("")
-    };
+    fn finish(self, fallback_model: Option<&str>) -> Option<Value> {
+        if let Some(error) = self.error {
+            return Some(json!({ "error": error }));
+        }
+        let first = self.first?;
+        let content = if self.text.is_empty() && !self.tools.is_empty() {
+            Value::Null
+        } else {
+            Value::String(self.text)
+        };
+        let mut message = Map::new();
+        message.insert("role".into(), json!(role::ASSISTANT));
+        message.insert("content".into(), content);
+        if !self.reasoning.is_empty() {
+            message.insert("reasoning_content".into(), Value::String(self.reasoning));
+        }
+        if !self.tools.is_empty() {
+            message.insert(
+                "tool_calls".into(),
+                Value::Array(self.tools.into_values().collect()),
+            );
+        }
 
-    let mut message = Map::new();
-    message.insert("role".into(), json!(role::ASSISTANT));
-    message.insert("content".into(), content);
-    if !reasoning_parts.is_empty() {
-        message.insert("reasoning_content".into(), json!(reasoning_parts.join("")));
-    }
-    if !tool_call_map.is_empty() {
-        message.insert(
-            "tool_calls".into(),
-            Value::Array(tool_call_map.into_values().collect()),
+        let mut choice = Map::new();
+        choice.insert("index".into(), json!(0));
+        choice.insert("message".into(), Value::Object(message));
+        choice.insert(
+            "finish_reason".into(),
+            Value::String(self.finish_reason.unwrap_or_else(|| "stop".into())),
         );
-    }
 
-    let mut choice = Map::new();
-    choice.insert("index".into(), json!(0));
-    choice.insert("message".into(), Value::Object(message));
-    choice.insert("finish_reason".into(), json!(finish_reason));
-
-    let mut result = Map::new();
-    result.insert(
-        "id".into(),
-        first
-            .get("id")
-            .filter(|v| js_truthy(v))
-            .cloned()
-            .unwrap_or(json!(format!("chatcmpl-{}", router_db::time::now_ms()))),
-    );
-    result.insert("object".into(), json!("chat.completion"));
-    result.insert(
-        "created".into(),
-        first
-            .get("created")
-            .filter(|v| js_truthy(v))
-            .cloned()
-            .unwrap_or(json!(router_db::time::now_ms() / 1000)),
-    );
-    result.insert(
-        "model".into(),
-        json!(
+        let mut result = Map::new();
+        result.insert(
+            "id".into(),
             first
-                .get("model")
+                .get("id")
                 .filter(|v| js_truthy(v))
-                .map(js_string)
-                .or_else(|| fallback_model.filter(|m| !m.is_empty()).map(str::to_string))
-                .unwrap_or_else(|| "unknown".to_string())
-        ),
-    );
-    result.insert("choices".into(), Value::Array(vec![Value::Object(choice)]));
-    if let Some(usage) = usage {
-        result.insert("usage".into(), usage);
+                .cloned()
+                .unwrap_or_else(|| {
+                    Value::String(format!("chatcmpl-{}", router_db::time::now_ms()))
+                }),
+        );
+        result.insert("object".into(), json!("chat.completion"));
+        result.insert(
+            "created".into(),
+            first
+                .get("created")
+                .filter(|v| js_truthy(v))
+                .cloned()
+                .unwrap_or_else(|| json!(router_db::time::now_ms() / 1000)),
+        );
+        result.insert(
+            "model".into(),
+            json!(
+                first
+                    .get("model")
+                    .filter(|v| js_truthy(v))
+                    .map(js_string)
+                    .or_else(|| fallback_model.filter(|m| !m.is_empty()).map(str::to_string))
+                    .unwrap_or_else(|| "unknown".to_string())
+            ),
+        );
+        result.insert("choices".into(), Value::Array(vec![Value::Object(choice)]));
+        if let Some(usage) = self.usage {
+            result.insert("usage".into(), usage);
+        }
+        Some(Value::Object(result))
     }
-    Some(Value::Object(result))
+}
+
+async fn read_completion(mut stream: BufferedSse, model: &str) -> io::Result<Option<Value>> {
+    let mut assembly = Completion::default();
+    let mut partial = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await? {
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            let line = part.strip_suffix(b"\n");
+            let bytes = line.unwrap_or(part);
+            if partial.len() + bytes.len() > MAX_SSE_RECORD_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "oversized SSE record",
+                ));
+            }
+            let complete = match (partial.is_empty(), line) {
+                (true, Some(line)) => line,
+                (_, Some(_)) => {
+                    partial.extend_from_slice(bytes);
+                    partial.as_slice()
+                }
+                (_, None) => {
+                    partial.extend_from_slice(bytes);
+                    continue;
+                }
+            };
+            let line = String::from_utf8_lossy(complete);
+            if line
+                .trim()
+                .strip_prefix("data:")
+                .is_some_and(|s| s.trim() == "[DONE]")
+            {
+                return Ok(assembly.finish(Some(model)));
+            }
+            assembly.line(&line)?;
+            partial.clear();
+        }
+    }
+    if !partial.is_empty() {
+        assembly.line(&String::from_utf8_lossy(&partial))?;
+    }
+    Ok(assembly.finish(Some(model)))
 }
 
 // ─── the handler ───────────────────────────────────────────────────────────
@@ -547,25 +595,25 @@ async fn handle_standard_sse(
     provider_response: UpstreamResponse,
     ctx: &ChatContext<'_>,
 ) -> ChatResult {
-    let sse_text = match provider_response.text().await {
-        Ok(text) => text,
-        Err(error) => {
-            tracing::error!(
-                target: "router_sse::chat_core",
-                "[ChatCore] Chat Completions SSE→JSON failed: {error}"
+    let stream = BufferedSse::new(provider_response.into_byte_stream());
+    let mut parsed = match read_completion(stream, ctx.model).await {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            return ChatResult::error(
+                http_status::BAD_GATEWAY,
+                "Invalid SSE response for non-streaming request",
             );
+        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            return ChatResult::error(http_status::GATEWAY_TIMEOUT, "Upstream chat stream stalled");
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to read upstream chat stream");
             return ChatResult::error(
                 http_status::BAD_GATEWAY,
                 "Failed to convert streaming response to JSON",
             );
         }
-    };
-
-    let Some(mut parsed) = parse_sse_to_openai_response(&sse_text, Some(ctx.model)) else {
-        return ChatResult::error(
-            http_status::BAD_GATEWAY,
-            "Invalid SSE response for non-streaming request",
-        );
     };
 
     if let Some(error) = parsed.get("error") {
@@ -651,6 +699,55 @@ fn shape_forced_sse_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn live_assembly_preserves_split_utf8_crlf_and_unterminated_usage() {
+        let data = concat!(
+            "data: {\"id\":\"c1\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"\u{1f680}\"}}]}\r\n",
+            "\r\ndata: {\"usage\":{\"total_tokens\":7}}"
+        );
+        let bytes = data.bytes().map(|b| Ok(bytes::Bytes::from(vec![b])));
+        let stream = BufferedSse::new(Box::pin(futures::stream::iter(bytes)));
+        let result = read_completion(stream, "model").await.unwrap().unwrap();
+        assert_eq!(result["choices"][0]["message"]["content"], "\u{1f680}");
+        assert_eq!(result["usage"]["total_tokens"], 7);
+        assert_eq!(
+            result,
+            parse_sse_to_openai_response(data, Some("model")).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn done_does_not_wait_for_an_open_upstream_socket() {
+        use futures::StreamExt;
+        let chunks = futures::stream::iter([
+            Ok(bytes::Bytes::from_static(
+                b"data: {\"id\":\"message\"}\n\ndata: [DO",
+            )),
+            Ok(bytes::Bytes::from_static(b"NE]\r\n\r\n")),
+        ])
+        .chain(futures::stream::pending());
+        let stream = BufferedSse::new(Box::pin(chunks));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            read_completion(stream, "model"),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(result["id"], "message");
+    }
+
+    #[test]
+    fn a_late_error_wins_over_accumulated_output() {
+        let parsed = parse_sse_to_openai_response(
+            "data: {\"choices\":[]}\ndata: {\"error\":{\"status\":429}}\ndata: {}\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(parsed, json!({"error":{"status":429}}));
+    }
 
     #[test]
     fn parse_accumulates_content_reasoning_and_tool_call_deltas() {

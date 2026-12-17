@@ -37,7 +37,7 @@ pub mod memory_config {
 
 /// `STREAM_STALL_TIMEOUT_MS`: inter-chunk stall once tokens flow.
 pub const STREAM_STALL_TIMEOUT_MS: u64 = 360 * 1000;
-/// Idle window while collecting an upstream Responses stream for a JSON client.
+/// Idle window while assembling upstream SSE for a JSON client.
 pub const RESPONSES_JSON_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// `STREAM_FIRST_CHUNK_TIMEOUT_MS`: time to first token.
 pub const STREAM_FIRST_CHUNK_TIMEOUT_MS: u64 = 200 * 1000;

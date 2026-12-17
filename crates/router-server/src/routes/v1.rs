@@ -968,7 +968,8 @@ pub async fn embeddings(
                         &connection_id,
                         &selected.connection,
                         Some(&model),
-                    );
+                    )
+                    .await;
                     if let Some(tokens) = exact_embedding_usage(response.usage.as_ref()) {
                         save_usage(
                             &state,
@@ -1117,7 +1118,8 @@ pub async fn systemone(
                         &connection_id,
                         &selected.connection,
                         Some(&model),
-                    );
+                    )
+                    .await;
                     if let Some(usage) = response.usage.as_ref().and_then(Value::as_object) {
                         let prompt = usage
                             .get("prompt_tokens")
@@ -1286,7 +1288,8 @@ async fn single_provider_search(state: &AppState, body: Value, provider_input: S
                             &connection_id,
                             &selected.connection,
                             Some(&lock_key),
-                        );
+                        )
+                        .await;
                         Attempt::Done(modality_ok(response))
                     }
                     Err(error) => {
@@ -1422,7 +1425,8 @@ async fn single_provider_fetch(state: &AppState, body: Value, provider_input: St
                             &connection_id,
                             &selected.connection,
                             Some(&lock_key),
-                        );
+                        )
+                        .await;
                         Attempt::Done(modality_ok(response))
                     }
                     // The failure is rebuilt rather than forwarding the core's

@@ -153,9 +153,11 @@ per-request write path does not thrash the cache. A miss only costs a reload.
 
 ## Outbound proxy
 
-`executors/http.rs` holds the process-wide outbound proxy behind an `RwLock` (`OUTBOUND`). A Rust
-HTTP client is per-call, so the setting is read and a client built for each request rather than
-patching a global fetch; an externally-set `HTTP_PROXY` is still consulted through `env_proxy_url`
+`executors/http.rs` holds the process-wide outbound proxy behind an `RwLock` (`OUTBOUND`).
+Requests resolve proxy settings per call and share clients keyed by proxy, redirect
+policy and pinned DNS addresses. At capacity, inserting a client evicts a single
+entry, preferring a pinned pool. The direct and unrelated provider pools can continue
+reusing their connections. `env_proxy_url` still checks the external `HTTP_PROXY`
 when the setting is off. `apply_outbound_proxy_settings` runs at boot (`main.rs`) and on every
 settings write (`routes/settings.rs`), which is what makes "proxy settings take effect without
 restart" true. A read failure must not stop the server: the proxy stays off and the next settings
@@ -357,6 +359,16 @@ loop is running.
 `settings.quotaAutoTrackerEnabled` is re-read on every settings write that touches `codexAutoPing`
 or `quotaAutoTrackerEnabled` itself, and the auto-ping loop is started or stopped to match. The
 toggle takes effect without a restart, the same way the outbound proxy setting does.
+
+## Dashboard requests
+
+The guard borrows request headers and reads the query key only if no supported key
+header is present. Session verification can authorize a dashboard request without
+reading login settings. When settings or key validation require SQLite, the guard
+uses the blocking pool. A failed lookup cannot authorize a request.
+
+Responses under `/api/` default to `Cache-Control: no-store`. An explicit policy on a
+route takes precedence, including the registry's private revalidation and event streams.
 
 ## Anti-spoofing foundation
 

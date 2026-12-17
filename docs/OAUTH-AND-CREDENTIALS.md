@@ -190,8 +190,9 @@ Rate-limit classification also recognizes provider-specific quota codes and
 requests or tokens per minute, including quota errors sent with HTTP 413.
 
 `clear_account_error` resets `testStatus`/`lastError` **only when no active locks
-remain**, clears the succeeded model's lock, and drops expired locks. Getting this
-wrong permanently disables an account.
+remain**, clears the succeeded model's lock, and drops expired locks. The account loop waits
+for a successful response or stream handoff before clearing errors. Healthy
+accounts skip the write. Recovery updates run on the blocking pool.
 
 A status generated at the relay hop is not the provider's. A `520`–`527` from the
 Vercel relay is Cloudflare's edge error for the worker, so `is_relay_edge_error`

@@ -25,8 +25,7 @@ use crate::catalog::catalog::{
 use crate::executors::http::ProxyOptions;
 use crate::handlers::chat_core::streaming::SaveUsageFn;
 use crate::handlers::chat_core::{
-    ChatBody, ChatCoreRequest, ChatLog, ChatResult, CredentialsRefreshedFn, RequestSuccessFn,
-    handle_chat_core,
+    ChatBody, ChatCoreRequest, ChatLog, ChatResult, CredentialsRefreshedFn, handle_chat_core,
 };
 use crate::runtime_config::http_status;
 use crate::services::auth::{
@@ -674,19 +673,6 @@ async fn handle_single_model_chat_inner(
             update_provider_credentials(&db_for_refresh, &refreshed_connection_id, &patch);
         });
 
-        let connection_row = selected.connection.clone();
-        let success_connection_id = connection_id.clone();
-        let success_model = model.clone();
-        let db_for_success = db.clone();
-        let on_request_success: RequestSuccessFn = Arc::new(move || {
-            clear_account_error(
-                &db_for_success,
-                &success_connection_id,
-                &connection_row,
-                Some(success_model.as_str()),
-            );
-        });
-
         let mut credentials = refreshed.credentials;
         credentials.connection_name = Some(selected.connection_name.clone());
 
@@ -744,12 +730,12 @@ async fn handle_single_model_chat_inner(
             proxy_options: proxy_options.clone(),
             cancel: None,
             on_credentials_refreshed: Some(on_credentials_refreshed),
-            on_request_success: Some(on_request_success),
             save_usage,
         })
         .await;
 
         if result.success() {
+            clear_account_error(db, &connection_id, &selected.connection, Some(&model)).await;
             return result;
         }
 

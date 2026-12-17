@@ -6,7 +6,7 @@
 //! loopback.
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -43,46 +43,47 @@ pub fn facts_from(headers: &HeaderMap, peer: SocketAddr) -> RequestFacts {
     }
 }
 
-/// `GuardState` over the live app state.
-///
-/// `require_login` is a synchronous settings read, so it is resolved lazily and
-/// at most once per request: the LLM API path (`/v1/*`) never asks for it, and
-/// making it eager would put a SQLite read on every routed request. The other
-/// three checks are cheap (a signature verify, a `OnceLock` read, one indexed
-/// `SELECT`) and are evaluated only when the path table asks.
-struct LiveGuard<'a> {
-    state: &'a AppState,
-    require_login: std::sync::OnceLock<bool>,
-}
-
-impl GuardState for LiveGuard<'_> {
-    fn require_login(&self) -> bool {
-        *self
-            .require_login
-            .get_or_init(|| self.state.require_login())
-    }
-
+impl GuardState for AppState {
     fn has_valid_cli_token(&self, token: Option<&str>) -> bool {
-        self.state.has_valid_cli_token(token)
+        AppState::has_valid_cli_token(self, token)
     }
 
-    fn is_authenticated(&self, auth_token: Option<&str>) -> bool {
-        if self.state.session.verify_token(auth_token) {
-            return true;
-        }
-        !self.require_login()
+    async fn is_authenticated(&self, auth_token: Option<&str>) -> bool {
+        self.has_valid_session(auth_token) || !self.require_login().await
     }
 
     fn has_valid_session(&self, auth_token: Option<&str>) -> bool {
-        self.state.session.verify_token(auth_token)
+        self.session.verify_token(auth_token)
     }
 
-    fn has_valid_api_key(&self, key: &str) -> bool {
-        self.state
-            .db
-            .with_conn(|conn| router_db::repos::api_keys::validate_api_key(conn, key))
+    async fn has_valid_api_key(&self, key: &str) -> bool {
+        let key = key.to_owned();
+        self.read(move |conn| router_db::repos::api_keys::validate_api_key(conn, &key))
+            .await
             .unwrap_or(false)
     }
+}
+
+fn request_key(request: &Request) -> Option<std::borrow::Cow<'_, str>> {
+    let headers = request.headers();
+    extract_api_key(
+        headers.get("authorization").and_then(|v| v.to_str().ok()),
+        headers.get("x-api-key").and_then(|v| v.to_str().ok()),
+        headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
+        None,
+    )
+    .map(std::borrow::Cow::Borrowed)
+    .or_else(|| {
+        url::form_urlencoded::parse(request.uri().query()?.as_bytes())
+            .find(|(key, _)| key == "key")
+            .map(|(_, value)| value)
+    })
+}
+
+fn default_api_cache_policy(headers: &mut HeaderMap) {
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
 }
 
 /// The middleware.
@@ -92,31 +93,14 @@ pub async fn guard(
     request: Request,
     next: Next,
 ) -> Response {
-    let headers = request.headers().clone();
-    let pathname = request.uri().path().to_string();
-    let facts = facts_from(&headers, peer);
-
-    // The query string is only read for the LLM API's `?key=` fallback.
-    let query_key = request.uri().query().and_then(|q| {
-        url::form_urlencoded::parse(q.as_bytes())
-            .find(|(k, _)| k == "key")
-            .map(|(_, v)| v.into_owned())
-    });
-
-    let api_key = extract_api_key(
-        headers.get("authorization").and_then(|v| v.to_str().ok()),
-        headers.get("x-api-key").and_then(|v| v.to_str().ok()),
-        headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
-        query_key.as_deref(),
-    )
-    .map(str::to_string);
-
-    let guard = LiveGuard {
-        state: &state,
-        require_login: std::sync::OnceLock::new(),
+    let pathname = request.uri().path();
+    let is_api = pathname.starts_with("/api/");
+    let verdict = {
+        let facts = facts_from(request.headers(), peer);
+        let key = request_key(&request);
+        evaluate(pathname, &facts, &state, key.as_deref()).await
     };
-
-    match evaluate(&pathname, &facts, &guard, api_key.as_deref()) {
+    let mut response = match verdict {
         GuardKind::Allow => next.run(request).await,
         GuardKind::Deny { status, error } => {
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
@@ -130,12 +114,41 @@ pub async fn guard(
             }
             response
         }
+    };
+    if is_api {
+        default_api_cache_policy(response.headers_mut());
     }
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_defaults_to_no_store_but_keeps_explicit_revalidation() {
+        let mut headers = HeaderMap::new();
+        default_api_cache_policy(&mut headers);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+        default_api_cache_policy(&mut headers);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+    }
+
+    #[test]
+    fn key_headers_precede_a_decoded_query_key() {
+        let mut request = Request::new(axum::body::Body::empty());
+        *request.uri_mut() = "/v1/models?key=test%2Bkey".parse().unwrap();
+        assert_eq!(request_key(&request).as_deref(), Some("test+key"));
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer preferred"),
+        );
+        assert_eq!(request_key(&request).as_deref(), Some("preferred"));
+    }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();

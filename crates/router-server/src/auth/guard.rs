@@ -161,17 +161,15 @@ fn origin_hostname(origin: &str) -> Option<String> {
 /// The host-side state the guard consults. A trait so the decision can be
 /// tested without a database.
 pub trait GuardState {
-    /// Whether `requireLogin` is not disabled.
-    fn require_login(&self) -> bool;
     /// Whether the token matches the local CLI token.
     fn has_valid_cli_token(&self, token: Option<&str>) -> bool;
     /// A valid JWT, or login not required.
-    fn is_authenticated(&self, auth_token: Option<&str>) -> bool;
+    fn is_authenticated(&self, auth_token: Option<&str>) -> impl Future<Output = bool> + Send;
     /// A valid JWT, with no `requireLogin` fallback. The always-protected
     /// routes need a real credential even when login is off.
     fn has_valid_session(&self, auth_token: Option<&str>) -> bool;
     /// Whether the key matches a stored API key.
-    fn has_valid_api_key(&self, key: &str) -> bool;
+    fn has_valid_api_key(&self, key: &str) -> impl Future<Output = bool> + Send;
 }
 
 pub fn is_public_llm_api(pathname: &str) -> bool {
@@ -205,7 +203,7 @@ pub fn extract_api_key<'a>(
     query_key
 }
 
-pub fn can_access_public_llm_api<S: GuardState>(
+pub async fn can_access_public_llm_api<S: GuardState>(
     facts: &RequestFacts,
     state: &S,
     api_key: Option<&str>,
@@ -216,24 +214,30 @@ pub fn can_access_public_llm_api<S: GuardState>(
     if state.has_valid_cli_token(facts.cli_token.as_deref()) {
         return true;
     }
-    api_key.is_some_and(|k| state.has_valid_api_key(k))
+    match api_key {
+        Some(key) => state.has_valid_api_key(key).await,
+        None => false,
+    }
 }
 
-pub fn can_access_local_only_route<S: GuardState>(facts: &RequestFacts, state: &S) -> bool {
+pub async fn can_access_local_only_route<S: GuardState>(facts: &RequestFacts, state: &S) -> bool {
     if state.has_valid_cli_token(facts.cli_token.as_deref()) {
         return true;
     }
-    facts.is_local() && state.is_authenticated(facts.auth_token.as_deref())
+    facts.is_local() && state.is_authenticated(facts.auth_token.as_deref()).await
 }
 
 /// `api_key` is the value `extract_api_key` returned, if any.
-pub fn evaluate<S: GuardState>(
+pub async fn evaluate<S: GuardState>(
     pathname: &str,
     facts: &RequestFacts,
     state: &S,
     api_key: Option<&str>,
 ) -> GuardKind {
-    if matches_prefix(LOCAL_ONLY_PATHS, pathname) && !can_access_local_only_route(facts, state) {
+    if matches_prefix(LOCAL_ONLY_PATHS, pathname) {
+        if can_access_local_only_route(facts, state).await {
+            return GuardKind::Allow;
+        }
         return GuardKind::Deny {
             status: 403,
             error: "Local only: CLI token required",
@@ -253,7 +257,7 @@ pub fn evaluate<S: GuardState>(
     }
 
     if is_public_llm_api(pathname) {
-        if can_access_public_llm_api(facts, state, api_key) {
+        if can_access_public_llm_api(facts, state, api_key).await {
             return GuardKind::Allow;
         }
         return GuardKind::Deny {
@@ -269,7 +273,7 @@ pub fn evaluate<S: GuardState>(
             return GuardKind::Allow;
         }
         if state.has_valid_cli_token(facts.cli_token.as_deref())
-            || state.is_authenticated(facts.auth_token.as_deref())
+            || state.is_authenticated(facts.auth_token.as_deref()).await
         {
             return GuardKind::Allow;
         }
@@ -280,10 +284,7 @@ pub fn evaluate<S: GuardState>(
     }
 
     if pathname.starts_with("/dashboard") {
-        if !state.require_login() {
-            return GuardKind::Allow;
-        }
-        if state.is_authenticated(facts.auth_token.as_deref()) {
+        if state.is_authenticated(facts.auth_token.as_deref()).await {
             return GuardKind::Allow;
         }
         return GuardKind::Redirect { location: "/login" };
@@ -328,19 +329,16 @@ mod tests {
     }
 
     impl GuardState for Fake {
-        fn require_login(&self) -> bool {
-            self.require_login
-        }
         fn has_valid_cli_token(&self, token: Option<&str>) -> bool {
             self.cli && token.is_some()
         }
-        fn is_authenticated(&self, token: Option<&str>) -> bool {
+        async fn is_authenticated(&self, token: Option<&str>) -> bool {
             !self.require_login || (self.authenticated && token.is_some())
         }
         fn has_valid_session(&self, token: Option<&str>) -> bool {
             self.authenticated && token.is_some()
         }
-        fn has_valid_api_key(&self, _key: &str) -> bool {
+        async fn has_valid_api_key(&self, _key: &str) -> bool {
             self.api_key
         }
     }
@@ -384,17 +382,17 @@ mod tests {
         assert!(is_public_llm_api("/systemone"));
     }
 
-    #[test]
-    fn local_requests_allow_the_llm_api() {
+    #[tokio::test]
+    async fn local_requests_allow_the_llm_api() {
         let state = Fake::default();
-        assert!(can_access_public_llm_api(&local(), &state, None));
-        assert!(!can_access_public_llm_api(&remote(), &state, None));
+        assert!(can_access_public_llm_api(&local(), &state, None).await);
+        assert!(!can_access_public_llm_api(&remote(), &state, None).await);
         assert_eq!(
-            evaluate("/v1/models", &local(), &state, None),
+            evaluate("/v1/models", &local(), &state, None).await,
             GuardKind::Allow
         );
         assert_eq!(
-            evaluate("/v1/models", &remote(), &state, None),
+            evaluate("/v1/models", &remote(), &state, None).await,
             GuardKind::Deny {
                 status: 401,
                 error: "API key required for remote API access"
@@ -402,50 +400,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_remote_llm_request_needs_a_valid_api_key() {
+    #[tokio::test]
+    async fn a_remote_llm_request_needs_a_valid_api_key() {
         let state = Fake {
             api_key: true,
             ..Default::default()
         };
-        assert!(can_access_public_llm_api(&remote(), &state, Some("sk-x")));
-        assert!(!can_access_public_llm_api(&remote(), &state, None));
+        assert!(can_access_public_llm_api(&remote(), &state, Some("sk-x")).await);
+        assert!(!can_access_public_llm_api(&remote(), &state, None).await);
         // A key the store rejects is no better than no key.
-        assert!(!can_access_public_llm_api(
-            &remote(),
-            &Fake::default(),
-            Some("sk-x")
-        ));
+        assert!(!can_access_public_llm_api(&remote(), &Fake::default(), Some("sk-x")).await);
         assert_eq!(
-            evaluate("/v1/models", &remote(), &state, Some("sk-x")),
+            evaluate("/v1/models", &remote(), &state, Some("sk-x")).await,
             GuardKind::Allow
         );
     }
 
-    #[test]
-    fn cli_token_opens_everything_local_only() {
+    #[tokio::test]
+    async fn cli_token_opens_everything_local_only() {
         let state = Fake {
             cli: true,
             ..Default::default()
         };
         let mut facts = remote();
         facts.cli_token = Some("token".into());
-        assert!(can_access_local_only_route(&facts, &state));
+        assert!(can_access_local_only_route(&facts, &state).await);
         assert_eq!(
-            evaluate("/api/auth/reset-password", &facts, &state, None),
+            evaluate("/api/auth/reset-password", &facts, &state, None).await,
             GuardKind::Allow
         );
         assert_eq!(
-            evaluate("/api/version/update", &facts, &state, None),
+            evaluate("/api/version/update", &facts, &state, None).await,
             GuardKind::Allow
         );
     }
 
-    #[test]
-    fn local_only_route_needs_local_or_cli() {
+    #[tokio::test]
+    async fn local_only_route_needs_local_or_cli() {
         let state = Fake::default();
         assert_eq!(
-            evaluate("/api/auth/reset-password", &remote(), &state, None),
+            evaluate("/api/auth/reset-password", &remote(), &state, None).await,
             GuardKind::Deny {
                 status: 403,
                 error: "Local only: CLI token required"
@@ -454,7 +448,7 @@ mod tests {
         // Local but unauthenticated is still refused: localness and
         // authentication are both required.
         assert_eq!(
-            evaluate("/api/auth/reset-password", &local(), &state, None),
+            evaluate("/api/auth/reset-password", &local(), &state, None).await,
             GuardKind::Deny {
                 status: 403,
                 error: "Local only: CLI token required"
@@ -467,13 +461,13 @@ mod tests {
         let mut facts = local();
         facts.auth_token = Some("jwt".into());
         assert_eq!(
-            evaluate("/api/auth/reset-password", &facts, &state, None),
+            evaluate("/api/auth/reset-password", &facts, &state, None).await,
             GuardKind::Allow
         );
     }
 
-    #[test]
-    fn always_protected_needs_a_real_token_even_with_require_login_off() {
+    #[tokio::test]
+    async fn always_protected_needs_a_real_token_even_with_require_login_off() {
         // `requireLogin: false` makes `is_authenticated` true for everyone, but
         // these routes need a real credential, so the CLI/JWT check is the only
         // gate and a bare remote caller stays out.
@@ -482,7 +476,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            evaluate("/api/settings/database", &remote(), &state, None),
+            evaluate("/api/settings/database", &remote(), &state, None).await,
             GuardKind::Deny {
                 status: 401,
                 error: "Unauthorized"
@@ -498,13 +492,13 @@ mod tests {
         let mut facts = remote();
         facts.auth_token = Some("jwt".into());
         assert_eq!(
-            evaluate("/api/settings/database", &facts, &authed, None),
+            evaluate("/api/settings/database", &facts, &authed, None).await,
             GuardKind::Allow
         );
 
         let strict = Fake::default();
         assert_eq!(
-            evaluate("/api/settings/database", &remote(), &strict, None),
+            evaluate("/api/settings/database", &remote(), &strict, None).await,
             GuardKind::Deny {
                 status: 401,
                 error: "Unauthorized"
@@ -512,15 +506,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn api_routes_deny_by_default_but_allow_the_list() {
+    #[tokio::test]
+    async fn api_routes_deny_by_default_but_allow_the_list() {
         let state = Fake::default();
         assert_eq!(
-            evaluate("/api/health", &remote(), &state, None),
+            evaluate("/api/health", &remote(), &state, None).await,
             GuardKind::Allow
         );
         assert_eq!(
-            evaluate("/api/keys", &remote(), &state, None),
+            evaluate("/api/keys", &remote(), &state, None).await,
             GuardKind::Deny {
                 status: 401,
                 error: "Unauthorized"
@@ -528,35 +522,35 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dashboard_redirects_to_login_when_require_login() {
+    #[tokio::test]
+    async fn dashboard_redirects_to_login_when_require_login() {
         let state = Fake::default();
         assert_eq!(
-            evaluate("/dashboard", &remote(), &state, None),
+            evaluate("/dashboard", &remote(), &state, None).await,
             GuardKind::Redirect { location: "/login" }
         );
         assert_eq!(
-            evaluate("/", &remote(), &state, None),
+            evaluate("/", &remote(), &state, None).await,
             GuardKind::Redirect {
                 location: "/dashboard"
             }
         );
     }
 
-    #[test]
-    fn dashboard_is_open_when_require_login_is_off() {
+    #[tokio::test]
+    async fn dashboard_is_open_when_require_login_is_off() {
         let state = Fake {
             require_login: false,
             ..Default::default()
         };
         assert_eq!(
-            evaluate("/dashboard", &remote(), &state, None),
+            evaluate("/dashboard", &remote(), &state, None).await,
             GuardKind::Allow
         );
     }
 
-    #[test]
-    fn an_authenticated_dashboard_request_passes() {
+    #[tokio::test]
+    async fn an_authenticated_dashboard_request_passes() {
         let state = Fake {
             authenticated: true,
             ..Default::default()
@@ -564,7 +558,7 @@ mod tests {
         let mut facts = remote();
         facts.auth_token = Some("jwt".into());
         assert_eq!(
-            evaluate("/dashboard", &facts, &state, None),
+            evaluate("/dashboard", &facts, &state, None).await,
             GuardKind::Allow
         );
     }

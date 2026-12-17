@@ -6,8 +6,6 @@
 //! entirely), and an object carries `{attempts, delayMs}` where a missing
 //! `delayMs` falls back to `RETRY_DELAY_MS`.
 
-use std::collections::HashMap;
-
 use serde_json::Value;
 
 use crate::runtime_config::RETRY_DELAY_MS;
@@ -45,46 +43,29 @@ pub fn resolve_retry_entry(entry: Option<&Value>) -> RetryEntry {
     RetryEntry { attempts, delay_ms }
 }
 
-/// The resolved retry table: defaults overlaid with a transport's overrides.
-#[derive(Debug, Clone, Default)]
-pub struct RetryConfig {
-    entries: HashMap<u16, RetryEntry>,
+/// Borrow the provider overrides. Most successful requests need no table or allocations.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RetryConfig<'a> {
+    overrides: Option<&'a serde_json::Map<String, Value>>,
 }
 
-impl RetryConfig {
-    /// The default table plus a transport's overrides.
-    pub fn merged(transport_retry: Option<&Value>) -> Self {
-        let mut entries = HashMap::new();
-        for (status, attempts, delay) in [
-            (429u16, 0u32, 0u64),
-            (502, 3, 3000),
-            (503, 3, 2000),
-            (504, 2, 3000),
-        ] {
-            entries.insert(
-                status,
-                RetryEntry {
-                    attempts,
-                    delay_ms: delay,
-                },
-            );
+impl<'a> RetryConfig<'a> {
+    pub fn merged(transport_retry: Option<&'a Value>) -> Self {
+        Self {
+            overrides: transport_retry.and_then(Value::as_object),
         }
-        if let Some(map) = transport_retry.and_then(Value::as_object) {
-            for (key, value) in map {
-                if let Ok(status) = key.parse::<u16>() {
-                    entries.insert(status, resolve_retry_entry(Some(value)));
+    }
+
+    pub fn entry(&self, status: u16) -> RetryEntry {
+        if let Some(overrides) = self.overrides {
+            for (key, value) in overrides.iter().rev() {
+                if key.parse::<u16>() == Ok(status) {
+                    return resolve_retry_entry(Some(value));
                 }
             }
         }
-        Self { entries }
-    }
-
-    /// The resolved entry for a status code, disabled when absent.
-    pub fn entry(&self, status: u16) -> RetryEntry {
-        self.entries
-            .get(&status)
-            .copied()
-            .unwrap_or(RetryEntry::DISABLED)
+        let (attempts, delay_ms) = crate::runtime_config::default_retry_for_status(status);
+        RetryEntry { attempts, delay_ms }
     }
 }
 
@@ -129,7 +110,8 @@ mod tests {
 
     #[test]
     fn a_number_override_keeps_the_legacy_delay() {
-        let c = RetryConfig::merged(Some(&json!({"429": 0})));
+        let overrides = json!({"429": 0});
+        let c = RetryConfig::merged(Some(&overrides));
         assert_eq!(
             c.entry(429),
             RetryEntry {
@@ -141,7 +123,8 @@ mod tests {
 
     #[test]
     fn an_object_override_may_set_attempts_only() {
-        let c = RetryConfig::merged(Some(&json!({"429": {"attempts": 3}})));
+        let overrides = json!({"429": {"attempts": 3}});
+        let c = RetryConfig::merged(Some(&overrides));
         assert_eq!(
             c.entry(429),
             RetryEntry {
@@ -153,7 +136,8 @@ mod tests {
 
     #[test]
     fn an_explicit_delay_wins() {
-        let c = RetryConfig::merged(Some(&json!({"503": {"attempts": 1, "delayMs": 500}})));
+        let overrides = json!({"503": {"attempts": 1, "delayMs": 500}});
+        let c = RetryConfig::merged(Some(&overrides));
         assert_eq!(
             c.entry(503),
             RetryEntry {

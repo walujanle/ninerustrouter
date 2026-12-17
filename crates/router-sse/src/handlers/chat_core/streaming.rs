@@ -29,10 +29,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::executors::executor::{ByteStream, UpstreamResponse};
+use crate::handlers::chat_core::ChatLog;
 use crate::handlers::chat_core::non_streaming::upstream_response_headers;
 use crate::handlers::chat_core::request_detail::{format_done_line, save_usage_stats};
 use crate::handlers::chat_core::sse_to_json::is_responses_provider;
-use crate::handlers::chat_core::{ChatLog, RequestSuccessFn};
 use crate::providers::registry::registry;
 use crate::runtime_config::{SSE_KEEPALIVE_INTERVAL_MS, STREAM_STALL_TIMEOUT_MS, http_status};
 use crate::translator::{formats, needs_translation};
@@ -150,7 +150,6 @@ pub struct StreamingRequest<'a> {
     pub log: Option<Arc<dyn ChatLog>>,
     pub session_id: Option<&'a str>,
     pub on_stream_complete: Option<StreamCompleteFn>,
-    pub on_request_success: Option<RequestSuccessFn>,
     /// `appendRequestLog` from the streaming flush.
     pub hooks: Option<Arc<dyn StreamHooks>>,
     pub pending: Option<PendingRequest>,
@@ -162,32 +161,14 @@ pub async fn handle_streaming_response(
     request: StreamingRequest<'_>,
     cancel: Option<CancellationToken>,
 ) -> StreamingResult {
-    if let Some(on_request_success) = &request.on_request_success {
-        // `Promise.resolve().then(onRequestSuccess).catch(…)`: the failure must
-        // not affect the stream. Without a runtime the call runs inline.
-        let callback = Arc::clone(on_request_success);
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()))
-                        .is_err()
-                    {
-                        tracing::error!("[ChatCore] onRequestSuccess failed");
-                    }
-                });
-            }
-            Err(_) => callback(),
-        }
-    }
-
     // When the upstream returns HTML/text instead of SSE (a Cloudflare 5xx page,
     // say), piping it through the SSE transform crashes the client. Read the
     // body, pull a short message from the <title>, sanitise it, and return a
     // clean JSON error. Untrusted upstream text must never reach the client
     // verbatim — the UI may render error.message as HTML.
     let upstream_status = provider_response.status;
-    let headers = provider_response.headers.clone();
-    let upstream_content_type = headers
+    let upstream_content_type = provider_response
+        .headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
@@ -196,9 +177,12 @@ pub async fn handle_streaming_response(
         && !upstream_content_type.contains("text/event-stream")
         && !upstream_content_type.contains("application/json")
     {
-        let body_text = provider_response.text().await.unwrap_or_default();
+        let body_text = provider_response
+            .diagnostic_text()
+            .await
+            .unwrap_or_default();
         let short_msg = sanitize_upstream_message(&body_text, &upstream_content_type);
-        let status = if upstream_status == 0 {
+        let status = if upstream_status < 400 {
             http_status::BAD_GATEWAY
         } else {
             upstream_status
@@ -226,6 +210,9 @@ pub async fn handle_streaming_response(
         // the stream stops here, which is what cancelling the token does.
         if let Some(cancel) = &cancel {
             cancel.cancel();
+        }
+        if let Some(pending) = request.pending {
+            pending.fail();
         }
         return StreamingResult {
             success: false,
@@ -285,6 +272,7 @@ pub async fn handle_streaming_response(
         .unwrap_or(STREAM_STALL_TIMEOUT_MS);
     // `into_byte_stream()` is the executor contract's uniform body view — the
     // stream handler must not care which executor produced it.
+    let hints = upstream_response_headers(&provider_response.headers);
     let transformed_body = pipe_with_disconnect(
         provider_response.into_byte_stream(),
         transform_stream,
@@ -298,7 +286,7 @@ pub async fn handle_streaming_response(
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    out_headers.extend(upstream_response_headers(&headers));
+    out_headers.extend(hints);
 
     StreamingResult {
         success: true,
@@ -429,10 +417,21 @@ mod tests {
             log: None,
             session_id: None,
             on_stream_complete: None,
-            on_request_success: None,
             hooks: None,
             pending: None,
         }
+    }
+
+    #[tokio::test]
+    async fn html_with_success_status_is_a_gateway_failure() {
+        let result = handle_streaming_response(
+            text_response(200, "text/html", "maintenance"),
+            guard_request(),
+            None,
+        )
+        .await;
+        assert!(!result.success);
+        assert_eq!(result.status, 502);
     }
 
     #[tokio::test]

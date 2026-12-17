@@ -26,11 +26,11 @@ use regex::Regex;
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio_util::sync::CancellationToken;
 
 use crate::credentials::Credentials;
 use crate::executors::executor::{
     ExecError, ExecuteRequest, Executor, UpstreamBody, UpstreamResponse, insert_header,
+    sleep_abortable,
 };
 use crate::providers::lookup::is_muse_spark_model;
 use crate::providers::model::Transport;
@@ -400,25 +400,6 @@ async fn classify_rejection(response: UpstreamResponse) -> (Rejection, UpstreamR
         Rejection::Session
     };
     (kind, rebuilt)
-}
-
-/// `sleep(ms, signal)`: resolves early when the client disconnects, then the
-/// caller surfaces the cancel.
-async fn sleep_abortable(
-    duration: Duration,
-    cancel: Option<&CancellationToken>,
-) -> Result<(), ExecError> {
-    match cancel {
-        Some(token) => tokio::select! {
-            biased;
-            _ = token.cancelled() => Err(ExecError::Cancelled),
-            _ = tokio::time::sleep(duration) => Ok(()),
-        },
-        None => {
-            tokio::time::sleep(duration).await;
-            Ok(())
-        }
-    }
 }
 
 // ─── request shape ───────────────────────────────────────────────────────

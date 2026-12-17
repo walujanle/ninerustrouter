@@ -74,19 +74,19 @@ the inner answer and records its usage. The registry lists **opencode** and
 
 ## SSRF guard
 
-Three layers, all required, all security boundaries:
+The public URL checks accept HTTP and HTTPS without embedded credentials. The literal
+host guard rejects private destinations, including IPv4-mapped IPv6 addresses. DNS
+must return at least one address and every address must pass the same checks.
 
-1. Literal host/IP checks.
-2. DNS resolution of non-literal hostnames.
-3. Manual redirect re-validation in `fetch_public`.
+Dedicated search providers use manual redirects. Every hop must preserve the original
+scheme, hostname and port because a provider can put tokens in custom headers or the
+request body. The gateway checks DNS again on each hop and pins direct connections to
+that approved address list. An explicitly selected proxy or relay still controls its
+own destination resolution and must enforce equivalent network policy.
 
-Use `reqwest` with `redirect(Policy::none())` and follow hops yourself — the default redirect
-policy silently drops layer 3. Hand-roll IPv4→u32 and the IPv6 group parser; a crate that
-normalises differently defeats the point, which is that `::ffff:127.0.0.1` and `::ffff:7f00:1`
-compare equal.
-
-Dedicated test set: loopback, link-local, private ranges, IPv6-mapped forms, DNS rebinding,
-redirect-to-private.
+The search timeout covers DNS validation, redirects, sending and reading the final
+body. Shared modality requests also include the body read in their timeout. Successful
+responses allow 64 MiB of decoded bytes and upstream errors allow 256 KiB.
 
 ## Lock-key scoping
 

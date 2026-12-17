@@ -65,7 +65,7 @@ use crate::utils::chat_log::{fmt_think, tag_for_session};
 use crate::utils::client_detector::{detect_client_tool, is_native_passthrough};
 use crate::utils::error::{build_error_body, format_provider_error, parse_upstream_error};
 use crate::utils::fingerprint::ToolNameMap;
-use crate::utils::stream::{PendingRequest, StreamCompleteFn, StreamHooks};
+use crate::utils::stream::{PendingRequest, StreamHooks};
 use crate::utils::tool_deduper::dedupe_tools;
 use crate::utils::usage_tracking::estimate_input_tokens;
 
@@ -82,9 +82,6 @@ pub trait ChatLog: ExecutorLog {
     fn error_line(&self, tag: &str, symbol: &str, message: &str);
 }
 
-/// `onRequestSuccess()` — fire-and-forget.
-pub type RequestSuccessFn = Arc<dyn Fn() + Send + Sync>;
-
 /// The request context every chat handler reads.
 pub struct ChatContext<'a> {
     pub provider: &'a str,
@@ -93,8 +90,6 @@ pub struct ChatContext<'a> {
     pub source_format: &'a str,
     /// The format we spoke to the provider in.
     pub target_format: &'a str,
-    pub user_agent: Option<&'a str>,
-    pub stream: bool,
     pub request_start_time_ms: i64,
     pub connection_id: Option<&'a str>,
     pub api_key: Option<&'a str>,
@@ -104,10 +99,6 @@ pub struct ChatContext<'a> {
     /// `_customToolNames` (OpenAI Responses only).
     pub custom_tool_names: Option<&'a HashSet<String>>,
     pub req_tag: &'a str,
-    pub log: Option<Arc<dyn ChatLog>>,
-    pub credentials: Option<&'a Credentials>,
-    pub on_stream_complete: Option<StreamCompleteFn>,
-    pub on_request_success: Option<RequestSuccessFn>,
 }
 
 /// The response body a chat handler produces.
@@ -251,7 +242,6 @@ pub struct ChatCoreRequest<'a> {
     pub proxy_options: ProxyOptions,
     pub cancel: Option<CancellationToken>,
     pub on_credentials_refreshed: Option<CredentialsRefreshedFn>,
-    pub on_request_success: Option<RequestSuccessFn>,
     pub save_usage: SaveUsageFn,
 }
 
@@ -308,7 +298,6 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         proxy_options,
         cancel,
         on_credentials_refreshed,
-        on_request_success,
         save_usage,
     } = request;
 
@@ -851,7 +840,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             pending.fail();
         }
         let status = provider_response.status;
-        let headers = provider_response.headers.clone();
+        let retry_headers = upstream_response_headers(&provider_response.headers);
         let body_text = provider_response.text().await.unwrap_or_default();
         let parsed = executor.parse_error(status, &body_text);
         let upstream = parse_upstream_error(status, &body_text, Some(&parsed));
@@ -884,7 +873,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             upstream.status_code,
             &err_msg,
             upstream.resets_at_ms,
-            upstream_response_headers(&headers),
+            retry_headers,
         );
     }
 
@@ -894,41 +883,24 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         } else {
             HashSet::new()
         };
-    let fire_success = || {
-        if let Some(callback) = &on_request_success
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            let callback = Arc::clone(callback);
-            handle.spawn(async move { callback() });
-        }
+    let ctx = ChatContext {
+        provider,
+        model,
+        source_format,
+        target_format: &target_format,
+        request_start_time_ms,
+        connection_id,
+        api_key,
+        client_endpoint,
+        tool_name_map: tool_name_map.as_ref(),
+        custom_tool_names: Some(&custom_set),
+        req_tag,
     };
 
-    // Provider forced streaming, client asked for JSON: fold the SSE back.
     if !client_requested_streaming && provider_requires_streaming {
-        let ctx = ChatContext {
-            provider,
-            model,
-            source_format,
-            target_format: &target_format,
-            user_agent,
-            stream,
-            request_start_time_ms,
-            connection_id,
-            api_key,
-            client_endpoint,
-            tool_name_map: tool_name_map.as_ref(),
-            custom_tool_names: Some(&custom_set),
-            req_tag,
-            log: log.clone(),
-            credentials: Some(credentials),
-            on_stream_complete: None,
-            on_request_success: on_request_success.clone(),
-        };
         match handle_forced_sse_to_json(provider_response, &ctx).await {
             Ok(result) => {
-                fire_success();
-                drop(pending);
-                finish_non_streaming(&result, &hooks, model, provider, connection_id);
+                finish_non_streaming(&result, &hooks, &ctx, pending);
                 return result;
             }
             Err(response) => provider_response = *response,
@@ -936,29 +908,8 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     }
 
     if !stream {
-        let ctx = ChatContext {
-            provider,
-            model,
-            source_format,
-            target_format: &target_format,
-            user_agent,
-            stream,
-            request_start_time_ms,
-            connection_id,
-            api_key,
-            client_endpoint,
-            tool_name_map: tool_name_map.as_ref(),
-            custom_tool_names: Some(&custom_set),
-            req_tag,
-            log: log.clone(),
-            credentials: Some(credentials),
-            on_stream_complete: None,
-            on_request_success: on_request_success.clone(),
-        };
         let result = handle_non_streaming_response(provider_response, &ctx).await;
-        fire_success();
-        drop(pending);
-        finish_non_streaming(&result, &hooks, model, provider, connection_id);
+        finish_non_streaming(&result, &hooks, &ctx, pending);
         return result;
     }
 
@@ -990,7 +941,6 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             log,
             session_id: credentials.client_session_id.as_deref(),
             on_stream_complete: Some(on_stream_complete),
-            on_request_success,
             hooks,
             pending,
         },
@@ -1020,18 +970,24 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
 fn finish_non_streaming(
     result: &ChatResult,
     hooks: &Option<Arc<dyn StreamHooks>>,
-    model: &str,
-    provider: &str,
-    connection_id: Option<&str>,
+    ctx: &ChatContext<'_>,
+    pending: Option<PendingRequest>,
 ) {
+    if let Some(pending) = pending {
+        if result.success() {
+            drop(pending);
+        } else {
+            pending.fail();
+        }
+    }
     let Some(hooks) = hooks else {
         return;
     };
     if let Some(log) = &result.log {
         let mut entry = json!({
-            "model": model,
-            "provider": provider,
-            "connectionId": connection_id,
+            "model": ctx.model,
+            "provider": ctx.provider,
+            "connectionId": ctx.connection_id,
         });
         if let (Some(obj), Some(extra)) = (entry.as_object_mut(), log.as_object()) {
             for (k, v) in extra {

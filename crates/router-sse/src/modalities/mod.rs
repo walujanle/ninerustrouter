@@ -38,7 +38,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::credentials::Credentials;
-use crate::executors::http::{ProxyOptions, prepare_send};
+use crate::executors::http::{
+    MAX_ERROR_BYTES, MAX_JSON_BYTES, ProxyOptions, limited_text, prepare_send,
+};
 use crate::utils::error::build_error_body;
 
 pub mod embeddings;
@@ -270,58 +272,62 @@ impl ModalityHttp {
         proxy_options: &ProxyOptions,
         timeout_ms: u64,
     ) -> Result<ModalityHttpResponse, SendFailure> {
-        let target = prepare_send(url, proxy_options)
-            .await
-            .map_err(|e| SendFailure::Error(e.to_string()))?;
-
-        let mut request = match method {
-            "GET" => target.client.get(&target.url),
-            _ => target.client.post(&target.url),
-        };
-
-        let mut header_map = reqwest::header::HeaderMap::new();
-        for (name, value) in headers {
-            crate::executors::executor::insert_header(&mut header_map, name, value)
+        tokio::time::timeout(Duration::from_millis(timeout_ms), async {
+            let target = prepare_send(url, proxy_options)
+                .await
                 .map_err(|e| SendFailure::Error(e.to_string()))?;
-        }
-        for (name, value) in &target.extra_headers {
-            crate::executors::executor::insert_header(&mut header_map, name, value)
+
+            let mut request = match method {
+                "GET" => target.client.get(&target.url),
+                _ => target.client.post(&target.url),
+            };
+
+            let mut header_map = reqwest::header::HeaderMap::new();
+            for (name, value) in headers {
+                crate::executors::executor::insert_header(&mut header_map, name, value)
+                    .map_err(|e| SendFailure::Error(e.to_string()))?;
+            }
+            for (name, value) in &target.extra_headers {
+                crate::executors::executor::insert_header(&mut header_map, name, value)
+                    .map_err(|e| SendFailure::Error(e.to_string()))?;
+            }
+            request = request.headers(header_map);
+
+            request = match body {
+                ModalityBody::Json(value) => request.json(value),
+                ModalityBody::Bytes(bytes) => request.body(bytes),
+                ModalityBody::Multipart(form) => request.multipart(form),
+                ModalityBody::Empty => request,
+            };
+
+            let response = request
+                .send()
+                .await
+                .map_err(|e| SendFailure::Error(e.without_url().to_string()))?;
+
+            let status = response.status().as_u16();
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/json")
+                .to_string();
+            let limit = if status >= 400 {
+                MAX_ERROR_BYTES
+            } else {
+                MAX_JSON_BYTES
+            };
+            let text = limited_text(response, limit)
+                .await
                 .map_err(|e| SendFailure::Error(e.to_string()))?;
-        }
-        for (name, value) in header_map.iter() {
-            request = request.header(name, value);
-        }
-
-        request = match body {
-            ModalityBody::Json(value) => request.json(value),
-            ModalityBody::Bytes(bytes) => request.body(bytes),
-            ModalityBody::Multipart(form) => request.multipart(form),
-            ModalityBody::Empty => request,
-        };
-
-        let sent = tokio::time::timeout(Duration::from_millis(timeout_ms), request.send()).await;
-        let response = match sent {
-            Ok(Ok(response)) => response,
-            Ok(Err(e)) => return Err(SendFailure::Error(e.to_string())),
-            Err(_) => return Err(SendFailure::Timeout),
-        };
-
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/json")
-            .to_string();
-        let text = response
-            .text()
-            .await
-            .map_err(|e| SendFailure::Error(e.to_string()))?;
-        Ok(ModalityHttpResponse {
-            status,
-            content_type,
-            text,
+            Ok(ModalityHttpResponse {
+                status,
+                content_type,
+                text,
+            })
         })
+        .await
+        .map_err(|_| SendFailure::Timeout)?
     }
 }
 

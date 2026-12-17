@@ -11,7 +11,6 @@
 //! the moment headers land. A client-level `timeout` would instead kill a
 //! long SSE stream mid-flight.
 
-use std::collections::HashMap;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -23,7 +22,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::credentials::Credentials;
-use crate::executors::http::{ProxyOptions, SendError, prepare_send};
+use crate::executors::http::{
+    MAX_ERROR_BYTES, MAX_JSON_BYTES, ProxyOptions, SendError, limited_text, prepare_send,
+};
 use crate::executors::oauth::should_refresh_credentials;
 use crate::executors::retry::RetryConfig;
 use crate::providers::model::Transport;
@@ -119,17 +120,44 @@ pub struct UpstreamResponse {
 }
 
 impl UpstreamResponse {
-    /// `response.text()`: consumes the body either way.
+    /// JSON callers impose their own response deadline. Error diagnostics
+    /// have a shorter budget so a stalled error page cannot block fallback.
     pub async fn text(self) -> Result<String, ExecError> {
+        if self.status >= 400 {
+            self.diagnostic_text().await
+        } else {
+            self.read_text(MAX_JSON_BYTES).await
+        }
+    }
+
+    pub(crate) async fn diagnostic_text(self) -> Result<String, ExecError> {
+        tokio::time::timeout(Duration::from_secs(10), self.read_text(MAX_ERROR_BYTES))
+            .await
+            .map_err(|_| ExecError::Io(std::io::ErrorKind::TimedOut.into()))?
+    }
+
+    async fn read_text(self, limit: usize) -> Result<String, ExecError> {
         match self.body {
-            UpstreamBody::Buffered(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-            UpstreamBody::Stream(response) => response.text().await.map_err(ExecError::Request),
+            UpstreamBody::Buffered(bytes) => {
+                if bytes.len() > limit {
+                    return Err(ExecError::BodyTooLarge);
+                }
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            UpstreamBody::Stream(response) => limited_text(response, limit)
+                .await
+                .map_err(ExecError::Request),
             UpstreamBody::Synthesized(mut stream) => {
                 let mut out = Vec::new();
                 while let Some(chunk) = stream.next().await {
-                    out.extend_from_slice(&chunk.map_err(ExecError::Io)?);
+                    let chunk = chunk.map_err(ExecError::Io)?;
+                    if chunk.len() > limit - out.len() {
+                        return Err(ExecError::BodyTooLarge);
+                    }
+                    out.extend_from_slice(&chunk);
                 }
-                Ok(String::from_utf8_lossy(&out).into_owned())
+                Ok(String::from_utf8(out)
+                    .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
             }
         }
     }
@@ -175,6 +203,8 @@ impl UpstreamResponse {
 /// An executor failure.
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
+    #[error("upstream response body too large")]
+    BodyTooLarge,
     #[error("upstream request failed: {0}")]
     Request(reqwest::Error),
     #[error("request cancelled")]
@@ -202,6 +232,25 @@ impl From<SendError> for ExecError {
         match value {
             SendError::Build(e) => ExecError::Request(e),
             SendError::StrictProxy(m) => ExecError::StrictProxy(m),
+        }
+    }
+}
+
+/// `sleep(ms, signal)`: resolves early when the client disconnects, then the
+/// caller surfaces the cancel.
+pub(super) async fn sleep_abortable(
+    duration: Duration,
+    cancel: Option<&CancellationToken>,
+) -> Result<(), ExecError> {
+    match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(ExecError::Cancelled),
+            _ = tokio::time::sleep(duration) => Ok(()),
+        },
+        None => {
+            tokio::time::sleep(duration).await;
+            Ok(())
         }
     }
 }
@@ -351,27 +400,24 @@ pub trait Executor: Send + Sync {
 
     /// `Some(wait)` means the caller should retry the same URL after sleeping;
     /// the attempt counter has already been incremented.
-    async fn try_retry(
+    fn retry_delay(
         &self,
-        retry_config: &RetryConfig,
-        attempts_by_url: &mut HashMap<usize, u32>,
-        url_index: usize,
+        retry_config: &RetryConfig<'_>,
+        attempts: &mut u32,
         status_key: u16,
         log: Option<&dyn ExecutorLog>,
     ) -> Option<Duration> {
         let entry = retry_config.entry(status_key);
-        let attempts = attempts_by_url.get(&url_index).copied().unwrap_or(0);
-        if entry.attempts == 0 || attempts >= entry.attempts {
+        if *attempts >= entry.attempts {
             return None;
         }
         let wait_ms = entry.delay_ms;
-        let next = attempts + 1;
-        attempts_by_url.insert(url_index, next);
+        *attempts += 1;
         if let Some(log) = log {
             log.debug(
                 "RETRY",
                 &format!(
-                    "{status_key} retry {next}/{} after {}s",
+                    "{status_key} retry {attempts}/{} after {}s",
                     entry.attempts,
                     wait_ms / 1000
                 ),
@@ -391,12 +437,20 @@ pub trait Executor: Send + Sync {
             .map(|v| v as u64)
             .unwrap_or(FETCH_CONNECT_TIMEOUT_MS);
 
-        let mut attempts_by_url: HashMap<usize, u32> = HashMap::new();
+        // Fallback only moves forward. Only the current URL needs a counter.
+        let mut attempts = 0;
         let mut last_error: Option<ExecError> = None;
         let mut last_status: u16 = 0;
         let mut url_index: usize = 0;
 
         while url_index < fallback_count {
+            if req
+                .cancel
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                return Err(ExecError::Cancelled);
+            }
             let url = self.build_url(req.model, req.stream, url_index, req.credentials)?;
             let (headers, body_bytes) = {
                 let mut transformed = self.transform_request(
@@ -424,16 +478,13 @@ pub trait Executor: Send + Sync {
             };
 
             let target = prepare_send(&url, &req.proxy_options).await?;
-            let mut builder = target.client.post(&target.url);
-            for (name, value) in headers.iter() {
-                builder = builder.header(name, value);
-            }
+            let mut builder = target.client.post(&target.url).headers(headers.clone());
             for (name, value) in &target.extra_headers {
                 builder = builder.header(name.as_str(), value.as_str());
             }
             tracing::debug!(
                 target: "router_sse::executor",
-                "{} -> {url} | body={}B | connectTimeout={timeout_ms}ms",
+                "{} -> endpoint {url_index} | body={}B | connectTimeout={timeout_ms}ms",
                 self.provider().to_uppercase(),
                 body_bytes.len()
             );
@@ -455,41 +506,33 @@ pub trait Executor: Send + Sync {
             match outcome {
                 Ok(Ok(response)) => {
                     let status = response.status().as_u16();
-                    let response_headers = response.headers().clone();
+
                     tracing::debug!(target: "router_sse::executor", "{} <- {status}", self.provider().to_uppercase());
 
-                    let attempts = attempts_by_url.get(&url_index).copied().unwrap_or(0);
-                    let entry = retry_config.entry(status);
-                    if entry.attempts > 0 && attempts < entry.attempts {
-                        let retry = self
-                            .try_retry(
-                                &retry_config,
-                                &mut attempts_by_url,
-                                url_index,
-                                status,
-                                req.log,
-                            )
-                            .await;
-                        if let Some(wait) = retry {
-                            tokio::time::sleep(wait).await;
-                            continue;
-                        }
+                    if let Some(wait) =
+                        self.retry_delay(&retry_config, &mut attempts, status, req.log)
+                    {
+                        drop(response);
+                        sleep_abortable(wait, req.cancel.as_ref()).await?;
+                        continue;
                     }
 
                     if self.should_retry(status, url_index) {
                         last_status = status;
+                        attempts = 0;
                         url_index += 1;
                         continue;
                     }
                     return Ok(UpstreamResponse {
                         status,
-                        headers: response_headers,
+                        headers: response.headers().clone(),
                         body: UpstreamBody::Stream(response),
                         url,
                         request_headers: headers,
                     });
                 }
                 Ok(Err(error)) => {
+                    let error = error.without_url();
                     tracing::debug!(target: "router_sse::executor", "{} x {error}", self.provider().to_uppercase());
                     last_error = Some(ExecError::Request(error));
                 }
@@ -504,20 +547,18 @@ pub trait Executor: Send + Sync {
             }
 
             // Network and connect-timeout failures map to the 502 retry config.
-            let retry = self
-                .try_retry(
-                    &retry_config,
-                    &mut attempts_by_url,
-                    url_index,
-                    http_status::BAD_GATEWAY,
-                    req.log,
-                )
-                .await;
+            let retry = self.retry_delay(
+                &retry_config,
+                &mut attempts,
+                http_status::BAD_GATEWAY,
+                req.log,
+            );
             if let Some(wait) = retry {
-                tokio::time::sleep(wait).await;
+                sleep_abortable(wait, req.cancel.as_ref()).await?;
                 continue;
             }
             if url_index + 1 < fallback_count {
+                attempts = 0;
                 url_index += 1;
                 continue;
             }
@@ -597,6 +638,56 @@ mod tests {
         assert!(insert_header(&mut headers, "x-ok", "fine").is_ok());
         assert!(insert_header(&mut headers, "bad header", "v").is_err());
         assert!(insert_header(&mut headers, "x-bad", "line\nbreak").is_err());
+    }
+
+    #[test]
+    fn retry_budget_is_shared_across_statuses_for_one_url() {
+        let config = RetryConfig::merged(None);
+        let executor = crate::executors::default::DefaultExecutor::new("openai");
+        let mut attempts = 0;
+        for status in [502, 503] {
+            assert!(
+                executor
+                    .retry_delay(&config, &mut attempts, status, None)
+                    .is_some()
+            );
+        }
+        assert!(
+            executor
+                .retry_delay(&config, &mut attempts, 504, None)
+                .is_none()
+        );
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_backoff() {
+        let token = CancellationToken::new();
+        let wait = sleep_abortable(Duration::from_secs(60), Some(&token));
+        token.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(ExecError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn synthesized_body_limit_applies_across_chunks() {
+        let chunks = futures::stream::iter([
+            Ok(Bytes::from_static(b"abc")),
+            Ok(Bytes::from_static(b"de")),
+        ]);
+        let response = UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            request_headers: HeaderMap::new(),
+            url: String::new(),
+            body: UpstreamBody::Synthesized(Box::pin(chunks)),
+        };
+        assert!(matches!(
+            response.read_text(4).await,
+            Err(ExecError::BodyTooLarge)
+        ));
     }
 
     #[test]
