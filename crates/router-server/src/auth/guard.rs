@@ -119,7 +119,7 @@ pub struct RequestFacts {
     pub x_real_ip: Option<String>,
     /// `origin`, absent on legitimate OAuth redirects.
     pub origin: Option<String>,
-    /// `host`, used only by the development fallback.
+    /// `host`, when present, must be a loopback host for local access.
     pub host: Option<String>,
     /// The `auth_token` cookie.
     pub auth_token: Option<String>,
@@ -142,7 +142,12 @@ impl RequestFacts {
         if self.via_proxy() {
             return false;
         }
-        if !self.peer_is_loopback() {
+        if !self.peer_is_loopback()
+            || self
+                .host
+                .as_deref()
+                .is_some_and(|host| !is_loopback_hostname(host))
+        {
             return false;
         }
         match self.origin.as_deref() {
@@ -163,8 +168,8 @@ fn origin_hostname(origin: &str) -> Option<String> {
 pub trait GuardState {
     /// Whether the token matches the local CLI token.
     fn has_valid_cli_token(&self, token: Option<&str>) -> bool;
-    /// A valid JWT, or login not required.
-    fn is_authenticated(&self, auth_token: Option<&str>) -> impl Future<Output = bool> + Send;
+    /// Only direct loopback callers can opt out of login.
+    fn require_login(&self) -> impl Future<Output = bool> + Send;
     /// A valid JWT, with no `requireLogin` fallback. The always-protected
     /// routes need a real credential even when login is off.
     fn has_valid_session(&self, auth_token: Option<&str>) -> bool;
@@ -220,11 +225,16 @@ pub async fn can_access_public_llm_api<S: GuardState>(
     }
 }
 
+async fn dashboard_access<S: GuardState>(facts: &RequestFacts, state: &S) -> bool {
+    state.has_valid_session(facts.auth_token.as_deref())
+        || (facts.is_local() && !state.require_login().await)
+}
+
 pub async fn can_access_local_only_route<S: GuardState>(facts: &RequestFacts, state: &S) -> bool {
     if state.has_valid_cli_token(facts.cli_token.as_deref()) {
         return true;
     }
-    facts.is_local() && state.is_authenticated(facts.auth_token.as_deref()).await
+    facts.is_local() && dashboard_access(facts, state).await
 }
 
 /// `api_key` is the value `extract_api_key` returned, if any.
@@ -273,7 +283,7 @@ pub async fn evaluate<S: GuardState>(
             return GuardKind::Allow;
         }
         if state.has_valid_cli_token(facts.cli_token.as_deref())
-            || state.is_authenticated(facts.auth_token.as_deref()).await
+            || dashboard_access(facts, state).await
         {
             return GuardKind::Allow;
         }
@@ -284,7 +294,7 @@ pub async fn evaluate<S: GuardState>(
     }
 
     if pathname.starts_with("/dashboard") {
-        if state.is_authenticated(facts.auth_token.as_deref()).await {
+        if dashboard_access(facts, state).await {
             return GuardKind::Allow;
         }
         return GuardKind::Redirect { location: "/login" };
@@ -332,8 +342,8 @@ mod tests {
         fn has_valid_cli_token(&self, token: Option<&str>) -> bool {
             self.cli && token.is_some()
         }
-        async fn is_authenticated(&self, token: Option<&str>) -> bool {
-            !self.require_login || (self.authenticated && token.is_some())
+        async fn require_login(&self) -> bool {
+            self.require_login
         }
         fn has_valid_session(&self, token: Option<&str>) -> bool {
             self.authenticated && token.is_some()
@@ -468,9 +478,6 @@ mod tests {
 
     #[tokio::test]
     async fn always_protected_needs_a_real_token_even_with_require_login_off() {
-        // `requireLogin: false` makes `is_authenticated` true for everyone, but
-        // these routes need a real credential, so the CLI/JWT check is the only
-        // gate and a bare remote caller stays out.
         let state = Fake {
             require_login: false,
             ..Default::default()
@@ -538,15 +545,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dashboard_is_open_when_require_login_is_off() {
+    async fn disabling_login_only_opens_the_local_dashboard() {
         let state = Fake {
             require_login: false,
             ..Default::default()
         };
-        assert_eq!(
-            evaluate("/dashboard", &remote(), &state, None).await,
-            GuardKind::Allow
-        );
+        let forwarded = RequestFacts {
+            x_real_ip: Some("203.0.113.9".into()),
+            ..local()
+        };
+        let nonlocal_host = RequestFacts {
+            host: Some("external.example:20129".into()),
+            ..local()
+        };
+        for facts in [remote(), forwarded, nonlocal_host] {
+            assert_eq!(
+                evaluate("/dashboard", &facts, &state, None).await,
+                GuardKind::Redirect { location: "/login" }
+            );
+            assert!(matches!(
+                evaluate("/api/keys", &facts, &state, None).await,
+                GuardKind::Deny { status: 401, .. }
+            ));
+        }
+        for path in ["/dashboard", "/api/keys"] {
+            assert_eq!(
+                evaluate(path, &local(), &state, None).await,
+                GuardKind::Allow
+            );
+        }
     }
 
     #[tokio::test]

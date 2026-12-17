@@ -16,10 +16,10 @@
 ## Library notes
 
 - **vue-chartjs.** Three chart shapes total, each with a tokens/requests/cost view toggle. Chart.js runs `responsive: true` / `maintainAspectRatio: false`, so the canvas fills its container.
-- **`@vue-flow/core`.** `ProviderTopology` is a static graph (`nodesDraggable: false`). `Handle`/`Position`/`Controls`/`BaseEdge`/`getBezierPath` are the API; the `import '@vue-flow/core/dist/style.css'` is load-bearing, and the controls are restyled in the `.vue-flow-controls-custom` block of `src/style.css`.
+- **`@vue-flow/core`** draws the provider graph in `ProviderTopology.vue`. Nodes stay fixed. A `Panel` hosts the zoom and fit controls. Keep the graph stylesheet import and the `.vue-flow-controls-custom` styles in `src/style.css` together. npm marks this package deprecated. Test layout, connections, zoom and fit before migrating to `@xyflow/vue`.
 - **`vue-draggable-plus`.** One file (`ComboFormModal.vue`): a vertical sortable with a drag handle.
 
-`TranslatorPage.vue` used to mount Monaco through `@guolao/vue-monaco-editor`, which fetched `monaco-editor` from `cdn.jsdelivr.net` at runtime — a network dependency and a script-injection surface in the authenticated origin for a page that only shows JSON. It is a plain `<textarea>` now. Do not reintroduce a CDN-loaded editor here: the bundler ships what the app needs.
+`TranslatorPage.vue` uses a plain text area for JSON. Bundle editor code locally so the authenticated dashboard needs no third-party scripts.
 
 ## Scaffold
 
@@ -27,7 +27,7 @@
 `http://localhost:20129` during development. Production serves the build and API from the same server.
 
 **`index.html`** is the app shell. Its `<noscript>` section provides the API base
-path and links to the setup instructions. Interactive dashboard pages require JavaScript.
+path and links to server health, version and setup instructions. Interactive dashboard pages require JavaScript.
 
 The same-origin `theme-init.js` script applies the theme before first paint. It
 reads the Pinia theme store's `{state:{theme}}` envelope and falls back to the
@@ -166,7 +166,10 @@ User-visible strings read "NineRustRouter": the page title, the sidebar/login/la
 
 The Rust backend owns the authorization decision. The Vue guard mirrors it using
 `GET /api/auth/status`, which supplies both the login requirement and the session state for each
-dashboard navigation.
+dashboard navigation. Disabling login applies only to local requests.
+Profile can establish a session from the backup password prompt when login
+is optional. An empty provider selection disables confirmation by mouse and
+keyboard. The browser saves the response as a blob without parsing the backup.
 
 ## Static assets
 
@@ -184,8 +187,8 @@ immutable and most unhashed files get a day. The shell and its theme script
 revalidate with an ETag. Embedded file responses share the binary's static bytes.
 The shell serves a Content Security Policy that limits scripts, fonts, and API
 requests to the same origin. It blocks base URL overrides and inline script handlers.
-`style-src-elem 'self'` limits stylesheet sources in supporting browsers while `style-src`
-permits inline style attributes for Vue and chart layout. HTTPS, data, and blob images
+The style policy permits local stylesheets and inline CSS for Vue and chart layout.
+No CSS hashes are required. The shell also sends `Referrer-Policy: no-referrer`. HTTPS, data, and blob images
 remain available. Vite's development server has its own
 headers and does not enforce the production policy.
 

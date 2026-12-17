@@ -292,12 +292,14 @@ pub fn is_account_unavailable(unavailable_until: Option<&Value>) -> bool {
     else {
         return false;
     };
-    router_db::time::parse_iso(iso).is_some_and(|t| t > chrono::Utc::now())
+    router_db::time::parse_iso(iso).is_some_and(|t| t > jiff::Timestamp::now())
 }
 
 /// `getUnavailableUntil(cooldownMs)`.
 pub fn get_unavailable_until(cooldown_ms: u64) -> String {
-    let until = chrono::Utc::now() + chrono::Duration::milliseconds(cooldown_ms as i64);
+    let until = jiff::Timestamp::now()
+        .checked_add(std::time::Duration::from_millis(cooldown_ms))
+        .unwrap_or(jiff::Timestamp::MAX);
     router_db::time::to_iso(until)
 }
 
@@ -320,7 +322,7 @@ pub fn get_earliest_model_lock_until(connection: &Value) -> Option<String> {
 
 /// The shared body of both "earliest future expiry" scans.
 fn earliest_expiry<'a>(values: impl Iterator<Item = &'a Value>) -> Option<String> {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let mut earliest = None;
     for value in values {
         let Some(iso) = value.as_str().filter(|s| !s.is_empty()) else {
@@ -332,7 +334,7 @@ fn earliest_expiry<'a>(values: impl Iterator<Item = &'a Value>) -> Option<String
         if t <= now {
             continue;
         }
-        if earliest.is_none_or(|e: chrono::DateTime<chrono::Utc>| t < e) {
+        if earliest.is_none_or(|e: jiff::Timestamp| t < e) {
             earliest = Some(t);
         }
     }
@@ -351,7 +353,7 @@ pub fn format_retry_after(rate_limited_until: Option<&str>) -> String {
     let Some(target) = router_db::time::parse_iso(iso) else {
         return "reset after 0s".to_string();
     };
-    let diff_ms = (target - chrono::Utc::now()).num_milliseconds();
+    let diff_ms = target.as_millisecond() - router_db::time::now_ms();
     if diff_ms <= 0 {
         return "reset after 0s".to_string();
     }

@@ -48,8 +48,8 @@ impl GuardState for AppState {
         AppState::has_valid_cli_token(self, token)
     }
 
-    async fn is_authenticated(&self, auth_token: Option<&str>) -> bool {
-        self.has_valid_session(auth_token) || !self.require_login().await
+    async fn require_login(&self) -> bool {
+        AppState::require_login(self).await
     }
 
     fn has_valid_session(&self, auth_token: Option<&str>) -> bool {

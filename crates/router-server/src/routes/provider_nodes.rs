@@ -8,6 +8,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use router_sse::executors::http::{metadata_json, metadata_text};
 use serde_json::{Map, Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -371,7 +372,7 @@ pub async fn validate(
             .await;
         return match res {
             Ok(res) if res.status().is_success() => {
-                let data: Option<Value> = res.json().await.ok();
+                let data: Option<Value> = metadata_json(res).await.ok();
                 let dims = data
                     .as_ref()
                     .and_then(|d| d.pointer("/data/0/embedding"))
@@ -385,7 +386,7 @@ pub async fn validate(
             }
             Ok(res) => {
                 let status = res.status().as_u16();
-                let body_text = res.text().await.unwrap_or_default();
+                let body_text = metadata_text(res).await.unwrap_or_default();
                 let suffix = if body_text.is_empty() {
                     String::new()
                 } else {

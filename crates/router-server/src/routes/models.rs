@@ -364,6 +364,9 @@ pub async fn custom_add(
     ) else {
         return ApiError::bad_request("providerAlias and id required").into_response();
     };
+    if provider_alias.trim().is_empty() || id.trim().is_empty() {
+        return ApiError::bad_request("providerAlias and id required").into_response();
+    }
     let model_type = payload
         .get("type")
         .and_then(Value::as_str)
@@ -444,7 +447,7 @@ fn active_model_locks(connection: &Value, now_ms: i64) -> Vec<(String, Value)> {
             let until_ms = v
                 .as_str()
                 .and_then(router_db::time::parse_iso)
-                .map(|d| d.timestamp_millis())?;
+                .map(|d| d.as_millisecond())?;
             (until_ms > now_ms).then(|| (model.to_string(), v.clone()))
         })
         .collect()

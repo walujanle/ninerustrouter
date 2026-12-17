@@ -65,10 +65,10 @@ pub fn format_date(input: Option<&str>) -> String {
     let Some(raw) = input else {
         return "Invalid Date".to_string();
     };
-    match chrono::DateTime::parse_from_rfc3339(raw) {
+    match raw.parse::<jiff::Timestamp>() {
         Ok(dt) => dt
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S")
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M:%S")
             .to_string(),
         Err(_) => "Invalid Date".to_string(),
     }

@@ -114,12 +114,14 @@ pub fn resolve_port() -> u16 {
         .unwrap_or(20129)
 }
 
-/// `process.env.HOSTNAME || "0.0.0.0"`.
+/// `process.env.HOSTNAME || "127.0.0.1"`.
 pub fn resolve_host() -> String {
+    // Some shells export the machine name as HOSTNAME. Only socket
+    // addresses are valid bind overrides.
     std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "0.0.0.0".to_string())
+        .filter(|s| format!("{s}:0").parse::<std::net::SocketAddr>().is_ok())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
 #[cfg(test)]
@@ -136,9 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn host_defaults_to_all_interfaces() {
+    fn host_defaults_to_loopback() {
         if std::env::var("HOSTNAME").is_err() {
-            assert_eq!(resolve_host(), "0.0.0.0");
+            assert_eq!(resolve_host(), "127.0.0.1");
         }
     }
 }

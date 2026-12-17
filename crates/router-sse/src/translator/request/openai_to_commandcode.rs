@@ -85,7 +85,7 @@ pub fn openai_to_commandcode_request(ctx: &mut RequestContext<'_>, body: Value) 
         params.insert("reasoning_effort".into(), json!(effort));
     }
 
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
 
     json!({
         "threadId": uuid::Uuid::new_v4().to_string(),

@@ -83,7 +83,7 @@ enum Command {
         /// Port to run the server (default: 20129).
         #[arg(short, long)]
         port: Option<u16>,
-        /// Host to bind (default: 0.0.0.0).
+        /// Host to bind (default: 127.0.0.1).
         #[arg(short = 'H', long)]
         host: Option<String>,
     },
@@ -92,7 +92,7 @@ enum Command {
         /// Port to run the server (default: 20129).
         #[arg(short, long)]
         port: Option<u16>,
-        /// Host to bind (default: 0.0.0.0).
+        /// Host to bind (default: 127.0.0.1).
         #[arg(short = 'H', long)]
         host: Option<String>,
     },
@@ -116,7 +116,6 @@ fn main() -> ExitCode {
     router_server::reclaim::tune_allocator();
     let cli = Cli::parse();
     init_tracing();
-    mem_report::spawn_if_enabled();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -133,12 +132,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }) {
         Command::Serve { port, host } => {
             apply_overrides(port, host.clone());
+            mem_report::spawn_if_enabled();
             let runtime = server_runtime()?;
             runtime.block_on(serve_once(port, host))
         }
         Command::Start { port, host } => {
             let port = port.unwrap_or_else(resolve_port);
             apply_overrides(Some(port), host.clone());
+            mem_report::spawn_if_enabled();
             launcher::kill_port_holder(port);
 
             // The server owns its own thread so the main thread can drive the

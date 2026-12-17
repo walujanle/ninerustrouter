@@ -76,7 +76,7 @@ fn load_cli_secret(paths: &Paths) -> DbResult<String> {
 /// 0600.
 pub fn jwt_secret(paths: &Paths) -> DbResult<String> {
     if let Ok(v) = std::env::var("JWT_SECRET")
-        && !v.is_empty()
+        && !v.trim().is_empty()
     {
         return Ok(v);
     }
@@ -242,15 +242,25 @@ fn hex_encode(bytes: &[u8]) -> String {
 /// Write a file with mode 0600 where the platform supports it.
 fn write_secret_file(path: &Path, contents: &str) -> DbResult<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| DbError::io(parent, e))?;
+        crate::paths::create_private_dir(parent).map_err(|e| DbError::io(parent, e))?;
     }
-    std::fs::write(path, contents).map_err(|e| DbError::io(path, e))?;
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| DbError::io(path, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        let _ = std::fs::set_permissions(path, perms);
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| DbError::io(path, e))?;
     }
+    file.write_all(contents.as_bytes())
+        .map_err(|e| DbError::io(path, e))?;
     Ok(())
 }
 

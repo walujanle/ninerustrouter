@@ -7,6 +7,18 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "9router";
 
+/// Restrict new directories only. Existing shared storage keeps its permissions.
+pub fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 /// `getDataDir()`.
 ///
 /// - `DATA_DIR` set and usable wins.
@@ -27,7 +39,7 @@ pub fn resolve_data_dir() -> PathBuf {
     }
 
     let path = PathBuf::from(&configured);
-    match std::fs::create_dir_all(&path) {
+    match create_private_dir(&path) {
         Ok(()) => path,
         Err(e) if is_permission_denied(&e) => {
             tracing::warn!("[DATA_DIR] '{configured}' not writable, fallback to default");
@@ -108,9 +120,9 @@ impl Paths {
 
     /// `ensureDirs()`.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.data_dir)?;
-        std::fs::create_dir_all(&self.db_dir)?;
-        std::fs::create_dir_all(&self.backups_dir)?;
+        create_private_dir(&self.data_dir)?;
+        create_private_dir(&self.db_dir)?;
+        create_private_dir(&self.backups_dir)?;
         Ok(())
     }
 }

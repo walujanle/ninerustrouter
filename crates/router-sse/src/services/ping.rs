@@ -5,6 +5,7 @@
 //! caller builds the internal headers — the first active API key plus the CLI
 //! token — and passes them in, which keeps this module free of DB access.
 
+use crate::executors::http::metadata_text;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -24,7 +25,15 @@ struct ProbeBody {
 
 async fn read_body(res: reqwest::Response) -> (u16, ProbeBody) {
     let status = res.status().as_u16();
-    let raw = res.text().await.unwrap_or_default();
+    let Ok(raw) = metadata_text(res).await else {
+        return (
+            502,
+            ProbeBody {
+                parsed: None,
+                raw: "Could not read probe response within limits".into(),
+            },
+        );
+    };
     let parsed = if raw.is_empty() {
         None
     } else {

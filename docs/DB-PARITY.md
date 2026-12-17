@@ -172,11 +172,14 @@ CREATE INDEX IF NOT EXISTS idx_rd_conn ON requestDetails(connectionId)
 - Do **not** annotate `skip_serializing_if = "Option::is_none"`. Keys are never skipped; a struct that skips one drops a key the other app keeps.
 - **Whole numbers are written without a decimal point.** `serde_json` renders an `f64` whole value as `35.0`, where JS `JSON.stringify(35)` writes `35`. Any float that reaches a byte-compared payload (quota bars, thinking budgets, percentages, embedding dimensions) goes through `js_json_number` (`translator/concerns/primitives.rs`) so the bytes match.
 
-**Timestamps are UTC, millisecond precision, trailing `Z`:** `2026-09-26T12:34:56.789Z`. Use `to_rfc3339_opts(SecondsFormat::Millis, true)`; `chrono::Utc::now()` Display omits milliseconds and uses `+00:00`. All date comparisons in the usage repo are lexicographic string compares on this format, so it must be exact.
+**UTC timestamps** use exactly three fractional digits and a trailing `Z`,
+for example `2026-09-26T12:34:56.789Z`. Use `router_db::time::to_iso`.
+The database compares these strings lexicographically.
 
-**`usageDaily.dateKey` is LOCAL time.** `local_date_key` uses the local calendar, not UTC, while `usageHistory.timestamp` is UTC. Compute the key with `chrono::Local` or the day buckets shift and the two apps disagree on which day a request belongs to.
-
-"Today" boundaries resolve through `crate::time::local_midnight()`, which returns the first valid local instant of the day. `chrono`'s `from_local_datetime(...).single()` is `None` for the hour a DST spring-forward skips, and a `None` fallback of `now` silently collapses "today" to the seconds since the gap — every period query then reads almost nothing. Resolve a gap to the first valid instant, not to now.
+**Local dates** drive `usageDaily.dateKey`. Jiff converts each timestamp
+to the system time zone before deriving `YYYY-MM-DD`. `local_midnight`
+uses `start_of_day` so a skipped midnight starts at the first valid instant.
+The history table keeps the original UTC timestamp.
 
 ## Repository semantics
 
@@ -224,7 +227,7 @@ An empty or whitespace-only `oidcClientSecret` in a settings patch is removed be
 
 Files ninerustrouter also writes under `DATA_DIR`: `jwt-secret` (generated if absent), `auth/cli-secret`, `machine-id`, `model-catalog.json` (and `model-catalog-raw.json`).
 
-**`jwt-secret` resolution.** `JWT_SECRET` wins when it is set and non-empty; otherwise the file is read and trimmed. An absent, empty, or whitespace-only file is treated as absent and regenerated: 32 random bytes in hex, mode 0600. A truncated file therefore cannot leave every session signed with an empty key. (`identity::jwt_secret`.)
+**`jwt-secret` resolution.** A nonblank `JWT_SECRET` is used verbatim. Otherwise the file is read and trimmed. An absent, empty, or whitespace-only file is treated as absent and regenerated: 32 random bytes in hex, mode 0600. A truncated file therefore cannot leave every session signed with an empty key. (`identity::jwt_secret`.)
 
 ## Transactions
 
@@ -246,7 +249,7 @@ API key format: `sk-${machineId}-${keyId}-${crc8}`, where `crc8 = HMAC-SHA256(AP
 
 The boot sequence is `migrate_on_boot` in `crates/router-db/src/migrations.rs`: capture freshness, prune, bootstrap `_meta`, take the pre-change backup (best-effort, a failure logs and continues), run the versioned chain, sync additive columns and indexes, then stamp `backupSchemaVersion`.
 
-## Export / import
+## Export and import
 
 `export_db` / `import_db` (`crates/router-db/src/export.rs`) wipes the tables the payload names, except `_meta`, and re-inserts. Route-level: password re-auth (`x-9r-password`) or CLI token (`x-9r-cli-token`) on `GET`/`POST /api/settings/database`.
 
@@ -257,7 +260,25 @@ verbatim so both files carry the same bytes for the same database state. An
 export from a pre-v2 database treats API keys without access-control columns as
 unrestricted, matching the default after migration.
 
-**Scoped export.** `GET /api/settings/database?providers=a,b` returns `export_db_scoped`: a `scope` object plus only the `providerConnections` whose provider is named and whose `authType` is `apikey`. OAuth rows and every other section are omitted, so the file carries one provider's keys and nothing else. On import, a payload with a scope deletes only the `apikey` connection rows of the providers it names before re-inserting, so restoring a scoped file leaves other providers, OAuth connections and every unmentioned table alone. `PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted"]`; `GET /api/settings` strips `password` and `oidcClientSecret` and adds `oidcConfigured`, `hasPassword`.
+**Scoped export.** `GET /api/settings/database?providers=a,b` selects
+only API-key connections for those providers. An explicitly empty selector
+is rejected. Omitting the query entirely requests the full configuration.
+The scoped file contains `scope` and `providerConnections`. Restoring it
+replaces just the named providers' API-key connections. OAuth rows survive.
+
+**Restore validation.** The dashboard calls `restore_config` inside a single
+immediate write transaction. It checks section shapes, required identifiers,
+key access fields and the provider scope. A scoped row cannot target another
+provider or overwrite an existing OAuth ID. Duplicate database keys abort the
+transaction. Legacy unscoped section-only files remain supported, including
+an explicit empty array to clear that section. Review the backup before import.
+The dashboard accepts up to 8 MiB for the JSON request including the password.
+
+**Authentication.** Both operations require a valid CLI token or a session
+and the current dashboard password. Export supports `x-9r-password` and the
+dashboard's `x-9r-password-base64` header for UTF-8 values. Base64 is only
+an encoding. Use TLS for remote access. Import takes the password in the
+request body, separate from any hash in the backup's settings.
 
 **Per-key access control.** `accessRestricted` / `accessAllow` are the only
 columns added since v1. They are additive, so `sync_schema_from_tables` adds them

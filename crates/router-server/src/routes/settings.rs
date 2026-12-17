@@ -16,7 +16,9 @@ use router_sse::services::combo::reset_combo_rotation;
 use router_sse::services::proxy_test::test_proxy_url;
 
 use crate::auth::guard::CLI_TOKEN_HEADER;
-use crate::auth::session::{hash_password, verify_dashboard_password};
+use crate::auth::session::{
+    DEFAULT_PASSWORD, hash_password, password_job, uses_default_password, verify_dashboard_password,
+};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -39,11 +41,14 @@ fn safe_settings(settings: &Value, has_password: bool) -> Value {
         Value::Object(m) => m.clone(),
         _ => Map::new(),
     };
-    let has_password_stored = out
-        .get("password")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty());
+    let has_password_stored = !uses_default_password()
+        || out
+            .get("password")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
     out.shift_remove("password");
+    out.shift_remove("currentPassword");
+    out.shift_remove("newPassword");
     let oidc_client_secret = out
         .get("oidcClientSecret")
         .and_then(Value::as_str)
@@ -103,44 +108,44 @@ pub async fn patch(
         updates.shift_remove(key);
     }
 
-    // A new password is hashed after verifying the current one.
-    if let Some(new_password) = updates.get("newPassword").and_then(Value::as_str) {
-        let new_password = new_password.to_string();
-        let current_hash = state
-            .read(|conn| {
-                let raw = router_db::repos::settings::read_raw(conn)?;
-                Ok(raw
-                    .get("password")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string))
-            })
-            .await
-            .unwrap_or(None);
-        let current_password = updates
-            .get("currentPassword")
+    // Form fields are never settings, even on malformed requests.
+    let current = updates.shift_remove("currentPassword");
+    let mut verified_hash = None;
+    if let Some(new) = updates.shift_remove("newPassword") {
+        let Some(new) = new
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && *s != DEFAULT_PASSWORD)
+        else {
+            return ApiError::bad_request("Choose a non-empty password different from the default")
+                .into_response();
+        };
+        let new = new.to_owned();
+        let Ok(stored) = stored_password(&state).await else {
+            return ApiError::internal("Failed to read settings").into_response();
+        };
+        let supplied = current
+            .as_ref()
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        if let Some(hash) = current_hash {
-            let Some(current) = current_password else {
-                return ApiError::bad_request("Current password required").into_response();
-            };
-            if !verify_dashboard_password(Some(&hash), &current) {
-                return ApiError::unauthorized("Invalid current password").into_response();
-            }
-        } else if current_password.is_some_and(|c| c != "123456") {
-            // First-time setup: no password or the default seed password only.
-            return ApiError::unauthorized("Invalid current password").into_response();
+            .filter(|s| !s.is_empty());
+        if (stored.is_some() || !uses_default_password()) && supplied.is_none() {
+            return ApiError::bad_request("Current password required").into_response();
         }
-        match hash_password(&new_password) {
-            Ok(hash) => {
+        verified_hash = Some(stored.clone());
+        let supplied = supplied.map(str::to_owned);
+        let result = password_job(move || {
+            if supplied.is_some_and(|s| !verify_dashboard_password(stored.as_deref(), &s)) {
+                return Err(ApiError::unauthorized("Invalid current password"));
+            }
+            hash_password(&new).map_err(|_| ApiError::internal("Failed to hash password"))
+        })
+        .await;
+        match result {
+            Some(Ok(hash)) => {
                 updates.insert("password".into(), json!(hash));
             }
-            Err(_) => return ApiError::internal("Failed to update settings").into_response(),
+            Some(Err(error)) => return error.into_response(),
+            _ => return ApiError::internal("Failed to update password").into_response(),
         }
-        updates.shift_remove("newPassword");
-        updates.shift_remove("currentPassword");
     }
 
     // An empty OIDC client secret is deleted, not stored.
@@ -165,7 +170,17 @@ pub async fn patch(
     let updates = Value::Object(updates);
 
     let settings = state
-        .write(move |tx| router_db::repos::settings::update_settings(tx, updates.clone()))
+        .write(move |tx| {
+            if let Some(expected) = &verified_hash {
+                let settings = router_db::repos::settings::read_raw(tx)?;
+                if password_hash(&settings) != *expected {
+                    return Err(router_db::DbError::Invalid(
+                        "Password changed during update".into(),
+                    ));
+                }
+            }
+            router_db::repos::settings::update_settings(tx, updates.clone())
+        })
         .await;
     let Ok(settings) = settings else {
         return ApiError::internal("Failed to update settings").into_response();
@@ -187,10 +202,18 @@ pub async fn patch(
     no_store(Json(safe_settings(&settings, false)).into_response())
 }
 
-/// `isCliRequest(request)`: any CLI-token header counts, the value is checked by
-/// the caller.
-fn is_cli_request(headers: &HeaderMap) -> bool {
-    headers.contains_key(CLI_TOKEN_HEADER)
+/// HTTP text headers cannot represent every password. Keep the original
+/// header for clients that only send printable ASCII.
+fn export_password(headers: &HeaderMap) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    if let Some(encoded) = headers.get("x-9r-password-base64") {
+        return String::from_utf8(STANDARD.decode(encoded.as_bytes()).ok()?).ok();
+    }
+    crate::routes::misc::header(headers, PASSWORD_HEADER).map(str::to_owned)
+}
+
+fn is_cli_request(state: &AppState, headers: &HeaderMap) -> bool {
+    state.has_valid_cli_token(crate::routes::misc::header(headers, CLI_TOKEN_HEADER))
 }
 
 /// `GET /api/settings/database`: export, gated by CLI token or the password.
@@ -203,13 +226,11 @@ pub async fn database_export(
     headers: HeaderMap,
     Query(query): Query<ExportQuery>,
 ) -> Response {
-    if !is_cli_request(&headers)
-        && !password_ok(
-            &state,
-            crate::routes::misc::header(&headers, PASSWORD_HEADER),
-        )
-    {
-        return ApiError::unauthorized("Invalid password").into_response();
+    if !is_cli_request(&state, &headers) {
+        let password = export_password(&headers);
+        if !password_ok(&state, password.as_deref()).await {
+            return ApiError::unauthorized("Invalid password").into_response();
+        }
     }
 
     let providers: Vec<String> = query
@@ -221,6 +242,9 @@ pub async fn database_export(
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
+    if query.providers.is_some() && providers.is_empty() {
+        return ApiError::bad_request("Select at least one provider").into_response();
+    }
     if providers.is_empty() {
         return match state.read(router_db::export::export_backup_json).await {
             Ok(json) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
@@ -252,8 +276,15 @@ pub async fn database_import(
     headers: HeaderMap,
     body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Failed to import database").into_response();
+    let Json(payload) = match body {
+        Ok(json) => json,
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return ApiError::new(error.status(), "Backup exceeds the request size limit")
+                .into_response();
+        }
+        Err(_) => {
+            return ApiError::bad_request("Expected a JSON configuration backup").into_response();
+        }
     };
     let mut payload = match payload {
         Value::Object(m) => m,
@@ -262,19 +293,21 @@ pub async fn database_import(
     let password = payload
         .shift_remove("password")
         .and_then(|v| v.as_str().map(str::to_string));
-    if !is_cli_request(&headers) && !password_ok(&state, password.as_deref()) {
+    if !is_cli_request(&state, &headers) && !password_ok(&state, password.as_deref()).await {
         return ApiError::unauthorized("Invalid password").into_response();
     }
     let payload = Value::Object(payload);
 
     let result = state
-        .write(move |tx| router_db::export::import_db(tx, &payload))
+        .write(move |tx| router_db::export::restore_config(tx, &payload))
         .await;
     match result {
         Ok(_) => {
-            // Re-apply proxy settings so an import takes effect immediately.
             if let Ok(settings) = state.read(router_db::repos::settings::get_settings).await {
                 apply_outbound_proxy_settings(&settings);
+                reset_combo_rotation(None);
+                crate::services::schedulers::configure_quota_auto_ping(state.clone(), &settings);
+                crate::services::update_check::configure(state, &settings);
             }
             Json(json!({ "success": true })).into_response()
         }
@@ -282,22 +315,30 @@ pub async fn database_import(
     }
 }
 
-/// `verifyDashboardPassword(password)` against the stored hash.
-fn password_ok(state: &AppState, password: Option<&str>) -> bool {
-    let Some(password) = password else {
+fn password_hash(settings: &Value) -> Option<String> {
+    settings
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+async fn stored_password(state: &AppState) -> router_db::DbResult<Option<String>> {
+    state
+        .read(|conn| router_db::repos::settings::read_raw(conn).map(|raw| password_hash(&raw)))
+        .await
+}
+
+async fn password_ok(state: &AppState, password: Option<&str>) -> bool {
+    let Some(password) = password.map(str::to_owned) else {
         return false;
     };
-    let stored = state
-        .db
-        .with_conn(|conn| {
-            let raw = router_db::repos::settings::read_raw(conn)?;
-            Ok(raw
-                .get("password")
-                .and_then(Value::as_str)
-                .map(str::to_string))
-        })
-        .unwrap_or(None);
-    verify_dashboard_password(stored.as_deref(), password)
+    let Ok(stored) = stored_password(state).await else {
+        return false;
+    };
+    password_job(move || verify_dashboard_password(stored.as_deref(), &password))
+        .await
+        .unwrap_or(false)
 }
 
 /// `POST /api/settings/proxy-test`.
@@ -348,6 +389,22 @@ pub async fn proxy_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_password_preserves_utf8_and_spaces() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut headers = HeaderMap::new();
+        headers.insert(PASSWORD_HEADER, "legacy".parse().unwrap());
+        assert_eq!(export_password(&headers).as_deref(), Some("legacy"));
+        let password = " café ☕ ";
+        headers.insert(
+            "x-9r-password-base64",
+            STANDARD.encode(password).parse().unwrap(),
+        );
+        assert_eq!(export_password(&headers).as_deref(), Some(password));
+        headers.insert("x-9r-password-base64", "!".parse().unwrap());
+        assert_eq!(export_password(&headers), None);
+    }
 
     #[test]
     fn safe_settings_strips_secrets_and_derives_flags() {

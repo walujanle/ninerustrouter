@@ -77,7 +77,7 @@ fn backup_directory() -> Result<PathBuf> {
 }
 
 fn save_backup(directory: &Path, json: &[u8]) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(directory)?;
+    router_db::paths::create_private_dir(directory)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(json)?;
     file.as_file().sync_all()?;

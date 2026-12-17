@@ -64,16 +64,16 @@ fn refill_cadence(account: &Value) -> &'static str {
 
 /// `(new Date(end) - new Date(start)) / 86400000` for two ISO timestamps.
 fn days_between(start: &str, end: &str) -> Option<f64> {
-    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
-    let delta = parse(end)?.signed_duration_since(parse(start)?);
-    Some(delta.num_milliseconds() as f64 / 86_400_000.0)
+    let parse = router_db::time::parse_iso;
+    let delta = parse(end)?.duration_since(parse(start)?);
+    Some(delta.as_millis() as f64 / 86_400_000.0)
 }
 
 /// `cycleEndMs(acc)`: an unparseable value sorts last (`f64::INFINITY`).
 fn cycle_end_ms(account: &Value) -> f64 {
     parse_reset_time(account.get("CycleEndTime"))
-        .and_then(|iso| chrono::DateTime::parse_from_rfc3339(&iso).ok())
-        .map(|dt| dt.timestamp_millis() as f64)
+        .and_then(|iso| router_db::time::parse_iso(&iso))
+        .map(|dt| dt.as_millisecond() as f64)
         .unwrap_or(f64::INFINITY)
 }
 

@@ -3,7 +3,7 @@
 The engine in `crates/router-sse/src/`: detect the client wire format, translate the request to the
 provider's format, call the provider, translate the response back, stream it.
 `handlers/chat_core.rs::handle_chat_core` is the orchestrator; `handlers/chat.rs::handle_chat` is the
-app-side entry that authenticates, resolves an account and expands combos. The crate is HTTP-free, so
+app-side entry that authenticates, resolves an account and expands combos. The engine does not depend on axum, so
 the pipeline returns a status, a header list and a body; `crates/router-server/src/routes/v1.rs`
 turns that into an axum response.
 

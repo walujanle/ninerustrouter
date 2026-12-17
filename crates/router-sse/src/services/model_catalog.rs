@@ -5,6 +5,7 @@
 //! registry, the DB and — for the compatible providers — the network. The axum
 //! handlers are thin: parse the query, call one of these, serialize.
 
+use crate::executors::http::metadata_json;
 use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
@@ -200,18 +201,17 @@ pub async fn fetch_compatible_model_ids(connection: &Value) -> Vec<String> {
     for (name, value) in headers.iter().chain(target.extra_headers.iter()) {
         request = request.header(name.as_str(), value.as_str());
     }
-    let Ok(sent) =
-        tokio::time::timeout(std::time::Duration::from_millis(5000), request.send()).await
+    let Ok(response) = request
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
     else {
-        return Vec::new();
-    };
-    let Ok(response) = sent else {
         return Vec::new();
     };
     if !response.status().is_success() {
         return Vec::new();
     }
-    let Ok(data) = response.json::<Value>().await else {
+    let Ok(data) = metadata_json(response).await else {
         return Vec::new();
     };
 

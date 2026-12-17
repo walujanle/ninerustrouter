@@ -283,8 +283,8 @@ fn sort_by_recency(available: &[Value], most_recent: bool) -> Vec<Value> {
                 }
             }
             (Some(a_used), Some(b_used)) => {
-                let a_ms = router_db::time::parse_iso(a_used).map(|d| d.timestamp_millis());
-                let b_ms = router_db::time::parse_iso(b_used).map(|d| d.timestamp_millis());
+                let a_ms = router_db::time::parse_iso(a_used).map(|d| d.as_millisecond());
+                let b_ms = router_db::time::parse_iso(b_used).map(|d| d.as_millisecond());
                 match (a_ms, b_ms) {
                     (Some(a_ms), Some(b_ms)) => {
                         if most_recent {
@@ -626,7 +626,7 @@ pub async fn clear_account_error(
             obj.get(*key)
                 .and_then(Value::as_str)
                 .and_then(router_db::time::parse_iso)
-                .is_some_and(|t| t.timestamp_millis() <= now_ms)
+                .is_some_and(|t| t.as_millisecond() <= now_ms)
         })
         .cloned()
         .collect();
@@ -641,7 +641,7 @@ pub async fn clear_account_error(
                 .get(key)
                 .and_then(Value::as_str)
                 .and_then(router_db::time::parse_iso)
-                .is_some_and(|t| t.timestamp_millis() > now_ms)
+                .is_some_and(|t| t.as_millisecond() > now_ms)
     });
 
     let mut clear = Map::new();

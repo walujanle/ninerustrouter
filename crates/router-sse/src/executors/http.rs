@@ -287,7 +287,7 @@ async fn resolve_real_ip(hostname: &str) -> Option<std::net::IpAddr> {
         .send()
         .await
         .ok()?;
-    let json: Value = resp.json().await.ok()?;
+    let json = metadata_json(resp).await.ok()?;
     let ip = json
         .get("Answer")
         .and_then(Value::as_array)
@@ -637,24 +637,86 @@ pub enum SendError {
 pub(crate) const MAX_JSON_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_ERROR_BYTES: usize = 256 * 1024;
 
-/// Bound decoded bytes before charset conversion. Compressed and chunked
-/// responses may not carry a usable Content-Length.
+pub(crate) const OAUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+/// Bound decoded bytes even for compressed or chunked responses.
+fn limited_response(response: reqwest::Response, limit: usize) -> reqwest::Response {
+    let response: ::http::Response<reqwest::Body> = response.into();
+    reqwest::Response::from(
+        response.map(|body| reqwest::Body::wrap(http_body_util::Limited::new(body, limit))),
+    )
+}
+
 pub(crate) async fn limited_text(
     response: reqwest::Response,
     limit: usize,
 ) -> Result<String, reqwest::Error> {
-    let response: ::http::Response<reqwest::Body> = response.into();
-    let limited =
-        response.map(|body| reqwest::Body::wrap(http_body_util::Limited::new(body, limit)));
-    reqwest::Response::from(limited)
+    limited_response(response, limit)
         .text()
         .await
         .map_err(reqwest::Error::without_url)
 }
 
+fn metadata_limit(response: &reqwest::Response) -> usize {
+    if response.status().is_success() {
+        MAX_METADATA_BYTES
+    } else {
+        MAX_ERROR_BYTES
+    }
+}
+
+/// For provider discovery, quota checks, authorization and other small replies.
+pub async fn metadata_json(response: reqwest::Response) -> Result<Value, reqwest::Error> {
+    let limit = metadata_limit(&response);
+    limited_response(response, limit)
+        .json()
+        .await
+        .map_err(reqwest::Error::without_url)
+}
+
+pub async fn metadata_text(response: reqwest::Response) -> Result<String, reqwest::Error> {
+    let limit = metadata_limit(&response);
+    limited_text(response, limit).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn metadata_budgets_apply_to_json_and_diagnostics() {
+        let response = |status, size| {
+            let mut body = vec![b' '; size];
+            body[..2].copy_from_slice(b"{}");
+            reqwest::Response::from(
+                ::http::Response::builder()
+                    .status(status)
+                    .body(body)
+                    .unwrap(),
+            )
+        };
+        assert!(
+            metadata_json(response(200, MAX_ERROR_BYTES + 1))
+                .await
+                .is_ok()
+        );
+        assert!(
+            metadata_json(response(200, MAX_METADATA_BYTES + 1))
+                .await
+                .is_err()
+        );
+        assert!(
+            metadata_json(response(400, MAX_ERROR_BYTES + 1))
+                .await
+                .is_err()
+        );
+        assert!(
+            metadata_text(response(500, MAX_ERROR_BYTES + 1))
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn buffered_http_bodies_obey_the_decoded_limit_and_keep_the_charset() {

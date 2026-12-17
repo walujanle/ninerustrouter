@@ -36,7 +36,7 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 }
 
 fn now_secs() -> i64 {
-    chrono::Utc::now().timestamp()
+    router_db::time::now_ms() / 1000
 }
 
 /// Sign `payload` into a compact JWS. The payload must be a JSON object; the

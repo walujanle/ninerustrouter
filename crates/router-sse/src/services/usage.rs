@@ -16,9 +16,10 @@
 mod codebuddy;
 mod codex;
 
+use crate::executors::http::metadata_text;
 use std::time::Duration;
 
-use chrono::TimeZone;
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
 use crate::executors::http::{ProxyOptions, prepare_send};
@@ -146,20 +147,14 @@ pub(crate) fn parse_reset_time(value: Option<&Value>) -> Option<String> {
         return Some(to_iso(ms));
     }
     // A naive datetime is local time, exactly as JS `new Date()` reads it.
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"] {
-        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&normalized, fmt)
-            && let Some(ms) = chrono::Local
-                .from_local_datetime(&dt)
-                .earliest()
-                .or_else(|| chrono::Local.from_local_datetime(&dt).latest())
-                .map(|d| d.timestamp_millis())
-        {
-            return Some(to_iso(ms));
-        }
+    if normalized.contains('T') {
+        let dt = normalized.parse::<jiff::civil::DateTime>().ok()?;
+        let local = dt.to_zoned_datetime(TimeZone::system()).ok()?;
+        return Some(router_db::time::to_iso(local.timestamp()));
     }
-    let date = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()?;
-    Some(to_iso(
-        date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis(),
+    let date = jiff::civil::Date::strptime("%Y-%m-%d", s.trim()).ok()?;
+    Some(router_db::time::to_iso(
+        date.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp(),
     ))
 }
 
@@ -318,13 +313,13 @@ pub(crate) async fn fetch_with_timeout(
         request = request.header(name.as_str(), value.as_str());
     }
 
-    let response = match tokio::time::timeout(timeout, request.send()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(e)) => return Err(e.to_string()),
-        Err(_) => return Err("request timed out".to_string()),
-    };
+    let response = request
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = metadata_text(response).await.map_err(|e| e.to_string())?;
     Ok(UsageResponse {
         status: status.as_u16(),
         ok: status.is_success(),
@@ -786,15 +781,13 @@ mod tests {
         );
         // A naive datetime is local time, as JS `new Date()` reads it; compute
         // the expectation with the same clock so the assertion is TZ-independent.
-        let naive = chrono::NaiveDate::from_ymd_opt(2023, 11, 14)
-            .unwrap()
-            .and_hms_opt(22, 13, 20)
-            .unwrap();
+        let naive = jiff::civil::date(2023, 11, 14).at(22, 13, 20, 0);
         let expected = to_iso(
-            chrono::Local
-                .from_local_datetime(&naive)
+            naive
+                .to_zoned_datetime(TimeZone::system())
                 .unwrap()
-                .timestamp_millis(),
+                .timestamp()
+                .as_millisecond(),
         );
         assert_eq!(
             parse_reset_time(Some(&json!("2023-11-14 22:13:20"))).unwrap(),

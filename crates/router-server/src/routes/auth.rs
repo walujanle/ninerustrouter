@@ -22,12 +22,13 @@ use router_db::repos::settings;
 
 use crate::auth::login_limiter::client_ip;
 use crate::auth::session::{
-    clear_cookie_header, set_cookie_header, should_use_secure_cookie, verify_dashboard_password,
+    clear_cookie_header, password_job, set_cookie_header, should_use_secure_cookie,
+    uses_default_password, verify_dashboard_password,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
 
-const RESET_HINT: &str = "Forgot password? Reset to default via 9Router CLI \u{2192} Settings \u{2192} Reset Password to Default.";
+const RESET_HINT: &str = "Forgot password? Reset to default via NineRustRouter CLI \u{2192} Settings \u{2192} Reset Password to Default.";
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
@@ -79,7 +80,15 @@ pub async fn login(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
 
-    if !verify_dashboard_password(stored_hash, password) {
+    let default_login = password == crate::auth::session::DEFAULT_PASSWORD;
+    let stored_hash = stored_hash.map(str::to_owned);
+    let password = password.to_owned();
+    let Some(valid) =
+        password_job(move || verify_dashboard_password(stored_hash.as_deref(), &password)).await
+    else {
+        return ApiError::internal("Unable to verify password").into_response();
+    };
+    if !valid {
         let fail = state.limiter.record_fail(&ip, now);
         let post = state.limiter.check_lock(&ip, router_db::time::now_ms());
         if post.locked {
@@ -100,13 +109,9 @@ pub async fn login(
 
     state.limiter.record_success(&ip);
 
-    // A remote client may not hold a session while the default password is
-    // still in use: handing out a JWT for "123456" would let any remote
-    // attacker PATCH /api/settings and disable authentication outright.
+    // A legacy database can contain a hash of the built-in password.
     let local = crate::middleware::facts_from(&headers, peer).is_local();
-    let must_change_password = stored_hash.is_none()
-        && !std::env::var("INITIAL_PASSWORD").is_ok_and(|v| !v.is_empty())
-        && !local;
+    let must_change_password = default_login && !local;
 
     if must_change_password {
         let mut response = (
@@ -176,7 +181,11 @@ pub async fn logout() -> Response {
 /// because the login page reads them. The session claims (`oidcName` and
 /// friends) can never be present, so the display name is always the password
 /// branch.
-pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn status(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
     let Ok(settings) = state.read(settings::get_settings).await else {
         let mut response = Json(fallback_status()).into_response();
         no_store(&mut response);
@@ -186,11 +195,13 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let token = crate::middleware::cookie(&headers, "auth_token");
     let session = state.session.get_session(token.as_deref());
 
-    let require_login = settings.get("requireLogin") != Some(&Value::Bool(false));
-    let has_password = settings
-        .get("password")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty());
+    let local = crate::middleware::facts_from(&headers, peer).is_local();
+    let require_login = !local || settings.get("requireLogin") != Some(&Value::Bool(false));
+    let has_password = !uses_default_password()
+        || settings
+            .get("password")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
     let authenticated = session.is_some();
 
     let mut response = Json(json!({

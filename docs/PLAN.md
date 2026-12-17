@@ -36,7 +36,6 @@
 
 ninerustrouter listens on **20129**; `DEFAULT_MITM_ROUTER_BASE` in `router-db` stays `http://localhost:20128`. That value is a key inside the shared settings blob, so it is part of the parity contract rather than a live bind address: rewriting it to 20129 changes the bytes an existing 9router row reads.
 
-The size of the job, in this repo's own terms: four crates (~86,000 lines of Rust), a Vue 3 dashboard of 106 `.vue` files, a committed provider registry of 25 entries (18 with a transport) and 219 model rows, 11 database tables, and about 1,200 unit tests.
 
 ---
 
@@ -50,7 +49,7 @@ One binary that:
 
 The code splits into two layers, and the split is what keeps it legible:
 
-- `router-sse` is the provider-agnostic engine: provider registry, format translators, upstream executors, chat pipeline, non-chat modality handlers. It carries no HTTP.
+- `router-sse` is the provider-agnostic engine: provider registry, format translators, upstream executors, chat pipeline, non-chat modality handlers. It makes outbound HTTP calls.
 - `router-server` is the app glue: HTTP routes, auth, dashboard API, OAuth flows, CLI-tool writers. Persistence lives beside them in `router-db`.
 
 ---
@@ -67,20 +66,20 @@ ninerustrouter/
 ├── crates/
 │   ├── router-db/          # SQLite: schema, migrations, repos. The byte-parity boundary.
 │   ├── router-sse/         # registry data, translators, executors, chat pipeline,
-│   │                       # modality cores. No HTTP.
+│   │                       # modality cores. Outbound HTTP.
 │   ├── router-server/      # axum: /v1*, dashboard /api/*, auth, OAuth flows,
 │   │                       # CLI-tool writers, static assets, ConnectInfo IP.
-│   └── ninerustrouter/         # bin: clap (serve | start | stop | update-check)
+│   └── ninerustrouter/         # bin: clap (serve | start | stop | backup | update-check)
 ├── web/                    # Vue 3 + Vite + Tailwind + Biome
 ├── scripts/                # set-version.mjs, extract-changelog.mjs
 └── docs/
 ```
 
-Four crates. `router-sse` stays HTTP-free so it can be unit-tested on its own, and so a future embedder can use it without axum.
+Four crates. `router-sse` has no inbound HTTP server so it can be unit-tested on its own, and so a future embedder can use it without axum.
 
 ### 2.2 Dependency set
 
-`axum 0.8`, `tokio`, `tower-http`, `reqwest` (rustls, `stream`, `socks`, `multipart`, `json`, `cookies`), `rusqlite` (bundled), `serde` + `serde_json` **with `preserve_order`**, `bcrypt`, `dashmap`, `futures`, `tokio-util`, `async-stream`, `base64`, `sha2`, `uuid`, `regex`, `thiserror`, `tracing`, `rust-embed`, `toml_edit`, `dirs`, `which`, `chrono`. The dashboard signing is a hand-rolled HS256 (`crates/router-server/src/auth/jwt.rs`), so there is no JWT crate.
+`axum 0.8`, `tokio`, `tower-http`, `reqwest` (rustls, `stream`, `socks`, `multipart`, `json`, `cookies`), `rusqlite` (bundled), `serde` + `serde_json` **with `preserve_order`**, `bcrypt`, `dashmap`, `futures`, `tokio-util`, `async-stream`, `base64`, `sha2`, `uuid`, `regex`, `thiserror`, `tracing`, `rust-embed`, `toml_edit`, `dirs`, `which`, `jiff`. The dashboard signing is a hand-rolled HS256 (`crates/router-server/src/auth/jwt.rs`), so there is no JWT crate.
 
 Resolved Rust versions live in `Cargo.lock`. The workspace uses Rust edition
 2024 and has a minimum Rust version of 1.89. Frontend versions live in
@@ -141,7 +140,7 @@ Full detail in `docs/DB-PARITY.md`. The short version:
 - 11 tables, declared in `crates/router-db/src/schema.rs` with exact column order and types. `kv` keeps its composite `PRIMARY KEY (scope, key)`; `settings` keeps `CHECK (id = 1)`.
 - PRAGMA set at open: `journal_mode=WAL`, `synchronous=NORMAL`, `temp_store=MEMORY`, `mmap_size=30000000`, `cache_size=-64000`, `foreign_keys=ON`, `busy_timeout=5000`. Those are the shared-file contract and stay byte-identical. ninerustrouter then applies a connection-local `MEMORY_PRAGMA_SQL` overlay (`cache_size = -2000`) that never reaches the file header; see `docs/DB-PARITY.md`.
 - JSON-in-TEXT is `JSON.stringify(v ?? null)`. In Rust that means `preserve_order` (IndexMap) and **no** `skip_serializing_if`: `undefined` becomes `null` and the key stays.
-- Timestamps are `Date.toISOString()`: UTC, millisecond precision, trailing `Z`. Use `to_rfc3339_opts(SecondsFormat::Millis, true)`.
+- Timestamps are `Date.toISOString()`: UTC, millisecond precision, trailing `Z`. Use `router_db::time::to_iso`.
 - `usageDaily.dateKey` is computed in **local** time; `usageHistory.timestamp` is UTC. Both must match.
 - Read-modify-write paths (`updateSettings`, connection upsert, `saveRequestUsage`) use `BEGIN IMMEDIATE` so `busy_timeout` can retry instead of deadlocking on a lock upgrade.
 - The database is shared with 9router and the schema is byte-identical. Treat it as an external contract: a row ninerustrouter does not recognise is left untouched, never deleted.
@@ -177,8 +176,8 @@ Detail in `docs/FRONTEND.md`. Summary:
 |---|---|---|
 | R1 | **Schema drift.** The schema is byte-frozen and shared, so a reordered or added column breaks the contract. | The schema is declarative in `router-db/src/schema.rs`. After any change, diff a `.schema` dump and the raw TEXT of a settings and a connection row. |
 | R2 | **Shared-file concurrency.** Two applications open the same file; a writer that rebuilds it from memory would clobber the other's writes. | Pin one driver, open in WAL with `busy_timeout = 5000`, and write with `BEGIN IMMEDIATE`. See `docs/DB-PARITY.md` for the verdict. |
-| R3 | **JSON byte-parity.** `serde_json` sorts keys by default and omits `None`. | `preserve_order`; no `skip_serializing_if`; explicit tests on a round-tripped settings and connection blob. |
-| R4 | **No compile-time API contract.** The frontend fetches hand-written URLs and reads untyped fields; the Rust side can rename one and nothing fails until runtime. | Accepted. Response shapes are frozen and exercised end-to-end. Verify a changed `/api/*` response in the browser before merging. |
+| R3 | **JSON byte-parity.** Sorted keys and omitted null values change persisted bytes. | `preserve_order`; no `skip_serializing_if`; explicit tests on a round-tripped settings and connection blob. |
+| R4 | **No compile-time API contract.** The frontend fetches hand-written URLs and reads untyped fields; the Rust side can rename one and nothing fails until runtime. | Accepted. Preserve response shapes and cover them with regression tests. Verify a changed `/api/*` response in the browser before merging. |
 | R5 | **Registry data drift.** `registry.json` and `catalog.json` bake in derived behaviours (format defaults, OAuth injection, the TTS tables); a careless edit drops one silently. | Keep the two files the single source of truth and assert the parsed shape in tests; never mirror the data in Rust. |
 | R6 | **Rotating refresh tokens.** Some providers issue a new refresh token per refresh; a clone-per-attempt retry re-uses a consumed token. | One shared mutable credential handle across retry attempts. |
 | R7 | **Streaming semantics.** The stall watchdog must watch raw upstream bytes, not transform output; the null-chunk flush contract and `[DONE]` emission are load-bearing. | Keep the stage order; test with recorded upstream byte streams. |

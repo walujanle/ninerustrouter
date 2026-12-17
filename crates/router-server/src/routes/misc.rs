@@ -1,8 +1,4 @@
-//! The public, unauthenticated dashboard routes: `health`, `init`,
-//! `version`, `settings/require-login`, `shutdown`.
-//!
-//! Every one of these is on the guard's `PUBLIC_API_PATHS` allow-list, so the
-//! handlers assume no session.
+//! Public dashboard status endpoints and authenticated shutdown.
 
 use axum::Json;
 use axum::extract::State;
@@ -91,16 +87,14 @@ fn version_payload() -> Value {
 ///
 /// `tunnelDashboardAccess`, `tunnelUrl` and `tailscaleUrl` are not read. The
 /// keys stay in the defaults table so a 9router-written row still resolves.
-pub async fn require_login(State(state): State<AppState>) -> Response {
-    let settings = state.read(router_db::repos::settings::get_settings).await;
-    match settings {
-        Ok(s) => Json(json!({
-            "requireLogin": s.get("requireLogin") != Some(&Value::Bool(false)),
-        }))
-        .into_response(),
-        // A settings-read failure returns `{ requireLogin: true }` at 200.
-        Err(_) => Json(json!({ "requireLogin": true })).into_response(),
-    }
+pub async fn require_login(
+    State(state): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let required =
+        !crate::middleware::facts_from(&headers, peer).is_local() || state.require_login().await;
+    Json(json!({ "requireLogin": required })).into_response()
 }
 
 /// `POST /api/shutdown`: always protected by the guard, so reaching the handler

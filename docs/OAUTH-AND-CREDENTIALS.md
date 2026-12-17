@@ -243,3 +243,12 @@ account-selection machinery: a connection whose quota is exhausted is disabled t
 same way a manual bulk "Turn off Empty" would, and re-enabled the same way a
 "Turn on Available" would. It is off unless `settings.quotaAutoTrackerEnabled` is
 true. See `RUNTIME.md` for the rules.
+
+## Response budgets
+
+Token requests use a 30-second HTTP deadline. Small metadata responses such
+as OAuth, usage and live-model lookups are limited to 8 MiB on success and
+256 KiB for diagnostics. The main models.dev sync allows 64 MiB. Live chat
+streams use [separate limits](CHAT-PIPELINE.md). The Codex loopback result
+page disables caching and referrers, permits inline CSS and authorizes its
+closing script with a per-response nonce. Without scripts, close it manually.

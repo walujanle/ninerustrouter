@@ -7,17 +7,9 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0a0a0a" />
-  <!-- The dashboard is a local tool: keep it out of search indexes so an
-       instance exposed on a public address is not discoverable. -->
   <meta name="robots" content="noindex, nofollow" />
-  <meta name="description"
-    content="One endpoint for all your AI providers. Route requests, manage keys, and track usage from a local dashboard." />
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="NineRustRouter - AI Infrastructure Management" />
-  <meta property="og:description"
-    content="One endpoint for all your AI providers. Route requests, manage keys, and track usage from a local dashboard." />
-  <meta name="twitter:card" content="summary" />
-  <title>NineRustRouter - AI Infrastructure Management</title>
+  <meta name="description" content="Manage local AI providers, API keys and usage." />
+  <title>NineRustRouter dashboard</title>
   <script src="/theme-init.js"></script>
 </head>
 
@@ -29,6 +21,7 @@
         Enable JavaScript and reload to use the dashboard. You can still connect
         an API client to this server using <code>/v1</code> as the base path.
       </p>
+      <p><a href="/api/health">Check server health</a> · <a href="/api/version">View server version</a></p>
       <p><a href="https://github.com/walujanle/ninerustrouter#readme" style="text-decoration: underline;">Read the setup documentation</a></p>
     </main>
   </noscript>

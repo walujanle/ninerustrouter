@@ -479,4 +479,38 @@ mod tests {
         let response = router(state).oneshot(update).await.expect("router answers");
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
+    #[tokio::test]
+    async fn database_operations_require_password_or_verified_cli_token() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+        let paths = scratch_paths_for("database-auth");
+        let db = Db::open(&paths.data_file, 1).unwrap();
+        db.with_conn(router_db::migrations::ensure_schema).unwrap();
+        let state = AppState::new(db, paths).unwrap();
+        let cookie = format!(
+            "auth_token={}",
+            state.session.create_token(Default::default())
+        );
+        let app = router(state.clone());
+        for (method, token, expected) in [
+            ("GET", "invalid", StatusCode::UNAUTHORIZED),
+            ("POST", "invalid", StatusCode::UNAUTHORIZED),
+            ("GET", state.cli_token(), StatusCode::OK),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri("/api/settings/database")
+                .header("cookie", &cookie)
+                .header("x-9r-cli-token", token)
+                .header("content-type", "application/json")
+                .extension(axum::extract::ConnectInfo(
+                    "127.0.0.1:5000".parse::<SocketAddr>().unwrap(),
+                ))
+                .body(Body::from("{}"))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+    }
 }

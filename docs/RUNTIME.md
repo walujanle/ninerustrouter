@@ -272,7 +272,10 @@ On Linux and macOS, the `nrr` launcher shortcut also accepts `nrr backup`.
 Typing `n` or closing input cancels the backup. The command reads the existing
 database directly and works while the server is running or stopped.
 It creates the destination directories and prints the path to a timestamped
-JSON file. Import it through the same dashboard control as a full web backup.
+JSON file containing settings and credentials. In **Profile**, choose **Import
+Backup**, select the file and enter the current dashboard password. This
+replaces the included configuration sections. Usage, disabled models and
+identity files are omitted. See [restore rules](DB-PARITY.md#export-and-import).
 
 | Platform | Default destination |
 | --- | --- |
@@ -303,8 +306,11 @@ client in `executors/http.rs`.
 
 ### Port and host overrides
 
-`ninerustrouter serve|start|stop` take `-p/--port` and `-H/--host`. The flag wins over the `PORT` and
-`HOSTNAME` environment variables, which win over the `20129` / `0.0.0.0` defaults.
+`serve` and `start` take `-p/--port` and `-H/--host`. `stop` takes only the
+port. Flags override `PORT` and `HOSTNAME`. The default is `127.0.0.1:20129`.
+An exported machine name in `HOSTNAME` is ignored unless it parses as a
+numeric bind address. Use `--host 0.0.0.0` only on a protected network.
+See [security](../SECURITY.md) before allowing remote clients.
 
 The flag has to reach more than the bind. Two routes build a loopback URL back into this same
 server — `POST /api/models/test` (`routes/models_test.rs`) and `POST /api/providers/{id}/test-models`
@@ -360,6 +366,9 @@ loop is running.
 or `quotaAutoTrackerEnabled` itself, and the auto-ping loop is started or stopped to match. The
 toggle takes effect without a restart, the same way the outbound proxy setting does.
 
+Quota pings drain replies as a stream and stop after one quota tick (60 seconds).
+The scheduler does not keep the full response in memory.
+
 ## Dashboard requests
 
 The guard borrows request headers and reads the query key only if no supported key
@@ -370,12 +379,16 @@ uses the blocking pool. A failed lookup cannot authorize a request.
 Responses under `/api/` default to `Cache-Control: no-store`. An explicit policy on a
 route takes precedence, including the registry's private revalidation and event streams.
 
+Bcrypt work runs on the blocking pool with two concurrent password jobs.
+Login status reflects the request's origin. Remote requests need a session
+even when the operator turns off local login.
+
 ## Anti-spoofing foundation
 
 The local-only and CLI-token model rests on the guard in `auth/guard.rs`, fed by
 `middleware.rs::facts_from`, which builds `RequestFacts` from `ConnectInfo<SocketAddr>` and the
-request headers. Client-supplied `x-forwarded-for` and `x-real-ip` are believed only when the TCP
-peer is loopback, so a remote client cannot claim to be local. The `x-9r-cli-token` header is
+request headers. Either `x-forwarded-for` or `x-real-ip` disables the local exemption.
+The peer must be loopback, and Host and Origin must also be loopback when present. The `x-9r-cli-token` header is
 compared in constant time against a machine id derived in-process (`AppState::cli_token`).
 
 axum reads the socket directly, so no peer token is minted into the frontend — but the *trust

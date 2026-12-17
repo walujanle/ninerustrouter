@@ -316,7 +316,7 @@ fn sort_time(c: &Value) -> i64 {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .and_then(crate::time::parse_iso)
-        .map_or(0, |d| d.timestamp_millis())
+        .map_or(0, |d| d.as_millisecond())
 }
 
 /// Create a provider connection. Must run inside a transaction.

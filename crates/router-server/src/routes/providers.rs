@@ -10,6 +10,7 @@
 //!   through the connection proxy, which is the same relay → proxy → direct
 //!   resolution `prepare_send` performs.
 
+use router_sse::executors::http::{metadata_json, metadata_text};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1308,7 +1309,7 @@ async fn commandcode_live_models() -> ResolverOutcome {
             Some("CommandCode returned no live models; falling back to the static list.".into()),
         );
     }
-    let data: Value = res.json().await.unwrap_or(Value::Null);
+    let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
     let models = parse_commandcode_models(&data);
     if models.is_empty() {
         return ResolverOutcome::Models(
@@ -1345,7 +1346,7 @@ async fn nous_live_models(state: &AppState, connection: &Value) -> ResolverOutco
         .await;
     match response {
         Ok(res) if res.status().is_success() => {
-            let data: Value = res.json().await.unwrap_or(Value::Null);
+            let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
             let models = router_sse::services::nous::prefix_model_ids(
                 router_sse::services::nous::normalize_models(&data),
             );
@@ -1428,7 +1429,7 @@ async fn codex_live_models(state: &AppState, connection: &Value) -> ResolverOutc
     }
 
     if response.status().is_success() {
-        let data: Value = response.json().await.unwrap_or(Value::Null);
+        let data: Value = metadata_json(response).await.unwrap_or(Value::Null);
         let models = append_codex_review_models(parse_openai_style_models(&data));
         if !models.is_empty() {
             return ResolverOutcome::Models(models, None);
@@ -1436,7 +1437,7 @@ async fn codex_live_models(state: &AppState, connection: &Value) -> ResolverOutc
         return ResolverOutcome::Models(Vec::new(), None);
     }
     let status = response.status().as_u16();
-    let error_text = response.text().await.unwrap_or_default();
+    let error_text = metadata_text(response).await.unwrap_or_default();
     ResolverOutcome::Models(
         Vec::new(),
         Some(format!(
@@ -1485,7 +1486,7 @@ pub async fn models(State(state): State<AppState>, Path(id): Path<String>) -> Re
             .await
         {
             Ok(res) if res.status().is_success() => {
-                let data: Value = res.json().await.unwrap_or(Value::Null);
+                let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
                 let models = data
                     .get("data")
                     .and_then(Value::as_array)
@@ -1526,7 +1527,7 @@ pub async fn models(State(state): State<AppState>, Path(id): Path<String>) -> Re
             .await
         {
             Ok(res) if res.status().is_success() => {
-                let data: Value = res.json().await.unwrap_or(Value::Null);
+                let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
                 let models = data
                     .get("data")
                     .and_then(Value::as_array)
@@ -1607,7 +1608,7 @@ pub async fn models(State(state): State<AppState>, Path(id): Path<String>) -> Re
 
     match request.send().await {
         Ok(res) if res.status().is_success() => {
-            let data: Value = res.json().await.unwrap_or(Value::Null);
+            let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
             let models = (config.parse)(&data);
             Json(json!({
                 "provider": provider_id,
@@ -1754,7 +1755,7 @@ pub async fn suggested_models(Query(params): Query<HashMap<String, String>>) -> 
         Ok(res) if res.status().is_success() => res,
         _ => return Json(json!({ "data": [] })).into_response(),
     };
-    let Ok(json_body) = response.json::<Value>().await else {
+    let Ok(json_body) = metadata_json(response).await else {
         return Json(json!({ "data": [] })).into_response();
     };
 

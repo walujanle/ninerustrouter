@@ -7,6 +7,7 @@
 //! `GET /api/version` reads the cache and never blocks on the network; the
 //! scheduler fills it. See `docs/RUNTIME.md`.
 
+use router_sse::executors::http::metadata_json;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
@@ -135,7 +136,7 @@ async fn fetch_latest() -> Result<UpdateStatus, String> {
     if !response.status().is_success() {
         return Err(format!("release lookup failed ({})", response.status()));
     }
-    let body: Value = response.json().await.map_err(|e| e.to_string())?;
+    let body: Value = metadata_json(response).await.map_err(|e| e.to_string())?;
 
     let latest = body
         .get("tag_name")

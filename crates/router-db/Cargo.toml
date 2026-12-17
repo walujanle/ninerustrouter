@@ -7,7 +7,7 @@ license.workspace = true
 description = "SQLite persistence for ninerustrouter: schema, migrations, repositories"
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 dirs.workspace = true
 hmac.workspace = true
 indexmap.workspace = true

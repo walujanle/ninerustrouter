@@ -488,16 +488,19 @@ fn build_request(
 /// as `YYYY-MM-DD`. Month/year steps are calendar steps (`setUTCMonth` /
 /// `setUTCFullYear`), not fixed day counts.
 fn linkup_date_range(range: &str) -> (String, String) {
-    let today = chrono::Utc::now();
-    let to = today.format("%Y-%m-%d").to_string();
+    use jiff::ToSpan;
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    let to = today.to_string();
     let from = match range {
-        "day" => today - chrono::Days::new(1),
-        "week" => today - chrono::Days::new(7),
-        "month" => today - chrono::Months::new(1),
-        "year" => today - chrono::Months::new(12),
+        "day" => today - 1.day(),
+        "week" => today - 7.days(),
+        "month" => today - 1.month(),
+        "year" => today - 1.year(),
         _ => today,
     };
-    (from.format("%Y-%m-%d").to_string(), to)
+    (from.to_string(), to)
 }
 
 /// `tryDedicatedProvider({...})`.

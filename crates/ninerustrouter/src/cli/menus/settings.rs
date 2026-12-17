@@ -9,7 +9,6 @@ use crate::cli::{Ctx, colors};
 
 // The canonical value lives with the password check, so the reset text and the
 // accepted password cannot drift apart.
-use router_server::auth::session::DEFAULT_PASSWORD;
 
 pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
     let header = |data: &Value| {
@@ -139,9 +138,7 @@ fn reset_auth_mode(ctx: &Ctx) {
 }
 
 fn reset_password(ctx: &Ctx) {
-    if !term::confirm(&format!(
-        "Reset dashboard password to default \"{DEFAULT_PASSWORD}\"?"
-    )) {
+    if !term::confirm("Reset the dashboard password to INITIAL_PASSWORD or the local default?") {
         term::show_status("Cancelled", StatusKind::Info);
         term::pause("Press Enter to continue...");
         return;
@@ -149,7 +146,7 @@ fn reset_password(ctx: &Ctx) {
     let result = ctx.api.reset_password();
     if result.success {
         term::show_status(
-            &format!("Password reset. Default: {DEFAULT_PASSWORD}"),
+            "Password reset. Use INITIAL_PASSWORD if configured, otherwise use the local default.",
             StatusKind::Success,
         );
     } else {

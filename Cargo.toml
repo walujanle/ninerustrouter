@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -27,7 +27,7 @@ async-stream = "0.3.6"
 async-trait = "0.1.92"
 base64 = "0.23.1"
 bytes = "1.12.2"
-chrono = "0.4.46"
+jiff = "1.1.1"
 dashmap = "6.2.1"
 dirs = "7.0.0"
 futures = "0.3.34"

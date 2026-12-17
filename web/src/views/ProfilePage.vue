@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
@@ -8,6 +8,7 @@ import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { APP_CONFIG } from "@/constants/config";
 import { useThemeStore } from "@/stores/theme";
+import { get, patch, post } from "@/utils/api";
 import { cn } from "@/utils/cn";
 
 type Status = { type: string; message: string };
@@ -40,6 +41,16 @@ const proxyStatus = ref<Status>({ type: "", message: "" });
 const proxyLoading = ref(false);
 const proxyTestLoading = ref(false);
 
+const canConfirmBackup = computed(() =>
+	dbAuth.value.open && !dbLoading.value && !!dbAuth.value.password &&
+	(dbAuth.value.mode !== "export-scoped" || exportSelection.value.length > 0),
+);
+const lifetime = new AbortController();
+const { signal } = lifetime;
+onBeforeUnmount(() => lifetime.abort());
+const settingsError = ref("");
+const providersLoading = ref(false);
+const providersError = ref("");
 const isRemoteHost = ref(false);
 const updateStatus = ref<{
 	latestVersion?: string | null;
@@ -48,30 +59,12 @@ const updateStatus = ref<{
 }>({});
 
 onMounted(() => {
-	isRemoteHost.value = !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+	isRemoteHost.value = !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 
-	fetch("/api/version")
-		.then((res) => res.json())
-		.then((data) => {
-			updateStatus.value = data;
-		})
+	get("/api/version", { signal })
+		.then((data) => { updateStatus.value = data as typeof updateStatus.value; })
 		.catch(() => {});
-
-	fetch("/api/settings")
-		.then((res) => res.json())
-		.then((data) => {
-			settings.value = data;
-			proxyForm.value = {
-				outboundProxyEnabled: data?.outboundProxyEnabled === true,
-				outboundProxyUrl: data?.outboundProxyUrl || "",
-				outboundNoProxy: data?.outboundNoProxy || "",
-			};
-			loading.value = false;
-		})
-		.catch((err) => {
-			console.error("Failed to fetch settings:", err);
-			loading.value = false;
-		});
+	reloadSettings();
 });
 
 async function updateOutboundProxy(e: Event): Promise<void> {
@@ -197,7 +190,8 @@ async function handlePasswordChange(e: Event): Promise<void> {
 		const data = await res.json();
 
 		if (res.ok) {
-			passStatus.value = { type: "success", message: "Password updated successfully" };
+			settings.value.hasPassword = true;
+			passStatus.value = { type: "success", message: "Password updated." };
 			passwords.value = { current: "", new: "", confirm: "" };
 		} else {
 			passStatus.value = { type: "error", message: data.error || "Failed to update password" };
@@ -276,17 +270,15 @@ async function updateComboStickyLimit(limit: string): Promise<void> {
 }
 
 async function updateRequireLogin(requireLogin: boolean): Promise<void> {
+	loading.value = true;
+	settingsError.value = "";
 	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ requireLogin }),
-		});
-		if (res.ok) {
-			settings.value = { ...settings.value, requireLogin };
-		}
-	} catch (err) {
-		console.error("Failed to update require login:", err);
+		await patch("/api/settings", { requireLogin }, { signal });
+		settings.value.requireLogin = requireLogin;
+	} catch {
+		if (!signal.aborted) settingsError.value = "Could not update the login requirement.";
+	} finally {
+		loading.value = false;
 	}
 }
 
@@ -306,33 +298,45 @@ async function updateAutoUpdateCheck(autoUpdateCheck: boolean): Promise<void> {
 }
 
 async function reloadSettings(): Promise<void> {
+	loading.value = true;
+	settingsError.value = "";
 	try {
-		const res = await fetch("/api/settings");
-		if (!res.ok) return;
-		const data = await res.json();
-		settings.value = data;
-	} catch (err) {
-		console.error("Failed to reload settings:", err);
+		const data = await get("/api/settings", { signal }) as Record<string, any>;
+		if (signal.aborted) return;
+		if (!data || typeof data.hasPassword !== "boolean") throw new Error();
+		settings.value = { ...data, requireLogin: data.requireLogin !== false };
+		proxyForm.value = {
+			outboundProxyEnabled: data.outboundProxyEnabled === true,
+			outboundProxyUrl: data.outboundProxyUrl || "",
+			outboundNoProxy: data.outboundNoProxy || "",
+		};
+	} catch {
+		if (!signal.aborted) settingsError.value = "Could not load settings.";
+	} finally {
+		loading.value = false;
 	}
 }
 
-// Providers that hold at least one API-key connection on this install.
 async function loadExportableProviders(): Promise<void> {
+	if (providersLoading.value) return;
+	providersLoading.value = true;
+	providersError.value = "";
+	exportableProviders.value = [];
 	try {
-		const res = await fetch("/api/providers");
-		if (!res.ok) return;
-		const data = await res.json();
-		const counts: Record<string, number> = {};
-		for (const conn of data.connections || []) {
+		const data = await get("/api/providers", { signal }) as { connections: {authType: string; provider: string}[] };
+		if (!Array.isArray(data?.connections)) throw new Error();
+		const counts = new Map<string, number>();
+		for (const conn of data.connections) {
 			if (conn.authType === "apikey" && conn.provider) {
-				counts[conn.provider] = (counts[conn.provider] || 0) + 1;
+				counts.set(conn.provider, (counts.get(conn.provider) || 0) + 1);
 			}
 		}
-		exportableProviders.value = Object.entries(counts)
-			.map(([id, count]) => ({ id, count }))
+		exportableProviders.value = Array.from(counts, ([id, count]) => ({ id, count }))
 			.sort((a, b) => a.id.localeCompare(b.id));
 	} catch {
-		exportableProviders.value = [];
+		if (!signal.aborted) providersError.value = "Could not load provider keys.";
+	} finally {
+		providersLoading.value = false;
 	}
 }
 
@@ -342,8 +346,7 @@ function openScopedExport(): void {
 	dbAuth.value = { open: true, mode: "export-scoped", password: "" };
 }
 
-function downloadJson(content: string, kind: string): void {
-	const blob = new Blob([content], { type: "application/json" });
+function downloadJson(blob: Blob, kind: string): void {
 	const url = URL.createObjectURL(blob);
 	const anchor = document.createElement("a");
 	const stamp = new Date().toISOString().replace(/[.:]/g, "-");
@@ -355,53 +358,23 @@ function downloadJson(content: string, kind: string): void {
 	URL.revokeObjectURL(url);
 }
 
-async function handleExportProviders(password: string): Promise<void> {
-	dbLoading.value = true;
-	dbStatus.value = { type: "", message: "" };
-	try {
-		const query = exportSelection.value.join(",");
-		const res = await fetch(
-			`/api/settings/database?providers=${encodeURIComponent(query)}`,
-			{ headers: { "x-9r-password": password } },
-		);
-		if (!res.ok) {
-			const data = await res.json().catch(() => ({}));
-			throw new Error(data.error || "Failed to export providers");
-		}
-		downloadJson(JSON.stringify(await res.json(), null, 2), "providers");
-		dbStatus.value = {
-			type: "success",
-			message: `Backup of ${exportSelection.value.length} provider(s) downloaded`,
-		};
-	} catch (err) {
-		dbStatus.value = {
-			type: "error",
-			message: (err as Error).message || "Failed to export providers",
-		};
-	} finally {
-		dbLoading.value = false;
+async function exportBackup(password: string, scoped: boolean): Promise<void> {
+	const providers = scoped ? exportSelection.value : [];
+	if (scoped && !providers.length) return;
+	const query = scoped ? `?${new URLSearchParams({ providers: providers.join(",") })}` : "";
+	const res = await fetch(`/api/settings/database${query}`, {
+		headers: { "x-9r-password-base64": btoa(String.fromCharCode(...new TextEncoder().encode(password))) },
+		signal,
+	});
+	if (!res.ok || !res.headers.get("content-type")?.includes("application/json")) {
+		const data = await res.json().catch(() => ({}));
+		throw new Error(data.error || "Could not download the backup.");
 	}
-}
-
-async function handleExportDatabase(password: string): Promise<void> {
-	dbLoading.value = true;
-	dbStatus.value = { type: "", message: "" };
-	try {
-		const res = await fetch("/api/settings/database", {
-			headers: { "x-9r-password": password },
-		});
-		if (!res.ok) {
-			const data = await res.json().catch(() => ({}));
-			throw new Error(data.error || "Failed to export database");
-		}
-
-		downloadJson(await res.text(), "backup");
-		dbStatus.value = { type: "success", message: "Database backup downloaded" };
-	} catch (err) {
-		dbStatus.value = { type: "error", message: (err as Error).message || "Failed to export database" };
-	} finally {
-		dbLoading.value = false;
-	}
+	downloadJson(await res.blob(), scoped ? "providers" : "backup");
+	dbStatus.value = {
+		type: "success",
+		message: scoped ? "Provider keys downloaded." : "Configuration backup downloaded.",
+	};
 }
 
 function handleImportDatabase(event: Event): void {
@@ -416,43 +389,56 @@ function handleImportDatabase(event: Event): void {
 async function runImportDatabase(password: string): Promise<void> {
 	const file = pendingImportRef.value;
 	if (!file) return;
+	const raw = await file.text();
+	const payload = JSON.parse(raw);
+	if (!payload || Array.isArray(payload) || typeof payload !== "object") {
+		throw new Error("Choose a NineRustRouter JSON backup.");
+	}
+
+	const res = await fetch("/api/settings/database", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ ...payload, password }),
+	});
+
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		throw new Error(data.error || "Failed to import database");
+	}
+
+	await reloadSettings();
+	dbStatus.value = { type: "success", message: "Configuration restored." };
+}
+
+// Confirm password modal, then run export or import.
+async function handleDbAuthConfirm(): Promise<void> {
+	if (!canConfirmBackup.value) return;
+	const { mode, password } = dbAuth.value;
+	dbAuth.value = { open: false, mode: "", password: "" };
 	dbLoading.value = true;
+	dbStatus.value = { type: "", message: "" };
 	try {
-		const raw = await file.text();
-		const payload = JSON.parse(raw);
-
-		const res = await fetch("/api/settings/database", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ ...payload, password }),
-		});
-
-		const data = await res.json().catch(() => ({}));
-		if (!res.ok) {
-			throw new Error(data.error || "Failed to import database");
+		// Backups still require a session on hosts that skip local login.
+		const status = await get("/api/auth/status", { signal }) as { authenticated: boolean };
+		if (!status.authenticated) await post("/api/auth/login", { password }, { signal });
+		if (mode === "export" || mode === "export-scoped") {
+			await exportBackup(password, mode === "export-scoped");
+		} else if (mode === "import") {
+			await runImportDatabase(password);
 		}
-
-		await reloadSettings();
-		dbStatus.value = { type: "success", message: "Database imported successfully" };
 	} catch (err) {
-		dbStatus.value = { type: "error", message: (err as Error).message || "Invalid backup file" };
+		if (!signal.aborted) {
+			dbStatus.value = { type: "error", message: err instanceof SyntaxError ? "Choose a valid JSON backup." : (err as Error).message || "Backup failed." };
+		}
 	} finally {
 		pendingImportRef.value = null;
 		dbLoading.value = false;
 	}
 }
 
-// Confirm password modal, then run export or import.
-async function handleDbAuthConfirm(): Promise<void> {
-	const { mode, password } = dbAuth.value;
+function cancelBackup() {
 	dbAuth.value = { open: false, mode: "", password: "" };
-	if (mode === "export") await handleExportDatabase(password);
-	else if (mode === "export-scoped") await handleExportProviders(password);
-	else if (mode === "import") await runImportDatabase(password);
-}
-
-function onDbAuthKeydown(e: KeyboardEvent): void {
-	if (e.key === "Enter" && dbAuth.value.password) handleDbAuthConfirm();
+	pendingImportRef.value = null;
 }
 
 async function handleShutdown(): Promise<void> {
@@ -481,7 +467,10 @@ async function handleLogout(): Promise<void> {
 <template>
   <div class="max-w-2xl mx-auto px-4 sm:px-0">
     <div class="flex flex-col gap-6">
-      <!-- Local Mode Info -->
+      <div v-if="settingsError" role="alert">
+        {{ settingsError }}
+        <Button variant="ghost" @click="reloadSettings">Retry</Button>
+      </div>
       <Card>
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
           <div class="flex items-center gap-3 sm:gap-4">
@@ -489,8 +478,8 @@ async function handleLogout(): Promise<void> {
               <AppIcon name="computer" class="text-xl sm:text-2xl" />
             </div>
             <div>
-              <h2 class="text-lg sm:text-xl font-semibold">Local Mode</h2>
-              <p class="text-sm text-text-muted">Running on your machine</p>
+              <h2 class="text-lg sm:text-xl font-semibold">Dashboard</h2>
+              <p class="text-sm text-text-muted">{{ isRemoteHost ? "Remote connection" : "Local connection" }}</p>
             </div>
           </div>
           <div class="inline-flex p-1 rounded-lg bg-black/5 dark:bg-white/5 w-full sm:w-auto">
@@ -518,8 +507,8 @@ async function handleLogout(): Promise<void> {
         <div class="flex flex-col gap-3 pt-4 border-t border-border">
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between p-3 rounded-lg bg-bg border border-border gap-2">
             <div>
-              <p class="font-medium text-sm sm:text-base">Database Location</p>
-              <p class="text-xs sm:text-sm text-text-muted font-mono break-all">~/.9router/db/data.sqlite</p>
+              <p class="font-medium text-sm sm:text-base">Configuration backups</p>
+              <p class="text-xs sm:text-sm text-text-muted">Backups contain credentials. Keep them private. Import replaces the included settings and connections. Usage history stays on the server.</p>
             </div>
           </div>
           <div class="flex flex-col sm:flex-row gap-2">
@@ -559,7 +548,7 @@ async function handleLogout(): Promise<void> {
             />
           </div>
           <p
-            v-if="dbStatus.message"
+            v-if="dbStatus.message" role="status"
             :class="['text-sm', dbStatus.type === 'error' ? 'text-red-500' : 'text-green-600 dark:text-green-400']"
           >
             {{ dbStatus.message }}
@@ -578,25 +567,25 @@ async function handleLogout(): Promise<void> {
         <div class="flex flex-col gap-4">
           <div class="flex items-start sm:items-center justify-between gap-4">
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Require login</p>
+              <p class="font-medium text-sm sm:text-base">Require local login</p>
               <p class="text-xs sm:text-sm text-text-muted">
-                When ON, dashboard requires password. When OFF, access without login.
+                Turn off to skip sign-in on this computer. Remote and proxied connections always require login.
               </p>
             </div>
-            <Toggle aria-label="Require login"
+            <Toggle aria-label="Require local login"
               :model-value="settings.requireLogin === true"
               :disabled="loading"
               @update:model-value="updateRequireLogin(!(settings.requireLogin === true))"
             />
           </div>
           <form
-            v-if="settings.requireLogin === true"
             class="flex flex-col gap-4 pt-4 border-t border-border/50"
             @submit.prevent="handlePasswordChange"
           >
             <div v-if="settings.hasPassword" class="flex flex-col gap-2">
               <Input
                 label="Current Password"
+                autocomplete="current-password"
                 type="password"
                 placeholder="Enter current password"
                 :model-value="passwords.current"
@@ -608,6 +597,7 @@ async function handleLogout(): Promise<void> {
               <div class="flex flex-col gap-2">
                 <Input
                   label="New Password"
+                  autocomplete="new-password"
                   type="password"
                   placeholder="Enter new password"
                   :model-value="passwords.new"
@@ -618,6 +608,7 @@ async function handleLogout(): Promise<void> {
               <div class="flex flex-col gap-2">
                 <Input
                   label="Confirm New Password"
+                  autocomplete="new-password"
                   type="password"
                   placeholder="Confirm new password"
                   :model-value="passwords.confirm"
@@ -628,7 +619,7 @@ async function handleLogout(): Promise<void> {
             </div>
 
             <p
-              v-if="passStatus.message"
+              v-if="passStatus.message" role="status"
               :class="['text-xs sm:text-sm', passStatus.type === 'error' ? 'text-red-500' : 'text-green-500']"
             >
               {{ passStatus.message }}
@@ -874,7 +865,6 @@ async function handleLogout(): Promise<void> {
       <!-- App Info -->
       <div class="text-center text-xs sm:text-sm text-text-muted py-4">
         <p>{{ APP_CONFIG.name }} v{{ APP_CONFIG.version }}</p>
-        <p class="mt-1">{{ isRemoteHost ? "Remote Mode" : "Local Mode - All data stored on your machine" }}</p>
       </div>
     </div>
 
@@ -894,15 +884,20 @@ async function handleLogout(): Promise<void> {
       :is-open="dbAuth.open"
       title="Confirm Password"
       size="sm"
-      @close="dbAuth = { open: false, mode: '', password: '' }"
+      @close="cancelBackup"
     >
       <p class="text-text-muted mb-3 text-sm">
-        Enter your current password to
+        Use your dashboard password to sign in if needed and
         {{ dbAuth.mode === "import" ? "import" : "export" }}
         {{ dbAuth.mode === "export-scoped" ? "the selected provider keys" : "the database" }}.
       </p>
       <div v-if="dbAuth.mode === 'export-scoped'" class="mb-3">
-        <p v-if="exportableProviders.length === 0" class="text-sm text-text-muted">
+        <p v-if="providersLoading" role="status">Loading providers…</p>
+        <div v-else-if="providersError" role="alert">
+          {{ providersError }}
+          <Button variant="ghost" @click="loadExportableProviders">Retry</Button>
+        </div>
+        <p v-else-if="exportableProviders.length === 0" class="text-sm text-text-muted">
           No provider has an API key stored yet.
         </p>
         <fieldset v-else class="flex flex-col gap-1 max-h-56 overflow-y-auto">
@@ -929,25 +924,25 @@ async function handleLogout(): Promise<void> {
       </div>
       <Input
         type="password"
+        label="Current password"
+        autocomplete="current-password"
         :model-value="dbAuth.password"
         placeholder="Current password"
         @update:model-value="dbAuth = { ...dbAuth, password: $event }"
-        @keydown="onDbAuthKeydown"
+        @keydown.enter.prevent="handleDbAuthConfirm"
       />
       <template #footer>
         <Button
           variant="ghost"
           :disabled="dbLoading"
-          @click="dbAuth = { open: false, mode: '', password: '' }"
+          @click="cancelBackup"
         >
           Cancel
         </Button>
         <Button
           variant="primary"
           :loading="dbLoading"
-          :disabled="
-            !dbAuth.password || (dbAuth.mode === 'export-scoped' && exportSelection.length === 0)
-          "
+          :disabled="!canConfirmBackup"
           @click="handleDbAuthConfirm"
         >
           Confirm

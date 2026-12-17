@@ -225,7 +225,7 @@ async fn callback(
             .map(str::to_string);
     }
     stop_proxy();
-    Html(result_page(true, "You can close this window.")).into_response()
+    result_page(true, "You can close this window.")
 }
 
 /// The legacy path: forward the query to the app's own `/callback`.
@@ -249,7 +249,7 @@ fn fail(state_key: &str, message: &str) -> Response {
         s.error = Some(message.to_string());
     }
     stop_proxy();
-    Html(result_page(false, message)).into_response()
+    result_page(false, message)
 }
 
 /// The row shape every OAuth completion writes: the token payload plus
@@ -265,13 +265,7 @@ pub fn connection_payload(provider: &str, auth_type: &str, tokens: Value) -> Val
         .get("expiresIn")
         .and_then(Value::as_i64)
         .filter(|s| *s > 0)
-        .map(|secs| {
-            chrono::DateTime::from_timestamp_millis(
-                chrono::Utc::now().timestamp_millis() + secs * 1000,
-            )
-            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .unwrap_or_default()
-        });
+        .and_then(router_db::time::expires_iso);
     map.insert(
         "expiresAt".into(),
         expires_at.map_or(Value::Null, Value::String),
@@ -280,7 +274,12 @@ pub fn connection_payload(provider: &str, auth_type: &str, tokens: Value) -> Val
     Value::Object(map)
 }
 
-fn result_page(success: bool, message: &str) -> String {
+fn result_page(success: bool, message: &str) -> Response {
+    use axum::http::header;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let policy = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    );
     let color = if success { "#22c55e" } else { "#ef4444" };
     let icon = if success { "&#10003;" } else { "&#10007;" };
     let title = if success {
@@ -294,14 +293,23 @@ fn result_page(success: bool, message: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;");
-    format!(
+    let page = format!(
         r#"<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>{title}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
 <style>body{{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#f5f5f5}}.c{{text-align:center;padding:2rem;background:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1)}}.i{{color:{color};font-size:3rem}}h1{{margin:1rem 0}}p{{color:#666}}</style>
-</head><body><div class="c"><div class="i">{icon}</div><h1>{title}</h1><p>{safe}</p><p>Closing in <span id="cd">3</span>s...</p>
-<script>let n=3;const c=document.getElementById("cd");const t=setInterval(()=>{{n--;c.textContent=n;if(n<=0){{clearInterval(t);window.close();}}}},1000);</script>
+</head><body><div class="c"><div class="i">{icon}</div><h1>{title}</h1><p>{safe}</p><p hidden id="timer">Closing in <span id="cd">3</span>s…</p>
+<script nonce="{nonce}">document.getElementById("timer").hidden=false;let n=3;const c=document.getElementById("cd");const t=setInterval(()=>{{n--;c.textContent=n;if(n<=0){{clearInterval(t);window.close();}}}},1000);</script>
 </div></body></html>"#
+    );
+    (
+        [
+            (header::CONTENT_SECURITY_POLICY, policy.as_str()),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Html(page),
     )
+        .into_response()
 }
 
 #[cfg(test)]

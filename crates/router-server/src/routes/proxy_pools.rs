@@ -10,6 +10,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use router_sse::executors::http::{metadata_json, metadata_text};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -606,14 +607,14 @@ pub async fn vercel_deploy(
     };
     if !deploy_res.status().is_success() {
         let status = deploy_res.status().as_u16();
-        let err: Value = deploy_res.json().await.unwrap_or(json!({}));
+        let err: Value = metadata_json(deploy_res).await.unwrap_or(json!({}));
         return ApiError::new(
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             provider_error(&err, "Failed to create Vercel deployment"),
         )
         .into_response();
     }
-    let deployment: Value = deploy_res.json().await.unwrap_or(json!({}));
+    let deployment: Value = metadata_json(deploy_res).await.unwrap_or(json!({}));
     let deployment_id = deployment
         .get("id")
         .or_else(|| deployment.get("uid"))
@@ -648,7 +649,7 @@ pub async fn vercel_deploy(
             tokio::time::sleep(Duration::from_secs(3)).await;
             continue;
         };
-        let data: Value = res.json().await.unwrap_or(json!({}));
+        let data: Value = metadata_json(res).await.unwrap_or(json!({}));
         match data.get("readyState").and_then(Value::as_str) {
             Some("READY") => {
                 break data
@@ -733,7 +734,7 @@ pub async fn cloudflare_deploy(
     };
     if !upload.status().is_success() {
         let status = upload.status().as_u16();
-        let err: Value = upload.json().await.unwrap_or(json!({}));
+        let err: Value = metadata_json(upload).await.unwrap_or(json!({}));
         let message = err
             .get("errors")
             .and_then(Value::as_array)
@@ -767,7 +768,7 @@ pub async fn cloudflare_deploy(
         .await
         && res.status().is_success()
     {
-        let data: Value = res.json().await.unwrap_or(json!({}));
+        let data: Value = metadata_json(res).await.unwrap_or(json!({}));
         if let Some(subdomain) = data.pointer("/result/subdomain").and_then(Value::as_str) {
             deploy_url = format!("https://{project_name}.{subdomain}.workers.dev");
         }
@@ -837,7 +838,7 @@ pub async fn deno_deploy(
     };
     if !create.status().is_success() {
         let status = create.status().as_u16();
-        let text = create.text().await.unwrap_or_default();
+        let text = metadata_text(create).await.unwrap_or_default();
         if status == 409 {
             return ApiError::new(
                 StatusCode::CONFLICT,
@@ -851,7 +852,7 @@ pub async fn deno_deploy(
         )
         .into_response();
     }
-    let app: Value = create.json().await.unwrap_or(json!({}));
+    let app: Value = metadata_json(create).await.unwrap_or(json!({}));
     let app_id = app
         .get("id")
         .and_then(Value::as_str)
@@ -874,7 +875,7 @@ pub async fn deno_deploy(
     };
     if !deploy.status().is_success() {
         let status = deploy.status().as_u16();
-        let text = deploy.text().await.unwrap_or_default();
+        let text = metadata_text(deploy).await.unwrap_or_default();
         let _ = client
             .delete(format!("{DENO_V2_API}/apps/{app_id}"))
             .bearer_auth(deno_token)
@@ -886,7 +887,7 @@ pub async fn deno_deploy(
         )
         .into_response();
     }
-    let revision: Value = deploy.json().await.unwrap_or(json!({}));
+    let revision: Value = metadata_json(deploy).await.unwrap_or(json!({}));
     let revision_id = revision
         .get("id")
         .and_then(Value::as_str)
@@ -916,7 +917,7 @@ pub async fn deno_deploy(
         if !res.status().is_success() {
             break;
         }
-        let data: Value = res.json().await.unwrap_or(json!({}));
+        let data: Value = metadata_json(res).await.unwrap_or(json!({}));
         status = data
             .get("status")
             .and_then(Value::as_str)
@@ -988,7 +989,7 @@ pub async fn netlify_deploy(
     };
     if !create.status().is_success() {
         let status = create.status().as_u16();
-        let err: Value = create.json().await.unwrap_or(json!({}));
+        let err: Value = metadata_json(create).await.unwrap_or(json!({}));
         if status == 422 {
             let message = crate::services::netlify_relay::netlify_error_message(
                 &err,
@@ -1002,7 +1003,7 @@ pub async fn netlify_deploy(
         }
         return netlify_api_error(status, &err, "Failed to create Netlify site").into_response();
     }
-    let site: Value = create.json().await.unwrap_or(json!({}));
+    let site: Value = metadata_json(create).await.unwrap_or(json!({}));
     let site_id = site
         .get("id")
         .or_else(|| site.get("site_id"))
@@ -1050,11 +1051,11 @@ pub async fn netlify_deploy(
     };
     if !deploy_res.status().is_success() {
         let status = deploy_res.status().as_u16();
-        let err: Value = deploy_res.json().await.unwrap_or(json!({}));
+        let err: Value = metadata_json(deploy_res).await.unwrap_or(json!({}));
         discard_site(client.clone(), site_id, token.to_string()).await;
         return netlify_api_error(status, &err, "Failed to create Netlify deploy").into_response();
     }
-    let deploy: Value = deploy_res.json().await.unwrap_or(json!({}));
+    let deploy: Value = metadata_json(deploy_res).await.unwrap_or(json!({}));
     let deploy_id = deploy
         .get("id")
         .and_then(Value::as_str)
@@ -1088,7 +1089,7 @@ pub async fn netlify_deploy(
             Ok(r) if r.status().is_success() => {}
             Ok(r) => {
                 let status = r.status().as_u16();
-                let err: Value = r.json().await.unwrap_or(json!({}));
+                let err: Value = metadata_json(r).await.unwrap_or(json!({}));
                 discard_site(client.clone(), site_id, token.to_string()).await;
                 return netlify_api_error(status, &err, "Failed to upload site file to Netlify")
                     .into_response();
@@ -1113,7 +1114,7 @@ pub async fn netlify_deploy(
             Ok(r) if r.status().is_success() => {}
             Ok(r) => {
                 let status = r.status().as_u16();
-                let err: Value = r.json().await.unwrap_or(json!({}));
+                let err: Value = metadata_json(r).await.unwrap_or(json!({}));
                 discard_site(client.clone(), site_id, token.to_string()).await;
                 return netlify_api_error(
                     status,
@@ -1145,7 +1146,7 @@ pub async fn netlify_deploy(
             tokio::time::sleep(Duration::from_secs(3)).await;
             continue;
         };
-        let data: Value = res.json().await.unwrap_or(json!({}));
+        let data: Value = metadata_json(res).await.unwrap_or(json!({}));
         match deploy_poll_decision(&data) {
             DeployPoll::Ready => break,
             DeployPoll::Failed(message) => {

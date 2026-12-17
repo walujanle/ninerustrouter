@@ -219,7 +219,7 @@ pub fn save_usage_stats(
     }
 
     if !silent {
-        let time = chrono::Local::now().format("%H:%M:%S").to_string();
+        let time = jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string();
         let account = connection_id
             .filter(|s| !s.is_empty())
             .map(|id| format!(" | account={}...", id.chars().take(8).collect::<String>()))

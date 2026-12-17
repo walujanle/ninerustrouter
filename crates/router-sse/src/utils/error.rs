@@ -196,7 +196,7 @@ fn retry_after_secs(iso: &str) -> i64 {
     let Some(target) = target else {
         return 1;
     };
-    let diff_ms = (target - chrono::Utc::now()).num_milliseconds();
+    let diff_ms = target.as_millisecond() - router_db::time::now_ms();
     let secs = (diff_ms as f64 / 1000.0).ceil() as i64;
     secs.max(1)
 }

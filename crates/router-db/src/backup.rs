@@ -20,7 +20,7 @@ pub fn make_backup_dir(paths: &Paths, label: &str, app_version: &str) -> DbResul
         "{label}-{app_version}-{}",
         crate::time::timestamp_slug()
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| DbError::io(&dir, e))?;
+    crate::paths::create_private_dir(&dir).map_err(|e| DbError::io(&dir, e))?;
     Ok(dir)
 }
 

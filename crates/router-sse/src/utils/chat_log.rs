@@ -63,7 +63,7 @@ pub fn fmt_think(intent: Option<&crate::thinking::ThinkingMode>) -> Option<Strin
 /// `formatTime()`: `toLocaleTimeString('en-US', { hour12: false })`, which is
 /// `HH:MM:SS` in 24-hour form.
 fn format_time() -> String {
-    chrono::Local::now().format("%H:%M:%S").to_string()
+    jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string()
 }
 
 /// The `tracing`-backed logger the chat pipeline and executors share.

@@ -567,7 +567,10 @@ fn build_codex_import_item(raw: &Value) -> Result<Value, String> {
         && let Some(secs) = item.get("expiresIn").and_then(Value::as_i64)
         && secs > 0
     {
-        item.insert("expiresAt".into(), Value::String(expires_iso(secs)));
+        item.insert(
+            "expiresAt".into(),
+            Value::String(router_db::time::expires_iso(secs).unwrap_or_else(now_iso)),
+        );
     }
     item.entry("testStatus".to_string())
         .or_insert(Value::String("active".into()));
@@ -582,12 +585,6 @@ fn build_codex_import_item(raw: &Value) -> Result<Value, String> {
 
 fn now_iso() -> String {
     router_db::time::now_iso()
-}
-
-fn expires_iso(secs: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis() + secs * 1000)
-        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-        .unwrap_or_else(now_iso)
 }
 
 #[cfg(test)]

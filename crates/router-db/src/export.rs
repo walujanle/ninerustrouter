@@ -31,31 +31,10 @@ pub fn export_db(conn: &Connection) -> DbResult<Value> {
     let mut out = Map::new();
     out.insert("settings".into(), settings::export_settings(conn)?);
 
-    let mut conns = Vec::new();
-    {
-        let mut stmt = conn.prepare("SELECT * FROM providerConnections")?;
-        let rows = stmt.query_map([], |r| {
-            let data = parse_json(&r.get::<_, String>("data")?, json!({}));
-            let mut map = match data {
-                Value::Object(m) => m,
-                _ => Map::new(),
-            };
-            map.insert("id".into(), json!(r.get::<_, String>("id")?));
-            map.insert("provider".into(), json!(r.get::<_, String>("provider")?));
-            map.insert("authType".into(), json!(r.get::<_, String>("authType")?));
-            map.insert("name".into(), opt(r.get::<_, Option<String>>("name")?));
-            map.insert("email".into(), opt(r.get::<_, Option<String>>("email")?));
-            map.insert("priority".into(), opt(r.get::<_, Option<i64>>("priority")?));
-            map.insert("isActive".into(), json!(r.get::<_, i64>("isActive")? == 1));
-            map.insert("createdAt".into(), json!(r.get::<_, String>("createdAt")?));
-            map.insert("updatedAt".into(), json!(r.get::<_, String>("updatedAt")?));
-            Ok(Value::Object(map))
-        })?;
-        for row in rows {
-            conns.push(row?);
-        }
-    }
-    out.insert("providerConnections".into(), Value::Array(conns));
+    out.insert(
+        "providerConnections".into(),
+        export_connections(conn, None)?,
+    );
 
     let mut node_list = Vec::new();
     {
@@ -165,57 +144,140 @@ pub fn export_db(conn: &Connection) -> DbResult<Value> {
 /// credential is not a key either. The other sections are dropped so an import
 /// of this file cannot touch them.
 pub fn export_db_scoped(conn: &Connection, providers: &[&str]) -> DbResult<Value> {
-    let full = export_db(conn)?;
+    if providers.is_empty() || providers.iter().any(|p| p.trim().is_empty()) {
+        return Err(DbError::Invalid("Select at least one provider".into()));
+    }
     let mut out = Map::new();
     out.insert(
         "scope".into(),
-        json!({ "kind": "apikey-connections", "providers": providers }),
+        json!({"kind":"apikey-connections","providers":providers}),
     );
-    let kept: Vec<Value> = full
-        .get("providerConnections")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter(|row| {
-                    let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");
-                    providers.contains(&provider)
-                        && row.get("authType").and_then(Value::as_str) == Some("apikey")
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    out.insert("providerConnections".into(), Value::Array(kept));
+    out.insert(
+        "providerConnections".into(),
+        export_connections(conn, Some(providers))?,
+    );
     Ok(Value::Object(out))
 }
 
-/// The `providerConnections` delete an import runs.
-///
-/// A full backup (no `scope`) clears the table. A scoped one clears only the
-/// rows it could have written — same providers, `apikey` only — so an OAuth
-/// connection on the same provider survives the restore.
-fn scoped_connection_delete(payload: &Map<String, Value>) -> String {
-    let providers: Vec<String> = payload
-        .get("scope")
-        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("apikey-connections"))
-        .and_then(|s| s.get("providers"))
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                // `'` cannot appear in a provider id, but quoting it is one
-                // character and removes the question.
-                .map(|p| format!("'{}'", p.replace('\'', "''")))
-                .collect()
-        })
-        .unwrap_or_default();
-    if providers.is_empty() {
-        return "DELETE FROM providerConnections".to_string();
+// Filter in SQLite so a one-provider export never loads unrelated credentials.
+fn export_connections(conn: &Connection, providers: Option<&[&str]>) -> DbResult<Value> {
+    let mut stmt = conn.prepare(if providers.is_some() {
+        "SELECT * FROM providerConnections WHERE authType='apikey' AND provider IN (SELECT value FROM json_each(?))"
+    } else {
+        "SELECT * FROM providerConnections"
+    })?;
+    let filter = providers.map(serde_json::to_string).transpose()?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(filter), |r| {
+        let data = parse_json(&r.get::<_, String>("data")?, json!({}));
+        let mut map = match data {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        map.insert("id".into(), json!(r.get::<_, String>("id")?));
+        map.insert("provider".into(), json!(r.get::<_, String>("provider")?));
+        map.insert("authType".into(), json!(r.get::<_, String>("authType")?));
+        map.insert("name".into(), opt(r.get::<_, Option<String>>("name")?));
+        map.insert("email".into(), opt(r.get::<_, Option<String>>("email")?));
+        map.insert("priority".into(), opt(r.get::<_, Option<i64>>("priority")?));
+        map.insert("isActive".into(), json!(r.get::<_, i64>("isActive")? == 1));
+        map.insert("createdAt".into(), json!(r.get::<_, String>("createdAt")?));
+        map.insert("updatedAt".into(), json!(r.get::<_, String>("updatedAt")?));
+        Ok(Value::Object(map))
+    })?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
+/// Validate section shapes before replacing any rows. An explicitly empty
+/// array is meaningful, but a misspelled or malformed scope must never widen.
+fn validate_backup(payload: &Map<String, Value>) -> DbResult<()> {
+    let mut sections = 0;
+    for key in ["settings", "modelAliases", "mitmAlias", "pricing"] {
+        if let Some(value) = payload.get(key) {
+            sections += 1;
+            if !value.is_object() {
+                return Err(DbError::Invalid(format!("Expected an object for {key}")));
+            }
+        }
     }
-    format!(
-        "DELETE FROM providerConnections WHERE authType = 'apikey' AND provider IN ({})",
-        providers.join(", ")
-    )
+    for key in [
+        "providerConnections",
+        "providerNodes",
+        "proxyPools",
+        "apiKeys",
+        "combos",
+        "customModels",
+    ] {
+        let Some(value) = payload.get(key) else {
+            continue;
+        };
+        sections += 1;
+        let Some(rows) = value.as_array() else {
+            return Err(DbError::Invalid(format!("Expected an array for {key}")));
+        };
+        let fields: &[&str] = match key {
+            "providerConnections" => &["id", "provider"],
+            "apiKeys" => &["id", "key"],
+            "combos" => &["id", "name"],
+            "customModels" => &["id", "providerAlias"],
+            _ => &["id"],
+        };
+        for row in rows {
+            for field in fields {
+                // Older builds allowed blank identifiers for custom models.
+                if row
+                    .get(*field)
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| key != "customModels" && s.trim().is_empty())
+                {
+                    return Err(DbError::Invalid(format!("Missing {field} in {key}")));
+                }
+            }
+            if key == "apiKeys"
+                && let Some(access) = row.get("access")
+                && (!access["restricted"].is_boolean() || !access["allow"].is_array())
+            {
+                return Err(DbError::Invalid("Invalid API key access settings".into()));
+            }
+        }
+    }
+    if sections == 0 {
+        return Err(DbError::Invalid(
+            "No configuration sections in backup".into(),
+        ));
+    }
+    let Some(scope) = payload.get("scope") else {
+        if payload.contains_key("providerConnections") && sections == 1 && payload.len() != 1 {
+            return Err(DbError::Invalid(
+                "Unrecognized provider backup metadata".into(),
+            ));
+        }
+        return Ok(());
+    };
+    let invalid = || DbError::Invalid("Invalid provider backup scope".into());
+    let providers = scope
+        .get("providers")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
+    let rows = payload
+        .get("providerConnections")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
+    if scope.get("kind").and_then(Value::as_str) != Some("apikey-connections")
+        || payload.len() != 2
+        || providers.is_empty()
+        || providers
+            .iter()
+            .any(|p| p.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(invalid());
+    }
+    let names: std::collections::HashSet<_> = providers.iter().filter_map(Value::as_str).collect();
+    if rows.iter().any(|r| {
+        r["authType"] != "apikey" || !names.contains(r["provider"].as_str().unwrap_or_default())
+    }) {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn opt<T: Into<Value>>(v: Option<T>) -> Value {
@@ -247,43 +309,36 @@ fn kv_values(conn: &Connection, scope: &str) -> DbResult<Value> {
 /// transaction, so a malformed payload leaves the database untouched. Must run
 /// inside a transaction.
 pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
-    let Value::Object(payload) = payload else {
-        return Err(DbError::Invalid("Invalid database payload".into()));
-    };
+    restore_config(conn, payload)?;
+    export_db(conn)
+}
 
-    // A section the payload does not carry is left alone, so a scoped export
-    // restores additively instead of wiping the tables it never mentioned. A
-    // full backup names every section, so a full restore is unchanged.
-    //
-    // A scoped file also narrows `providerConnections` to the providers it
-    // names, so re-importing it replaces only those rows instead of dropping
-    // every connection the file never carried.
-    let mut wipes: Vec<String> = Vec::new();
-    for (key, sql) in [
-        ("settings", "DELETE FROM settings"),
-        ("providerNodes", "DELETE FROM providerNodes"),
-        ("proxyPools", "DELETE FROM proxyPools"),
-        ("apiKeys", "DELETE FROM apiKeys"),
-        ("combos", "DELETE FROM combos"),
+/// Restore in the caller's write transaction without rebuilding a full export.
+pub fn restore_config(conn: &Connection, payload: &Value) -> DbResult<()> {
+    let payload = payload
+        .as_object()
+        .ok_or_else(|| DbError::Invalid("Invalid database payload".into()))?;
+    validate_backup(payload)?;
+    for table in [
+        "settings",
+        "providerNodes",
+        "proxyPools",
+        "apiKeys",
+        "combos",
     ] {
-        if payload.contains_key(key) {
-            wipes.push(sql.to_string());
+        if payload.contains_key(table) {
+            conn.execute(&format!("DELETE FROM {table}"), [])?;
         }
     }
-    if payload.contains_key("providerConnections") {
-        wipes.push(scoped_connection_delete(payload));
+    if let Some(scope) = payload.get("scope") {
+        conn.execute("DELETE FROM providerConnections WHERE authType='apikey' AND provider IN (SELECT value FROM json_each(?))",[scope["providers"].to_string()])?;
+    } else if payload.contains_key("providerConnections") {
+        conn.execute("DELETE FROM providerConnections", [])?;
     }
-    // The kv scopes share one table, so each present one needs its own delete.
     for scope in ["modelAliases", "customModels", "mitmAlias", "pricing"] {
         if payload.contains_key(scope) {
-            wipes.push(format!("DELETE FROM kv WHERE scope = '{scope}'"));
+            conn.execute("DELETE FROM kv WHERE scope = ?", [scope])?;
         }
-    }
-    if !wipes.is_empty() {
-        conn.execute_batch(&wipes.join(
-            ";
-",
-        ))?;
     }
 
     if let Some(s) = payload.get("settings") {
@@ -310,7 +365,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
                 ],
             );
             conn.execute(
-                "INSERT OR REPLACE INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     str_field(c, "id"),
                     str_field(c, "provider"),
@@ -335,7 +390,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
         for n in items {
             let rest = take_rest(n, &["id", "type", "name", "createdAt", "updatedAt"]);
             conn.execute(
-                "INSERT OR REPLACE INTO providerNodes(id, type, name, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT INTO providerNodes(id, type, name, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     str_field(n, "id"),
                     opt_str(n, "type"),
@@ -355,7 +410,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
                 &["id", "isActive", "testStatus", "createdAt", "updatedAt"],
             );
             conn.execute(
-                "INSERT OR REPLACE INTO proxyPools(id, isActive, testStatus, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT INTO proxyPools(id, isActive, testStatus, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     str_field(p, "id"),
                     i64::from(p.get("isActive") != Some(&Value::Bool(false))),
@@ -385,7 +440,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
             )
             .to_string();
             conn.execute(
-                "INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     str_field(k, "id"),
                     str_field(k, "key"),
@@ -403,7 +458,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
     if let Some(Value::Array(items)) = payload.get("combos") {
         for c in items {
             conn.execute(
-                "INSERT OR REPLACE INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     str_field(c, "id"),
                     str_field(c, "name"),
@@ -420,7 +475,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
     if let Some(Value::Object(aliases)) = payload.get("modelAliases") {
         for (alias, model) in aliases {
             conn.execute(
-                "INSERT OR REPLACE INTO kv(scope, key, value) VALUES('modelAliases', ?, ?)",
+                "INSERT INTO kv(scope, key, value) VALUES('modelAliases', ?, ?)",
                 rusqlite::params![alias, stringify_json(model)],
             )?;
         }
@@ -428,16 +483,13 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
 
     if let Some(Value::Array(models)) = payload.get("customModels") {
         for m in models {
-            let key = format!(
-                "{}|{}|{}",
-                m.get("providerAlias")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                m.get("id").and_then(Value::as_str).unwrap_or_default(),
-                m.get("type").and_then(Value::as_str).unwrap_or("llm"),
+            let key = crate::repos::aliases::custom_key(
+                m["providerAlias"].as_str().unwrap_or_default(),
+                m["id"].as_str().unwrap_or_default(),
+                m["type"].as_str().unwrap_or("llm"),
             );
             conn.execute(
-                "INSERT OR REPLACE INTO kv(scope, key, value) VALUES('customModels', ?, ?)",
+                "INSERT INTO kv(scope, key, value) VALUES('customModels', ?, ?)",
                 rusqlite::params![key, stringify_json(m)],
             )?;
         }
@@ -446,7 +498,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
     if let Some(Value::Object(mappings)) = payload.get("mitmAlias") {
         for (tool, v) in mappings {
             conn.execute(
-                "INSERT OR REPLACE INTO kv(scope, key, value) VALUES('mitmAlias', ?, ?)",
+                "INSERT INTO kv(scope, key, value) VALUES('mitmAlias', ?, ?)",
                 rusqlite::params![
                     tool,
                     stringify_json(&json!(v.as_object().cloned().unwrap_or_default()))
@@ -458,7 +510,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
     if let Some(Value::Object(providers)) = payload.get("pricing") {
         for (provider, models) in providers {
             conn.execute(
-                "INSERT OR REPLACE INTO kv(scope, key, value) VALUES('pricing', ?, ?)",
+                "INSERT INTO kv(scope, key, value) VALUES('pricing', ?, ?)",
                 rusqlite::params![
                     provider,
                     stringify_json(&json!(models.as_object().cloned().unwrap_or_default()))
@@ -467,7 +519,7 @@ pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
         }
     }
 
-    export_db(conn)
+    Ok(())
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
@@ -759,5 +811,40 @@ mod tests {
         assert_eq!(out["mitmAlias"], json!({}));
         assert_eq!(out["pricing"], json!({}));
         assert_eq!(out["providerConnections"], json!([]));
+    }
+    #[test]
+    fn invalid_sections_or_scope_cannot_erase_existing_data() {
+        let mut conn = db();
+        let before=import_db(&conn,&json!({"providerConnections":[{"id":"keep","provider":"p","authType":"oauth"},{"id":"key","provider":"p","authType":"apikey"}]})).unwrap();
+        let scope = json!({"kind":"apikey-connections","providers":["p"]});
+        for payload in [
+            json!({}),
+            json!({"providerConnections":null}),
+            json!({"apiKeys":[{"id":"x","key":"key","access":{"restricted":"yes"}}]}),
+            json!({"Scope":scope,"providerConnections":[]}),
+            json!({"apiKeys":[{"id":"a","key":"same"},{"id":"b","key":"same"}]}),
+            json!({"combos":[{"id":"a","name":"same"},{"id":"b","name":"same"}]}),
+            json!({"customModels":[{"id":"m","providerAlias":"p"},{"id":"m","providerAlias":"p"}]}),
+            json!({"providerConnections":[{}]}),
+            json!({"scope":{"kind":"apikey-connections","providers":[]},"providerConnections":[]}),
+            json!({"scope":scope,"providerConnections":[],"settings":{}}),
+            json!({"scope":scope,"providerConnections":[{"id":"q","provider":"q","authType":"apikey"}]}),
+            json!({"scope":scope,"providerConnections":[{"id":"keep","provider":"p","authType":"apikey"}]}),
+        ] {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            assert!(restore_config(&tx, &payload).is_err(), "{payload}");
+            tx.rollback().unwrap();
+            assert_eq!(export_db(&conn).unwrap(), before);
+        }
+        assert!(export_db_scoped(&conn, &[]).is_err());
+    }
+    #[test]
+    fn legacy_custom_model_ids_round_trip() {
+        let conn = db();
+        let models = json!([{"id":"","providerAlias":"legacy","type":"llm"}]);
+        let out = import_db(&conn, &json!({"customModels":models})).unwrap();
+        assert_eq!(out["customModels"], models);
     }
 }

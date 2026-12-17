@@ -264,8 +264,7 @@ fn codebuddy_resets_at_ms(msg: &str) -> Option<i64> {
     let date = caps.get(1)?.as_str();
     let time = caps.get(2)?.as_str();
     let naive =
-        chrono::NaiveDateTime::parse_from_str(&format!("{date} {time}"), "%Y-%m-%d %H:%M:%S")
-            .ok()?;
+        jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", format!("{date} {time}")).ok()?;
 
     // No suffix at all: UTC+8. `8` is hours, `08:30` is hours and minutes.
     let seconds = match caps.get(3) {
@@ -279,12 +278,11 @@ fn codebuddy_resets_at_ms(msg: &str) -> Option<i64> {
         }
     };
 
-    use chrono::TimeZone;
-    let offset = chrono::FixedOffset::east_opt(seconds)?;
-    offset
-        .from_local_datetime(&naive)
-        .single()
-        .map(|dt| dt.with_timezone(&chrono::Utc).timestamp_millis())
+    if seconds >= 24 * 3600 {
+        return None;
+    }
+    let offset = jiff::tz::Offset::from_seconds(seconds).ok()?;
+    Some(offset.to_timestamp(naive).ok()?.as_millisecond())
 }
 
 #[cfg(test)]

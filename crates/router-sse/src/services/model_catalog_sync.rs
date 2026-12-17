@@ -530,7 +530,10 @@ async fn run_sync() -> Option<Value> {
             .get("etag")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let Ok(text) = response.text().await else {
+        let Ok(text) =
+            crate::executors::http::limited_text(response, crate::executors::http::MAX_JSON_BYTES)
+                .await
+        else {
             return fail("failed to read body".to_string()).await;
         };
         let Ok(catalog) = parse_catalog(&text) else {

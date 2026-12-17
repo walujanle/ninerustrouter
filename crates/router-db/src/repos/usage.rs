@@ -438,10 +438,10 @@ pub fn load_days_in_range(
         ),
         Some(max_days) => {
             // `new Date(y, m, d - maxDays + 1)` — local calendar arithmetic.
-            let cutoff = chrono::Local::now().date_naive() - chrono::Duration::days(max_days - 1);
+            let cutoff = jiff::ZonedDateTime::now().date() - jiff::Span::new().days(max_days - 1);
             (
                 "SELECT dateKey, data FROM usageDaily WHERE dateKey >= ? ORDER BY dateKey ASC",
-                vec![cutoff.format("%Y-%m-%d").to_string()],
+                vec![cutoff.to_string()],
             )
         }
     };
@@ -654,7 +654,7 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                 .map(crate::time::to_iso)
                 .unwrap_or_else(now_iso)
         } else {
-            let dt = chrono::Utc::now() - chrono::Duration::milliseconds(86_400_000);
+            let dt = jiff::Timestamp::now() - std::time::Duration::from_secs(86_400);
             crate::time::to_iso(dt)
         };
 
@@ -1084,7 +1084,7 @@ fn overlay_last_used(
         ctx.now_ms - OVERLAY_WINDOW_MS,
     );
     let cutoff = crate::time::to_iso(
-        chrono::DateTime::from_timestamp_millis(cutoff_ms).unwrap_or_else(chrono::Utc::now),
+        jiff::Timestamp::from_millisecond(cutoff_ms).unwrap_or_else(|_| jiff::Timestamp::now()),
     );
 
     let mut stmt = conn.prepare(
@@ -1186,10 +1186,10 @@ fn last_10_minutes(conn: &Connection, now_ms: i64) -> DbResult<Vec<Value>> {
     ];
 
     let from = crate::time::to_iso(
-        chrono::DateTime::from_timestamp_millis(first_bucket).unwrap_or_else(chrono::Utc::now),
+        jiff::Timestamp::from_millisecond(first_bucket).unwrap_or_else(|_| jiff::Timestamp::now()),
     );
     let to = crate::time::to_iso(
-        chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now),
+        jiff::Timestamp::from_millisecond(now_ms).unwrap_or_else(|_| jiff::Timestamp::now()),
     );
     let mut stmt = conn.prepare(
         "SELECT timestamp, promptTokens, completionTokens, cost FROM usageHistory WHERE timestamp >= ? AND timestamp <= ?",
@@ -1205,7 +1205,7 @@ fn last_10_minutes(conn: &Connection, now_ms: i64) -> DbResult<Vec<Value>> {
         let Some(ts) = parse_iso(&timestamp) else {
             continue;
         };
-        let minute = (ts.timestamp_millis() / MINUTE_MS) * MINUTE_MS;
+        let minute = (ts.as_millisecond() / MINUTE_MS) * MINUTE_MS;
         let offset = (minute - first_bucket) / MINUTE_MS;
         if !(0..BUCKETS as i64).contains(&offset) {
             continue;
@@ -1225,16 +1225,19 @@ fn last_10_minutes(conn: &Connection, now_ms: i64) -> DbResult<Vec<Value>> {
 /// `toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })`
 /// on the local wall clock — `HH:MM`, zero-padded, midnight as `00:00`.
 fn intraday_label(ts_ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ts_ms)
-        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+    jiff::Timestamp::from_millisecond(ts_ms)
+        .map(|d| {
+            d.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
 /// `toLocaleDateString("en-US", { month: "short", day: "numeric" })` — e.g.
 /// `Sep 6`, `Sep 26`. The day is not zero-padded.
-fn daily_label(d: chrono::NaiveDate) -> String {
-    use chrono::Datelike;
-    format!("{} {}", d.format("%b"), d.day())
+fn daily_label(d: jiff::civil::Date) -> String {
+    format!("{} {}", d.strftime("%b"), d.day())
 }
 
 /// Chart buckets for a period.
@@ -1263,7 +1266,8 @@ pub fn get_chart_data(conn: &Connection, period: &str, now_ms: i64) -> DbResult<
             .collect();
 
         let from = crate::time::to_iso(
-            chrono::DateTime::from_timestamp_millis(start_time).unwrap_or_else(chrono::Utc::now),
+            jiff::Timestamp::from_millisecond(start_time)
+                .unwrap_or_else(|_| jiff::Timestamp::now()),
         );
         let mut stmt = conn.prepare(
             "SELECT timestamp, promptTokens, completionTokens, cost FROM usageHistory WHERE timestamp >= ?",
@@ -1279,7 +1283,7 @@ pub fn get_chart_data(conn: &Connection, period: &str, now_ms: i64) -> DbResult<
             let Some(ts) = parse_iso(&timestamp) else {
                 continue;
             };
-            let t = ts.timestamp_millis();
+            let t = ts.as_millisecond();
             if t < start_time {
                 continue;
             }
@@ -1313,19 +1317,15 @@ pub fn get_chart_data(conn: &Connection, period: &str, now_ms: i64) -> DbResult<
         let Some((earliest, _)) = day_rows.first() else {
             return Ok(Vec::new());
         };
-        let today = chrono::Local::now().date_naive();
-        let earliest_date =
-            chrono::NaiveDate::parse_from_str(earliest, "%Y-%m-%d").unwrap_or(today);
-        let diff_days = ((today - earliest_date).num_days() + 1).max(1);
+        let today = jiff::ZonedDateTime::now().date();
+        let earliest_date = jiff::civil::Date::strptime("%Y-%m-%d", earliest).unwrap_or(today);
+        let diff_days = (today.duration_since(earliest_date).as_secs() / 86_400 + 1).max(1);
         let day_map: indexmap::IndexMap<String, Value> = day_rows.into_iter().collect();
 
         let mut out = Vec::with_capacity(diff_days as usize);
         for i in 0..diff_days {
-            let d = earliest_date + chrono::Duration::days(i);
-            out.push(chart_bucket(
-                daily_label(d),
-                day_map.get(&d.format("%Y-%m-%d").to_string()),
-            ));
+            let d = earliest_date + jiff::Span::new().days(i);
+            out.push(chart_bucket(daily_label(d), day_map.get(&d.to_string())));
         }
         return Ok(out);
     }
@@ -1339,21 +1339,18 @@ pub fn get_chart_data(conn: &Connection, period: &str, now_ms: i64) -> DbResult<
     let day_map: indexmap::IndexMap<String, Value> = load_days_in_range(conn, Some(bucket_count))?
         .into_iter()
         .collect();
-    let today = chrono::Local::now().date_naive();
+    let today = jiff::ZonedDateTime::now().date();
     let mut out = Vec::with_capacity(bucket_count as usize);
     for i in 0..bucket_count {
-        let d = today - chrono::Duration::days(bucket_count - 1 - i);
-        out.push(chart_bucket(
-            daily_label(d),
-            day_map.get(&d.format("%Y-%m-%d").to_string()),
-        ));
+        let d = today - jiff::Span::new().days(bucket_count - 1 - i);
+        out.push(chart_bucket(daily_label(d), day_map.get(&d.to_string())));
     }
     Ok(out)
 }
 
 /// Local midnight today as epoch milliseconds.
 fn local_midnight_ms() -> Option<i64> {
-    crate::time::local_midnight().map(|d| d.timestamp_millis())
+    crate::time::local_midnight().map(|d| d.as_millisecond())
 }
 
 fn chart_bucket(label: String, day: Option<&Value>) -> Value {
@@ -1408,8 +1405,8 @@ pub fn get_recent_logs(
             |(timestamp, provider, model, connection_id, prompt, completion, status, tokens)| {
                 let ts = parse_iso(&timestamp)
                     .map(|d| {
-                        chrono::TimeZone::from_utc_datetime(&chrono::Local, &d.naive_utc())
-                            .format("%d-%m-%Y %H:%M:%S")
+                        d.to_zoned_datetime(jiff::tz::TimeZone::system())
+                            .strftime("%d-%m-%Y %H:%M:%S")
                             .to_string()
                     })
                     .unwrap_or_else(|| timestamp.clone());
@@ -1728,8 +1725,8 @@ mod tests {
     #[test]
     fn stats_24h_aggregates_from_history() {
         let conn = db();
-        let now = chrono::Utc::now();
-        let recent = crate::time::to_iso(now - chrono::Duration::minutes(5));
+        let now = jiff::Timestamp::now();
+        let recent = crate::time::to_iso(now - std::time::Duration::from_secs(300));
         insert_usage(&conn, &recent, "openai", "gpt-4o", 10, 5);
         insert_usage(&conn, &recent, "openai", "gpt-4o", 3, 2);
 
@@ -1740,7 +1737,7 @@ mod tests {
             connection_map: &conn_map,
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
-            now_ms: now.timestamp_millis(),
+            now_ms: now.as_millisecond(),
         };
         let stats = get_usage_stats(&conn, "24h", &ctx).unwrap();
         assert_eq!(stats["totalRequests"], json!(2));
@@ -1753,8 +1750,8 @@ mod tests {
     #[test]
     fn the_live_branch_falls_back_to_input_tokens_and_the_columns() {
         let conn = db();
-        let now = chrono::Utc::now();
-        let recent = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = jiff::Timestamp::now();
+        let recent = crate::time::to_iso(now);
 
         // `tokens` carries only the Anthropic spelling.
         conn.execute(
@@ -1776,7 +1773,7 @@ mod tests {
             connection_map: &conn_map,
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
-            now_ms: now.timestamp_millis(),
+            now_ms: now.as_millisecond(),
         };
         let stats = get_usage_stats(&conn, "24h", &ctx).unwrap();
         assert_eq!(stats["totalPromptTokens"], json!(18));
@@ -1786,8 +1783,8 @@ mod tests {
     #[test]
     fn keys_sharing_a_prefix_stay_in_separate_buckets() {
         let conn = db();
-        let now = chrono::Utc::now();
-        let recent = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = jiff::Timestamp::now();
+        let recent = crate::time::to_iso(now);
         for key in ["sk-team-aaaaaaa1", "sk-team-aaaaaaa2"] {
             conn.execute(
                 "INSERT INTO usageHistory(timestamp, provider, model, apiKey, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, 'openai', 'gpt-4o', ?, 1, 1, 0, 'ok', '{}', '{}')",
@@ -1802,7 +1799,7 @@ mod tests {
             connection_map: &conn_map,
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
-            now_ms: now.timestamp_millis(),
+            now_ms: now.as_millisecond(),
         };
         let stats = get_usage_stats(&conn, "24h", &ctx).unwrap();
         assert_eq!(
@@ -1873,10 +1870,10 @@ mod tests {
     #[test]
     fn chart_today_buckets_by_hour() {
         let conn = db();
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let recent = crate::time::to_iso(now);
         insert_usage(&conn, &recent, "p", "m", 10, 5);
-        let buckets = get_chart_data(&conn, "24h", now.timestamp_millis()).unwrap();
+        let buckets = get_chart_data(&conn, "24h", now.as_millisecond()).unwrap();
         assert_eq!(buckets.len(), 24);
         let total: i64 = buckets
             .iter()

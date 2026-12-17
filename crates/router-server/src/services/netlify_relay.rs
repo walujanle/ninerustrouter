@@ -242,7 +242,7 @@ pub fn sanitize_site_name(raw: Option<&str>) -> String {
 
 /// `relay-${Date.now().toString(36)}`.
 pub fn default_project_name() -> String {
-    let millis = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let millis = router_db::time::now_ms().max(0) as u64;
     format!("relay-{}", to_base36(millis))
 }
 

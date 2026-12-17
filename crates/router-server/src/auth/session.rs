@@ -45,7 +45,7 @@ impl Session {
         for (k, v) in claims {
             payload.insert(k, v);
         }
-        let iat = chrono::Utc::now().timestamp();
+        let iat = router_db::time::now_ms() / 1000;
         payload.insert("iat".into(), json!(iat));
         payload.insert("exp".into(), json!(iat + SESSION_MAX_AGE_SEC));
         jwt::encode(&Value::Object(payload), &self.secret)
@@ -59,7 +59,12 @@ impl Session {
             return None;
         }
         match jwt::decode(token, &self.secret)? {
-            Value::Object(m) => Some(m),
+            Value::Object(m)
+                if m.get("authenticated") == Some(&Value::Bool(true))
+                    && m.get("exp").is_some_and(Value::is_i64) =>
+            {
+                Some(m)
+            }
             _ => None,
         }
     }
@@ -102,7 +107,13 @@ pub fn verify_dashboard_password(stored_hash: Option<&str>, password: &str) -> b
     }
     match stored_hash.filter(|h| !h.is_empty()) {
         Some(hash) => bcrypt::verify(password, hash).unwrap_or(false),
-        None => password == initial_password(),
+        None => {
+            use subtle::ConstantTimeEq;
+            initial_password()
+                .as_bytes()
+                .ct_eq(password.as_bytes())
+                .into()
+        }
     }
 }
 
@@ -110,8 +121,26 @@ pub fn verify_dashboard_password(stored_hash: Option<&str>, password: &str) -> b
 pub fn initial_password() -> String {
     std::env::var("INITIAL_PASSWORD")
         .ok()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_PASSWORD.to_string())
+}
+
+/// Keep bcrypt off async workers and reserve blocking threads for SQLite.
+pub async fn password_job<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = SLOTS.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job()
+    })
+    .await
+    .ok()
+}
+
+pub fn uses_default_password() -> bool {
+    initial_password() == DEFAULT_PASSWORD
 }
 
 /// Hash a new password for storage.
@@ -122,6 +151,18 @@ pub fn hash_password(password: &str) -> Result<String, bcrypt::BcryptError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_require_an_authenticated_claim_and_integer_expiry() {
+        let session = Session::from_secret(b"secret");
+        for claims in [
+            json!({"authenticated":true}),
+            json!({"authenticated":true,"exp":"later"}),
+            json!({"authenticated":false,"exp":4102444800i64}),
+        ] {
+            assert!(!session.verify_token(Some(&jwt::encode(&claims, b"secret"))));
+        }
+    }
 
     #[test]
     fn token_round_trips_and_carries_the_reference_claims() {
@@ -179,7 +220,7 @@ mod tests {
         let s = Session::from_secret(b"secret");
         let mut payload = Map::new();
         payload.insert("authenticated".into(), json!(true));
-        let past = chrono::Utc::now().timestamp() - 1;
+        let past = router_db::time::now_ms() / 1000 - 1;
         payload.insert("iat".into(), json!(past - 10));
         payload.insert("exp".into(), json!(past));
         let token = jwt::encode(&Value::Object(payload), b"secret");

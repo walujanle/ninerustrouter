@@ -1,145 +1,88 @@
 # NineRustRouter
 
-A local AI routing gateway, written in Rust, with a Vue 3 dashboard. One
-OpenAI-compatible endpoint (`/v1/*`) fans out across the upstream providers you
-configure, with format translation, model-combo fallback, multi-account
-fallback, OAuth and API-key credential management, token refresh, usage
-tracking, and an optional quota tracker.
+NineRustRouter runs an AI gateway and a browser dashboard on your computer.
+Connect providers with API keys or OAuth, then use one OpenAI-compatible
+base URL. The gateway translates requests, tries fallback models and accounts,
+and records usage in SQLite. Automatic quota tracking is optional.
 
-NineRustRouter is a Rust implementation of the 9router gateway. Its design,
-feature set and wire behaviour follow [9router](https://github.com/decolua/9router)
-by [decolua](https://github.com/decolua), used as the reference implementation;
-that project's MIT notice is retained in `LICENSE`. NineRustRouter listens on
-**20129** and uses a byte-identical SQLite schema, so a database can move
-between the two installs with no migration step and the two can run side by
-side.
+The project follows [9router](https://github.com/decolua/9router) by decolua.
+The two apps use the same data directory and schema. Back up your data before
+switching and avoid concurrent writers. See [database compatibility](docs/DB-PARITY.md)
+and the attribution in [LICENSE](LICENSE).
 
-## Install
+## Install and run
 
-Download the archive for your platform from the
-[latest release](https://github.com/walujanle/ninerustrouter/releases/latest),
-unpack it, and put the executable on your `PATH`. Linux, macOS and Android ship
-`ninerustrouter-{os}-{arch}-{version}.tar.gz`; Windows ships `.zip`. The
-executable inside is always plain `ninerustrouter` (or `ninerustrouter.exe`).
-There is no npm package and no runtime dependency on Node.
+1. Download the archive for your platform and its `.sha256` file from
+   [Releases](https://github.com/walujanle/ninerustrouter/releases/latest).
+   Check the archive digest before extracting it. Windows uses ZIP. Linux,
+   macOS and Android use tar.gz. On Termux, choose Android aarch64.
+2. Put the executable on your `PATH` and run `ninerustrouter serve`.
+   The release includes the dashboard. No Node.js installation is needed to run it.
+3. Open [the dashboard](http://127.0.0.1:20129/dashboard). On first use,
+   sign in with `INITIAL_PASSWORD` if set, otherwise use `123456` locally.
+   Set a unique password in **Profile** before adding credentials.
+4. Add a provider, choose a model, then configure your client with
+   `http://127.0.0.1:20129/v1` and an API key from the dashboard.
 
-```bash
-# linux x86_64; pick the asset matching your OS/arch and set VERSION to it
-VERSION=0.1.2
-curl -fLO "https://github.com/walujanle/ninerustrouter/releases/download/v$VERSION/ninerustrouter-linux-amd64-$VERSION.tar.gz"
-tar -xzf "ninerustrouter-linux-amd64-$VERSION.tar.gz"  # -> ./ninerustrouter
-install -m 755 ninerustrouter ~/.local/bin/ninerustrouter
-```
+**Upgrading from 0.1.15 or earlier?** The default listener is now
+`127.0.0.1:20129`. For a network bind, explicitly set `--host` or a numeric
+`HOSTNAME`. Remote and forwarded requests still require dashboard login when
+local login is off. The gateway serves plain HTTP. For remote access, use a
+TLS reverse proxy and follow the [security checklist](SECURITY.md).
 
-The tarball keeps the executable bit, so the unpacked file already runs. On
-Windows, unzip `ninerustrouter-windows-x64-$VERSION.zip` instead.
+## Commands
 
-Each archive ships a `.sha256` sidecar. On Termux, take the
-`ninerustrouter-linux-android-aarch64-*` tarball — the glibc Linux build cannot
-load under Bionic.
+| Command | Behavior |
+|---|---|
+| `ninerustrouter serve` | Run in the foreground. An occupied port causes startup to fail. |
+| `ninerustrouter serve --port 8080` | Choose another port. |
+| `ninerustrouter start` | Stop the port holder, start the gateway and supervise restarts. Also the default with no command. |
+| `ninerustrouter stop` | Stop the process holding the selected port. |
+| `ninerustrouter backup` | Prompt to save a JSON configuration backup. |
+| `ninerustrouter update-check` | Print the installed version and the releases link. |
 
-Or build from source:
+**Check port ownership before using `start` or `stop`.** These commands can
+terminate unrelated processes. Use `serve` when a service manager handles restarts.
 
-```bash
-cargo build --release      # embeds web/dist into the binary
-./build.sh                 # or build.bat on Windows: frontend first, then cargo
-```
+## Data and recovery
 
-Both scripts write `ninerustrouter-binary/`. Pass `--release-name` to `build.sh`
-to also emit the same versioned tarball CI publishes; on Windows `build.bat`
-emits the zip.
+The default database is `%APPDATA%\9router\db\data.sqlite` on Windows and
+`~/.9router/db/data.sqlite` elsewhere. Set `DATA_DIR` to choose a separate
+directory. Export environment settings in the shell or service manager.
+[.env.example](.env.example) lists the options.
 
-## Run
+**Protect backup files like passwords.** A JSON backup contains configuration
+and credentials. Importing it in **Profile** replaces the included sections.
+Usage history, disabled models and identity files are outside this backup.
+For full recovery, keep a private copy of the entire data directory with both
+apps stopped. See [backup destinations and restore steps](docs/RUNTIME.md#cli-data-backups).
 
-```bash
-ninerustrouter serve                    # run in the foreground
-ninerustrouter start                    # kill whatever holds the port, run, restart on crash
-ninerustrouter stop                     # stop the process holding the port
-ninerustrouter backup                   # save the dashboard JSON backup
-ninerustrouter serve --port 8080        # override the port (also -p)
-ninerustrouter serve -H 127.0.0.1       # bind one interface instead of 0.0.0.0
-```
-
-Then open `http://localhost:20129/dashboard`, add a provider, and point your
-client at `http://localhost:20129/v1`.
-Before exposing the dashboard through a reverse proxy or to another machine,
-set a unique `INITIAL_PASSWORD` or change the dashboard password from the local machine.
-
-On Linux or macOS, the `nrr` launcher shortcut runs the same executable, so you
-can also use `nrr backup`.
-
-At the `[Y/n]` backup prompt, press Enter to save a timestamped JSON file you
-can restore with the dashboard's import control. See [CLI data backups](docs/RUNTIME.md#cli-data-backups)
-for the default destinations and the `NINERUSTROUTER_BACKUP_DIR` override.
-
-## What it does
-
-One endpoint, many providers. A request in OpenAI, Anthropic, Gemini, or
-Responses format is translated to whatever the selected provider speaks, and the
-reply is translated back.
-
-When a model fails, the combo moves to the next model; when an account fails,
-the request moves to the next connection for that provider. Providers that need
-OAuth get an OAuth flow, the rest take API keys, and tokens refresh proactively
-and on a 401/403. A model that keeps erroring is cooled down.
-
-Usage is accounted per provider, model, and account — tokens and cost — into the
-shared SQLite tables. An optional quota tracker (off by default) disables a
-connection whose quota is exhausted and re-enables it once usage is available
-again.
-
-Everything is local: no cloud sync, no telemetry. The binary has no runtime
-dependency on Node.
-
-## Layout
-
-```
-crates/
-  router-db/       SQLite: schema, migrations, repos. The shared-schema boundary.
-  router-sse/      Registry data, translators, executors, chat pipeline. No HTTP.
-  router-server/   axum: /v1*, dashboard /api/*, auth, OAuth, static assets.
-  ninerustrouter/      bin: clap (serve | start | stop | backup | update-check)
-web/               Vue 3 + Vite + Tailwind + Biome dashboard
-scripts/           set-version.mjs, extract-changelog.mjs
-docs/              design docs; start at docs/README.md
-```
-
-`PROJECT_VERSION` at the root is the single version source; `node
-scripts/set-version.mjs` propagates it into every manifest. Cutting a release is
-`docs/RELEASING.md`.
+Without JavaScript, use [health](http://127.0.0.1:20129/api/health),
+[version](http://127.0.0.1:20129/api/version), the CLI or an API client.
+Interactive dashboard controls require JavaScript.
 
 ## Build and verify
 
-```bash
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+Use `build.bat` on Windows, `./build.sh` on Linux or macOS, or
+`./build-android.sh` for Android. The scripts write to `ninerustrouter-binary/`.
+For a manual build, use the pinned Rust toolchain, Node.js and npm.
+Build the dashboard first so Cargo embeds it.
+
+```sh
+(cd web && npm ci && npm run build && npm test && npm audit)
+cargo build --release --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all --check
 cargo audit
-
-cd web && npm ci && npm run build
-cd web && ./node_modules/.bin/biome ci
-cd web && npm audit
+node scripts/set-version.mjs --check
 ```
 
-The minimum Rust version is 1.89. The frontend build checks Vue and the Vite
-config with TypeScript 7.1 RC, then runs Biome and Vite. See
-[`docs/MAINTENANCE.md`](docs/MAINTENANCE.md) for compiler updates.
+The workspace declares Rust 1.89 as its minimum. TypeScript 7.1 RC checks
+Vue templates and the Vite configuration. Keep the compiler and mapper pins
+in [web/package.json](web/package.json) during routine upgrades.
 
-## Contributing
-
-`AGENTS.md` has the rules that are easy to get wrong (JSON byte parity, date
-formats, the registry, the shared database). Read it before changing
-anything structural; the per-area docs it points to are the next step.
-
-The project is feature-frozen: its ongoing work is dependency updates, security
-fixes, and provider data. `docs/MAINTENANCE.md` is the routine for that, and
-`docs/README.md` is the map of the rest.
-
-## Security
-
-`SECURITY.md` covers the trust model, the accepted risks, and what the gateway
-stores and logs. Report anything exploitable privately, not in a public issue.
-
-## License
-
-MIT.
+See [Maintenance](docs/MAINTENANCE.md), [Testing](docs/TESTING.md),
+[Architecture](docs/PLAN.md) and [Releasing](docs/RELEASING.md).
+Report security issues [privately](SECURITY.md#reporting-a-vulnerability).
+Licensed under the MIT license.

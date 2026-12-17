@@ -9,6 +9,7 @@
 //! Provider config comes from `registry.json`'s `providerOauth`, never from a
 //! second table here — the same rule the rest of the registry follows.
 
+use crate::executors::http::{OAUTH_REQUEST_TIMEOUT, metadata_text};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::Rng;
@@ -789,9 +790,13 @@ async fn send(
     if let Some((payload, content_type)) = body {
         req = req.header("Content-Type", content_type).body(payload);
     }
-    let res = req.send().await.map_err(|e| e.to_string())?;
+    let res = req
+        .timeout(OAUTH_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
     let status = res.status().as_u16();
-    let body = res.text().await.map_err(|e| e.to_string())?;
+    let body = metadata_text(res).await.map_err(|e| e.to_string())?;
     Ok(HttpResult { status, body })
 }
 

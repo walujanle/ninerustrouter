@@ -89,21 +89,18 @@ A test that mutates a process-global store serializes with the other tests that 
 ## The gate
 
 ```
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all --check
 cargo audit
 node scripts/set-version.mjs --check
 
-cd web && npm run build              # typecheck, Biome, then Vite
-cd web && ./node_modules/.bin/biome ci
-cd web && npm test                   # node --test test/*.test.ts
-cd web && npm audit --audit-level=high
+(cd web && npm ci && npm run build && ./node_modules/.bin/biome ci && npm test && npm audit)
+cargo build --release --locked
 ```
 
 Use the local Biome binary to run its CI checks. Read audit output even if the
-commands succeed. RustSec warning advisories and npm findings below the chosen
-severity threshold can still appear.
+commands succeed. RustSec can report maintenance warnings without a failing exit code.
 
 ## Registry registration
 
@@ -137,4 +134,17 @@ No such test ships today; the executor tests use local inputs.
     reporting period and confirm that the previous totals disappear.
   - In the pricing editor, enter fractional rates across two providers before saving. Check
     that an unsuccessful reset shows an error and keeps the pending edits.
-- The DB round trip and the differential harness are not automated. The DB tests use in-memory SQLite, so opening a real shared file from two processes stays a manual check.
+- Cross-application DB parity and the differential harness still need manual checks. Repository tests use in-memory SQLite and server tests exercise temporary files.
+
+
+## Release smoke test
+
+Start the binary with a new `DATA_DIR`, an unused port and test credentials.
+Confirm `/api/health`, `/api/version` and the JavaScript-disabled login page.
+Try a wrong password followed by the correct one. Inspect Profile on a phone
+and desktop. Press Enter in **Export Provider Keys** with no selection and
+verify that the dialog stays open. Download a backup with a non-ASCII password,
+compare it with `ninerustrouter backup` and restore it into a test instance.
+Try an invalid section and check that previous data survives. Disable local
+login, open a fresh browser session and repeat the backup. A request through
+a forwarding proxy must still require login.

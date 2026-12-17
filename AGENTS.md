@@ -16,9 +16,9 @@ Two hard constraints shape everything:
 ```
 crates/
   router-db/       SQLite: schema, migrations, repos. The shared-schema boundary.
-  router-sse/      Registry data, translators, executors, chat pipeline, modality cores. No HTTP.
+  router-sse/      Registry data, translators, executors, chat pipeline, modality cores. Outbound HTTP.
   router-server/   axum: /v1*, dashboard /api/*, auth, OAuth flows, CLI-tool writers, static assets.
-  ninerustrouter/  bin: clap (serve | start | stop | update-check; -p/--port, -H/--host)
+  ninerustrouter/  bin: clap (serve | start | stop | backup | update-check; -p/--port, -H/--host)
 web/               Vue 3 + Vite + Tailwind + Biome
 scripts/           set-version.mjs, extract-changelog.mjs (release helpers)
 docs/              architecture and design docs. Read docs/PLAN.md before changing anything structural.
@@ -31,15 +31,13 @@ scripts/set-version.mjs` propagates it into every manifest. Cutting a release is
 ## Build and verify
 
 ```bash
-cargo build --release
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo audit
 
-cd web && npm run build              # typecheck, Biome, then Vite
-cd web && ./node_modules/.bin/biome ci
-cd web && npm audit
+(cd web && npm ci && npm run build && ./node_modules/.bin/biome ci && npm test && npm audit)
+cargo build --release --locked
 ```
 
 The release build embeds `web/dist` into the binary. There is no Node at runtime. The only
@@ -61,7 +59,7 @@ mapper checks `.vue` templates as part of the same compiler run. Verify both pro
 ## Rules that are easy to get wrong
 
 - **JSON payloads are byte-compared.** `serde_json` needs the `preserve_order` feature and structs must not use `skip_serializing_if = "Option::is_none"`. Every value is written as `JSON.stringify(v ?? null)`: insertion order, and `undefined` becomes `null` with the key kept.
-- **Timestamps are UTC RFC 3339 with milliseconds and a trailing `Z`.** Use `to_rfc3339_opts(SecondsFormat::Millis, true)`. Date comparisons are lexicographic string compares.
+- **Timestamps are UTC RFC 3339 with milliseconds and a trailing `Z`.** Use `router_db::time::to_iso`. Date comparisons are lexicographic string compares.
 - **`usageDaily.dateKey` is local time; `usageHistory.timestamp` is UTC.** The two columns use different clocks on purpose.
 - **Writes use `BEGIN IMMEDIATE`**, never a deferred transaction that later upgrades. `rusqlite::Transaction` is deferred by default.
 - **The provider registry is committed JSON, and it is the source of truth.** `crates/router-sse/src/providers/registry.json` and `crates/router-sse/src/catalog/catalog.json` are edited directly; `registry.rs`, `catalog.rs` and the frontend constants read from them. Do not duplicate the data in Rust — a second copy drifts.

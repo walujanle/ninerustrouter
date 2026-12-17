@@ -567,18 +567,27 @@ async fn send_codex_ping(connection: &Value, config: &PingConfig, proxy: ProxyOp
 
     let executor = get_executor("codex");
     let request = ExecuteRequest::new(config.ping_model, body, true, &credentials, proxy);
-    match executor.execute(request).await {
-        Ok(response) if (200..300).contains(&response.status) => {
-            let _ = response.text().await;
-            true
+    // Drain without accumulating the entire SSE response. A stalled ping must
+    // not hold up the next quota cycle.
+    use futures::StreamExt;
+    let ping = async {
+        let Ok(response) = executor.execute(request).await else {
+            return false;
+        };
+        if !(200..300).contains(&response.status) {
+            return false;
         }
-        Ok(mut response) => {
-            // Drop the body without reading it.
-            let _ = response.take_body();
-            false
+        let mut stream = response.into_byte_stream();
+        while let Some(chunk) = stream.next().await {
+            if chunk.is_err() {
+                return false;
+            }
         }
-        Err(_) => false,
-    }
+        true
+    };
+    tokio::time::timeout(QUOTA_TICK_MS, ping)
+        .await
+        .unwrap_or(false)
 }
 
 // ─── shared helpers ───────────────────────────────────────────────────────

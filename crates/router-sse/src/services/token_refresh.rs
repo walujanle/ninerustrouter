@@ -12,6 +12,7 @@
 //!   `invalid_grant`, so the rotating fields are written back before the next
 //!   attempt.
 
+use crate::executors::http::{OAUTH_REQUEST_TIMEOUT, metadata_json, metadata_text};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{LazyLock, Mutex};
@@ -169,13 +170,14 @@ async fn refresh_codex(
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .json(&body)
+            .timeout(OAUTH_REQUEST_TIMEOUT)
             .send()
             .await
             .ok()?;
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let text = response.text().await.unwrap_or_default();
+            let text = metadata_text(response).await.unwrap_or_default();
             let failure = classify_oauth_refresh_error(&text, status);
             if failure.get("permanent").and_then(Value::as_bool) == Some(true) {
                 tracing::error!(
@@ -189,7 +191,7 @@ async fn refresh_codex(
             return None;
         }
 
-        let tokens: Value = response.json().await.ok()?;
+        let tokens: Value = metadata_json(response).await.ok()?;
         Some(RefreshedCredentials {
             access_token: tokens
                 .get("access_token")

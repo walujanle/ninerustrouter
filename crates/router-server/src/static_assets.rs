@@ -15,7 +15,7 @@ use rust_embed::RustEmbed;
 
 const DOCUMENT_POLICY: &str = concat!(
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; ",
-    "script-src-attr 'none'; style-src-elem 'self'; ",
+    "script-src-attr 'none'; ",
     "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; ",
     "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
 );
@@ -42,7 +42,12 @@ pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
     }
     // An unmatched API path is a 404, not the SPA shell; only client routes
     // get the shell.
-    if path.starts_with("api/") || path.starts_with("v1") || path.starts_with("assets/") {
+    if path == "api"
+        || path.starts_with("v1")
+        || ["api/", "assets/", "fonts/", "providers/", "icons/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+    {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
     // A client-side route (`/dashboard`, `/login`, …) has no file of its own.
@@ -70,6 +75,8 @@ max-width:40rem;margin:4rem auto;padding:0 1.5rem;line-height:1.6;\">\
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CONTENT_SECURITY_POLICY, DOCUMENT_POLICY),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CACHE_CONTROL, "no-store"),
         ],
         PAGE,
     )
@@ -97,6 +104,10 @@ fn file(path: &str, headers: &HeaderMap) -> Option<Response> {
         HeaderValue::from_static("nosniff"),
     );
     if path == "index.html" {
+        response_headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
         response_headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(DOCUMENT_POLICY),
@@ -164,13 +175,12 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn dashboard_policy_allows_dynamic_styles_but_limits_stylesheets() {
+    fn dashboard_policy_allows_dynamic_styles_and_local_scripts() {
         let directives: Vec<_> = DOCUMENT_POLICY.split("; ").collect();
         for rule in [
             "script-src 'self'",
             "script-src-attr 'none'",
             "style-src 'self' 'unsafe-inline'",
-            "style-src-elem 'self'",
             "connect-src 'self'",
             "base-uri 'none'",
         ] {
@@ -186,6 +196,7 @@ mod tests {
             response.headers()[header::CONTENT_SECURITY_POLICY],
             DOCUMENT_POLICY
         );
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
         if let Some(etag) = response.headers().get(header::ETAG) {
             let mut headers = HeaderMap::new();
             headers.insert(header::IF_NONE_MATCH, etag.clone());

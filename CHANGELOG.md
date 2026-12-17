@@ -5,6 +5,34 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-17
+
+### Security
+
+- The gateway now listens on 127.0.0.1 by default. For network access, set
+  an explicit bind address with `--host` or `HOSTNAME` and configure authentication.
+- New Unix data and backup directories are private. OAuth result pages now
+  set a content security policy and disable caching.
+- Disabling dashboard login now applies only to direct loopback requests.
+  Remote and forwarded clients still need a session or valid CLI token.
+- Backup imports and exports verify the CLI token before skipping the password
+  check. Dashboard sessions require an expiry and an authenticated claim.
+
+### Changed
+
+- Background tasks and dashboard probes limit the size of buffered upstream
+  replies. Oversized responses fail instead of consuming unbounded memory.
+- The login page explains how to set up remote access from the host.
+
+### Fixed
+
+- A provider export needs a selection, including when confirmed with Enter.
+  Invalid backup scopes and malformed sections are rejected before replacement.
+  A scoped restore cannot overwrite an unrelated connection with the same ID.
+- Backup downloads support passwords containing Unicode and spaces. The
+  password prompt can sign you in when local login is optional.
+- Usage reports handle time zones that skip midnight.
+
 ## [0.1.15] - 2026-12-17
 
 ### Added

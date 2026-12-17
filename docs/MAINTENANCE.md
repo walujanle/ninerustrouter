@@ -1,127 +1,57 @@
 # Maintenance
 
-This project is feature-frozen. The only work it expects is a dependency bump,
-a security fix, or a data update (a provider entry in `registry.json`). This page
-is the whole routine for that, and the list of things that break silently if
-nobody touches them.
+## Routine checks
 
-Everything here assumes you have read `AGENTS.md`. The two constraints that
-shape the code — port 20129 and the byte-identical shared SQLite schema — are
-there, not here.
+Run these checks after a dependency or data update, when an advisory arrives,
+and periodically while the project is idle. Use a separate `DATA_DIR` for testing.
 
-## The routine
+1. Read the installed version from `PROJECT_VERSION`. Keep the previous binary
+   and a verified, private backup. See [Recovery](#recovery).
+2. Run `cargo audit` at the repository root. In `web/` run `npm ci`,
+   `npm audit` and `npm outdated`. Review warnings separately from vulnerabilities.
+   The frontend uses npm and a committed package lock.
+3. Update only what you intend to ship. For example, use `cargo update -p NAME`
+   or, from `web/`, `npm update NAME`. Review lockfile changes, sources, new
+   install scripts and any increase in the compiler requirement. Keep TypeScript
+   and the Vue content mapper pinned together until you deliberately test an upgrade.
+4. Run the [verification commands](TESTING.md#the-gate). Rebuild the dashboard
+   **before** building the release binary. Open the binary's dashboard, test
+   login and a configuration restore, then make a small request with a test provider.
+5. Follow [Releasing](RELEASING.md) for a release. Update the changelog before
+   setting `PROJECT_VERSION`. Run `node scripts/set-version.mjs` and verify
+   with `node scripts/set-version.mjs --check`.
 
-There is no update bot: dependencies move when you move them. A few times a
-year, or when `cargo audit` / `npm audit` reports something:
+## Recovery
 
-```bash
-cargo update                      # every crate to the newest semver-compatible version
-cargo update -p <crate>           # one crate
-cargo update -p <crate> --precise <version>   # pin one version exactly
-cd web && npm update              # within the ranges package.json already allows
-cd web && npm outdated            # what is held back, and why
-```
+A dashboard or CLI JSON export restores configuration and credentials.
+It omits usage history, disabled models and identity files. Keep a separate
+private copy of the complete data directory for disaster recovery.
 
-Then run the checks in `docs/TESTING.md` and commit. Read the audit output even
-after a successful exit. RustSec reports yanked and unmaintained crates as warnings,
-and `npm audit --audit-level=high` can succeed with lower-severity findings.
+- Stop all processes writing to the shared database before copying the directory.
+  Include the entire `db/` folder and identity files. Protect any external
+  `JWT_SECRET` and other service environment settings separately.
+- Test restoration in a new directory with `DATA_DIR` set explicitly and a
+  different port. Avoid running two instances with the same real refresh
+  tokens. Prefer a test account or an offline copy.
+- Check the expected providers, key restrictions and usage dates. Keep the
+  original directory intact until the restored instance is verified.
+- To roll back an incompatible migration, restore the matching data snapshot
+  and binary together. A newer shared schema needs a compatibility check.
+  See [database parity](DB-PARITY.md).
 
-A dependency that is held back by a range in `Cargo.toml` or `package.json`
-needs the manifest edited, not `update`. Widen the range deliberately, as its
-own commit, so a bisect can find it.
+## What can require code changes
 
-Read upstream release notes before a major bump. Check the compiler pins in
-`web/package.json` and `rust-toolchain.toml` when updating build tooling.
+| Symptom | Check |
+|---|---|
+| One provider starts returning errors | Verify endpoints, auth flow, required headers and response format. Data edits may be enough for model changes. Wire changes often need executor or translator work. |
+| Tokens stop refreshing | Check client registration, token rotation and clock skew. See [credentials](OAUTH-AND-CREDENTIALS.md). |
+| Multiple TLS failures | Check system time and OS trust roots. Android also uses bundled roots and Termux certificates. |
+| Daily usage shifts to the wrong date | Verify the host time zone and time zone data. UTC timestamps and local daily buckets have different purposes. |
+| An upgrade breaks the build | Check `rust-toolchain.toml` and the workspace `rust-version`. Recheck both frontend projects after a compiler change. |
+| A network client stops connecting after 0.1.15 | The default listener is loopback. See [bind settings](RUNTIME.md#port-and-host-overrides) and [security](../SECURITY.md). |
 
-## Cutting a release
-
-The dependency work above lands on `main` with no release. Tag one when you want
-to ship. `docs/RELEASING.md` has the steps; the short version is: write
-`PROJECT_VERSION`, run `node scripts/set-version.mjs`, commit, tag `vX.Y.Z`,
-push the tag. The release workflow runs the gate again before it builds, so a
-green tag cannot publish a binary that fails a check.
-
-A release with no changelog entry is normal here. Only a security fix, a
-breaking change, or an added or removed capability belongs in `CHANGELOG.md`.
-
-## What breaks if nobody looks
-
-The code does not rot on its own, but the world around it does. These are the
-things that fail without a code change, roughly worst first.
-
-### 1. A provider changes its wire format
-
-The provider list, models and pricing are committed JSON
-(`crates/router-sse/src/providers/registry.json`, `catalog.json`), not code, so
-adding or correcting a provider is a data edit. What is *not* data is a change
-to how a provider's endpoint behaves: a new required header, a moved auth URL, a
-renamed field. That needs a code change in `crates/router-sse/src/executors/`.
-
-Symptom: requests to one provider return 400 or 401 while every other provider
-works. Read `docs/CHAT-PIPELINE.md`, then the executor for that provider.
-
-### 2. A TLS root expires or a CA rotates
-
-Outbound HTTPS uses the system trust store on desktop and a bundled one on
-Android (`crates/router-sse/src/executors/http.rs`). A root expiring is
-invisible until every provider fails TLS at once. Symptom: all providers fail
-with a certificate error. Fix: bump `rustls-native-certs`, or the bundled roots.
-
-### 3. The crates.io ecosystem moves past a pinned version
-
-`rust-toolchain.toml` pins the compiler (1.97.1) so a new stable cannot break
-the build, and `Cargo.lock` is committed so the tree does not float. Both are
-deliberate: this repo builds the same way in three years as it does today. The
-cost is that a *dependency* only moves when someone bumps it, so run the
-routine at the top of this page a few times a year and read the gate output.
-
-The MSRV floor (`rust-version` in `Cargo.toml`, currently 1.89) is exercised by
-its own CI job, which is the only thing that checks the declared floor rather
-than the pinned 1.97.1 toolchain. If a dependency bump raises the real MSRV
-above that floor, the job fails and names the crate and its required version:
-either widen the floor or hold the dependency back, and do not leave the
-manifest claiming a floor the tree cannot build on.
-
-That is not hypothetical. `rusqlite` moving 0.40 to 0.41 raised the floor from
-1.88 to 1.89 on its own (0.41 declares `rust-version = "1.89.0"`), and the job
-caught it as a red build. The floor moved with it, because 1.89 is the last
-release from before this project's own history and holding a core data-layer
-dependency for one patch release costs more than the floor does.
-
-### 4. TypeScript and Vue tooling
-
-`npm run typecheck` uses TypeScript 7.1 RC for the Vue app and Vite config.
-Update the compiler and Vue content mapper together if their protocol changes.
-Run `npm ci`, `npm run build`, and `npm test`; confirm a temporary type error in a
-Vue template fails the check after a mapper update.
-
-### 5. A provider is retired, or a new one is wanted
-
-An edit to `registry.json` plus `catalog.json`, or a deletion. The registry is
-the source of truth and the frontend reads it over `GET /api/registry`, so there
-is no second copy to update. A provider with no PNG under
-`web/public/providers/` renders an initial badge; a missing icon is not a bug.
-
-### 6. The database schema moves upstream
-
-9router owns the schema (`SCHEMA_VERSION` in `crates/router-db/src/schema.rs`)
-and this project follows. If upstream adds a table or a column, this build keeps
-working — it leaves rows it does not recognise untouched, and the additive sync
-only creates what it knows. Nothing here needs to change to keep reading a newer
-database. See `docs/DB-PARITY.md` before touching the schema itself.
-
-## Adding a provider by hand
-
-Adding a provider is the one recurring data task. The steps are in
-`docs/PLAN.md` under "Adding a provider": add the entry to `registry.json`, and
-add a special executor only if the provider does not speak the OpenAI wire
-format. Three copies of the provider data have to move together — the entry's
-`transport` against the built `providers[<id>]` map, and the entry's `models`
-against `providerModels[<alias>]`. Editing one and not the others is the drift
-that bites, because the executor reads the built map while the dashboard reads
-the entry.
-
-## When in doubt
-
-Read the document that owns the area. The table at the top of `AGENTS.md` maps
-each area to its page, and `docs/CODEBASE-MAP.md` maps a file to its purpose.
+Provider definitions live in `crates/router-sse/src/providers/registry.json`.
+Keep the entries, transport lookup and model aliases consistent. Pricing and
+metadata live in `crates/router-sse/src/catalog/catalog.json`. The dashboard
+reads the registry from the server. See [architecture](PLAN.md) and
+[the code map](CODEBASE-MAP.md) before changing a provider's protocol.

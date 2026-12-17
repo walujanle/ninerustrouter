@@ -26,8 +26,8 @@ The running binary reports `APP_VERSION`, which is `env!("CARGO_PKG_VERSION")`,
 so syncing `Cargo.toml` is what makes `/api/version` agree with the release.
 
 `set-version.mjs` rewrites the two lock files as well — `web/package-lock.json` and the four
-workspace-member entries in `Cargo.lock`. Every build path runs `--locked`, so a lock left at the
-old version makes `npm ci` refuse the tree and `cargo build --locked` fail on the stale member.
+workspace-member entries in `Cargo.lock`. Run the version check before a locked build
+to catch stale package and workspace entries.
 `PROJECT_VERSION` stays the only place a version is edited.
 
 ```bash

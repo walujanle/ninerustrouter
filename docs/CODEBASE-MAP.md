@@ -5,14 +5,14 @@ entry points are, and how the pieces connect. It is a map, not a replacement for
 docs — `docs/PLAN.md` is still the architecture record, and `AGENTS.md` holds the editing
 rules. Use this when you know roughly what you want to change and need the exact file.
 
-Version indexed: `PROJECT_VERSION` = 0.1.2 (workspace 0.1.2, Rust edition 2024, MSRV 1.89).
+See `PROJECT_VERSION` for the release and `Cargo.toml` for the compiler floor.
 
 ## The two hard constraints
 
 Everything below is shaped by two contracts. Violating either is a bug even when the code
 "works".
 
-1. **Port 20129.** Fixed. `resolve_port`/`resolve_host` in `router-server/src/state.rs`, overridable
+1. **Port 20129.** Default. `resolve_port`/`resolve_host` in `router-server/src/state.rs`, overridable
    by `-p`/`-H` or `PORT`/`HOSTNAME`.
 2. **The SQLite file is shared with 9router, schema byte-identical.** Tables, column order, types,
    defaults, indexes and the PRAGMA set must match byte for byte. A row ninerustrouter does not
@@ -24,7 +24,7 @@ Two byte-level rules fall out of (2) and apply across `router-db` and the wire l
   `Value`; insertion order is preserved; an absent/`undefined` field becomes `null` **with the key
   kept** (`JSON.stringify(v ?? null)`). Only `null`/`false`/`0`/`""` are falsy.
 - **Timestamps are UTC RFC 3339 with milliseconds and a trailing `Z`**
-  (`to_rfc3339_opts(SecondsFormat::Millis, true)`), compared as strings. The one exception is
+  (`router_db::time::to_iso`), compared as strings. The one exception is
   `usageDaily.dateKey`, which is **local** `YYYY-MM-DD`. The two columns use different clocks on
   purpose.
 
@@ -33,9 +33,9 @@ Two byte-level rules fall out of (2) and apply across `router-db` and the wire l
 ```
 crates/
   router-db/       SQLite: schema, migrations, repos. The shared-schema boundary. No HTTP, no registry.
-  router-sse/      Registry data, translators, executors, chat pipeline, modality cores. No HTTP.
+  router-sse/      Registry data, translators, executors, chat pipeline, modality cores. Outbound HTTP.
   router-server/   axum: /v1* LLM surface, dashboard /api/*, auth, OAuth flows, CLI-tool writers, static assets.
-  ninerustrouter/      bin: clap (serve | start | stop | update-check) + interactive TUI.
+  ninerustrouter/      bin: clap (serve | start | stop | backup | update-check) + interactive TUI.
 web/               Vue 3 + Vite + Tailwind v4 + Biome dashboard, built into the binary.
 scripts/           set-version.mjs, extract-changelog.mjs (release helpers).
 docs/              Design docs. Start at docs/PLAN.md.
@@ -84,7 +84,7 @@ module per table group. This crate is the shared-schema boundary: it must stay b
 | `src/meta_store.rs` | Key/value access over the `_meta` table. | `get_meta`, `get_meta_i64`, `set_meta` |
 | `src/identity.rs` | Machine identity and API-key derivation reproduced exactly so existing keys stay valid. Byte-critical: a wrong byte changes every client's key. | `consistent_machine_id`, `jwt_secret`, `generate_api_key_with_machine`, `parse_api_key`, `verify_api_key_crc`, `ApiKeyParts` |
 | `src/backup.rs` | Lite safety backups taken before a schema change, plus mtime-based pruning. | `KEEP_BACKUPS`, `BACKUP_EXCLUDE_TABLES`, `backup_db_lite`, `prune_old_backups` |
-| `src/export.rs` | Whole-database export/import; payload shape and field order are a frontend contract. `export_db_scoped` narrows a backup to the API-key connections of named providers. | `export_db`, `export_db_scoped`, `import_db`, `kv_map`, `take_rest` |
+| `src/export.rs` | Configuration export and restore. payload shape and field order are a frontend contract. `export_db_scoped` narrows a backup to the API-key connections of named providers. | `export_db`, `export_db_scoped`, `restore_config`, `import_db`, `kv_map`, `take_rest` |
 | `src/stats.rs` | Process-global live-request state (pending counts, error marker, connection cache) behind one `OnceLock`. | `UsageState`, `state`, `track_pending_request`, `active_requests`, `split_model_key` |
 | `src/config_cache.rs` | One `Arc<ConfigSnapshot>` per process for the chat hot path's read-mostly tables (`settings`, `combos`, `modelAliases`, `providerNodes`, `disabledModels`). Dropped by the SQLite update hook and by a 2 s TTL. | `ConfigSnapshot`, `snapshot`, `invalidate_all`, `TTL` |
 | `src/error.rs` | Error type for the persistence layer. | `DbError`, `DbResult`, `is_busy`, `ProviderNameConflict`, `Busy` |
@@ -116,7 +116,7 @@ position.
 
 ## crate `router-sse` — the routing engine
 
-HTTP-free: it takes parsed JSON and credentials and returns values or byte streams, leaving status
+The engine takes parsed JSON and credentials and returns values or byte streams, leaving status
 mapping, route wiring and scheduler lifecycle to `router-server`. It is the largest crate and is
 best read in five parts.
 
@@ -350,7 +350,7 @@ only export handler functions (there is no per-file router/nest).
 |---|---|
 | `src/routes/v1.rs` | The public OpenAI-compatible LLM surface (`/v1`, `/v1/v1`, `/api/v1`, `/v1beta`, `/codex`): chat, messages, responses, embeddings, search, web-fetch, models, gemini. Handlers delegate to `router_sse::handlers::chat::handle_chat`. |
 | `src/routes/auth.rs` | Dashboard session auth: login, logout, status, reset-password. |
-| `src/routes/misc.rs` | Public unauthenticated dashboard routes: health, init, version, require-login, shutdown. |
+| `src/routes/misc.rs` | Public health, init, version and login policy endpoints, plus protected shutdown. |
 | `src/routes/settings.rs` | Settings GET/PATCH (never emits password hash or OIDC secret), database export/import, proxy-test. |
 | `src/routes/keys.rs` | API-key CRUD; machine id always taken server-side, never from the request body. |
 | `src/routes/combos.rs` | Model-combo CRUD plus preset listing/creation; invalidates process-local rotation state on rename/delete. |
@@ -379,13 +379,14 @@ instructions for the modality endpoints.
 
 ## crate `ninerustrouter` — binary, CLI and TUI
 
-The binary entry point. clap exposes four subcommands (`serve`, `start`, `stop`, `update-check`).
+The binary entry point. clap exposes five subcommands (`serve`, `start`, `stop`, `backup`, `update-check`).
 `start` runs the axum server on a background thread and drives an interactive TUI (Providers, API
 Keys, Combos, CLI Tools, Settings) over the same HTTP API the dashboard uses.
 
 | File | Purpose | Key symbols |
 |---|---|---|
 | `src/main.rs` | Binary entry point and clap CLI; owns runtime sizing, env overrides, tracing capture. | `Command`, `serve`, `start`, `stop`, `server_runtime`, `apply_overrides`, `wait_ready`, `init_tracing` |
+| `src/backup.rs` | Save a JSON configuration snapshot from the existing SQLite database. | `run`, `save_backup` |
 | `src/launcher.rs` | Startup/stop behaviours: platform-specific port-holder kill and crash-restart supervision. | `kill_port_holder`, `supervise`, `RESTART_ATTEMPTS`, `pids_listening_on`, `pids_from_netstat` |
 | `src/mem_report.rs` | Env-gated resident-memory sampler (`NINERUSTROUTER_MEM_REPORT=1`), diagnostic only. | `spawn_if_enabled`, `sample`, `SAMPLE_INTERVAL` |
 | `src/cli/mod.rs` | TUI shared surface: ANSI colours, `Ctx` (Api + port), key masking, truncation, time formatting, clipboard/browser helpers. | `Ctx`, `mask_key`, `truncate`, `format_date`, `copy_to_clipboard`, `open_browser` |
@@ -406,11 +407,10 @@ Keys, Combos, CLI Tools, Settings) over the same HTTP API the dashboard uses.
 ## `web/` — Vue 3 dashboard
 
 Vue 3 + Vite + Tailwind v4 + Biome SPA, embedded into the binary from `web/dist` and served on port
-20129. It boots a Pinia registry payload fetched from `GET /api/registry` **before** the router
-mounts, then drives 22 dashboard routes under `DashboardLayout` plus bare landing/login/callback
-routes. There is no compile-time API contract: every page talks to the backend through
-`utils/api.ts` (fetch wrapper with dedup, TTL cache, timeout) against `/api/*`, with Vite proxying
-`/api` and `/v1` to `localhost:20129` in dev.
+20129 by default. Public pages can render immediately. The dashboard starts the
+registry load and the session check together. Pages use both direct fetch calls
+and `utils/api.ts`, which shares pending plain GETs and provides timeouts.
+Vite proxies `/api` and `/v1` to `localhost:20129` during development.
 
 ### Scaffold
 
@@ -505,7 +505,7 @@ UI primitives (`src/components/ui/`): `UiButton`, `UiCard`, `UiInput`, `UiSelect
 | `scripts/set-version.mjs` | Propagates `PROJECT_VERSION` into every manifest (Cargo.toml, Cargo.lock, web package+lock); `--check` verifies without writing. |
 | `scripts/extract-changelog.mjs` | Prints the CHANGELOG section for a version (falls back to Unreleased) for the GitHub Release body. |
 | `rust-toolchain.toml` | Pins the verified toolchain (1.97.1) with rustfmt + clippy; MSRV floor stays 1.89. |
-| `PROJECT_VERSION` | Single version source (0.1.2). |
+| `PROJECT_VERSION` | Single version source. |
 | `Cargo.toml` | Workspace root: four members, shared dependency versions, release profile (thin LTO, codegen-units=1, stripped). |
 | `crates/*/Cargo.toml` | Per-crate manifests. Feature flags live here, versions in the workspace. |
 
@@ -537,9 +537,7 @@ UI primitives (`src/components/ui/`): `UiButton`, `UiCard`, `UiInput`, `UiSelect
 
 This map was produced by reading the source tree directly. Known gaps and deliberate exclusions:
 
-- **`mod.rs` files are not itemized.** Every `mod.rs` in the workspace is pure module wiring
-  (a `pub mod` list and re-exports) with no logic. The crate root `lib.rs` files are the one
-  exception and are listed.
+- Some `mod.rs` files are omitted. Check module roots for shared logic and exports.
 - **Web components are listed by bare filename** under their folder heading in the `web/` section,
   not by full `web/src/...` path. Resolve them against the heading, e.g. `UiButton` under
   `src/components/ui/`.
@@ -547,7 +545,7 @@ This map was produced by reading the source tree directly. Known gaps and delibe
   source.
 - **Static assets** (`web/public/fonts`, `web/public/icons`, `web/public/providers`) are binary
   assets served as-is; the code that resolves them is `web/src/utils/providerIcon.ts`.
-- **`providers/registry.json` and `catalog/catalog.json`** are committed generated data, not code.
+- **`providers/registry.json` and `catalog/catalog.json`** are committed data.
   Edit them directly when adding a provider or model — do not add a second copy in Rust.
 - The Gemini wire family is visible in `translator/formats.rs` and the `concerns/` modules but has
   no direct registry route; it is handled in `utils/gemini_bridge.rs` and `rtk/system_inject.rs`.

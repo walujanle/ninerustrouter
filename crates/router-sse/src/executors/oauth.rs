@@ -6,7 +6,6 @@
 //! `maxRefreshAgeMs` window (codex: 8 days) which exists because a Codex
 //! refresh token can go stale while still nominally valid.
 
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::credentials::Credentials;
@@ -33,9 +32,7 @@ pub fn parse_time_ms(value: Option<&Value>) -> Option<i64> {
     if s.is_empty() {
         return None;
     }
-    DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|d| d.with_timezone(&Utc).timestamp_millis())
+    router_db::time::parse_iso(s).map(|d| d.as_millisecond())
 }
 
 /// The credential's expiry, from `expiresAt` or the `tokenExpiresAt` extra.
@@ -305,14 +302,14 @@ pub fn merge_refreshed_credentials(
 
 /// An absolute expiry from a relative `expires_in`.
 pub fn to_expires_at(expires_in: i64, now_ms: i64) -> String {
-    to_iso(now_ms + expires_in * 1000)
+    to_iso(now_ms.saturating_add(expires_in.saturating_mul(1000)))
 }
 
 /// Format a millisecond timestamp as UTC RFC 3339 with milliseconds.
 pub fn to_iso(ms: i64) -> String {
-    DateTime::<Utc>::from_timestamp_millis(ms)
-        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).unwrap())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    router_db::time::to_iso(
+        jiff::Timestamp::from_millisecond(ms).unwrap_or(jiff::Timestamp::UNIX_EPOCH),
+    )
 }
 
 #[cfg(test)]
