@@ -85,7 +85,7 @@ struct ListenArgs {
     /// Port to run the server (default: 20129).
     #[arg(short, long)]
     port: Option<u16>,
-    /// Local IP or interface name, e.g. wlan0, en0 or "Wi-Fi" (default: 127.0.0.1).
+    /// IP or interface (wlan0, en0, "Wi-Fi") to serve alongside 127.0.0.1.
     #[arg(short = 'H', long)]
     host: Option<String>,
 }

@@ -10,6 +10,10 @@ The route table is also asserted by construction: `Router::route` panics when a 
 
 Two modules named `*_test.rs` are production code, not test files: `router-server/src/routes/models_test.rs` (the `/api/models/test` route) and `router-sse/src/services/proxy_test.rs` (the proxy reachability check behind `/api/settings/proxy-test`).
 
+The `router-server` listener tests use real TCP sockets. They cover an IPv6
+loopback bind alongside `127.0.0.1` on the same OS-assigned port, peer
+addresses, wildcard handling and cleanup after a conflicting loopback bind.
+
 ## What the tests read
 
 Two committed JSON files are embedded in the binary with `include_str!` and parsed once into `LazyLock` statics: `router-sse/src/providers/registry.json` (the provider registry, the source of truth) and `router-sse/src/catalog/catalog.json` (pricing and model metadata). Tests assert against the parsed data, not a separate fixture file.

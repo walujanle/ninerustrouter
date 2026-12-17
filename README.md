@@ -51,8 +51,12 @@ terminate unrelated processes. Use `serve` when a service manager handles restar
 Use the exact name printed by `interfaces`, such as `wlan0`, `swlan0` or
 `tun0` on Android or Linux, `en0` on macOS, or `"Ethernet 2"` on Windows.
 You can also pass a local IPv4 or IPv6 address, such as `--host 192.168.1.20`
-or `--host ::1`. Use the selected IP in the dashboard URL. Restart after
-an address change. See [address selection](docs/RUNTIME.md#port-and-host-overrides).
+or `--host ::1`. A specific network address keeps `127.0.0.1` available on
+the same port. For example, if `wlan0` has address `192.168.1.20`, running
+`ninerustrouter serve --host wlan0` serves the same dashboard at both
+`http://127.0.0.1:20129/dashboard` and `http://192.168.1.20:20129/dashboard`.
+The API is available under `/v1` at both addresses. Restart after the network IP
+changes. See [address selection](docs/RUNTIME.md#port-and-host-overrides).
 
 ## Data and recovery
 

@@ -2,7 +2,7 @@
 
 The server does more than answer `/v1/*`: it runs three autonomous schedulers, holds several
 process-global state maps, applies an outbound proxy setting at boot and on every settings write,
-and owns a second listener for the Codex OAuth callback. Reading the route table alone misses all of
+and owns a separate listener for the Codex OAuth callback. Reading the route table alone misses all of
 it. This document is the map of that behaviour, and the invariants a change has to preserve.
 
 ## Startup sequence
@@ -19,7 +19,7 @@ it. This document is the map of that behaviour, and the invariants a change has 
 | 5 | Sweep null optional fields off old connection rows | `repos::connections::cleanup_provider_connections` |
 | 6 | Build `AppState` | `AppState::new` |
 | 7 | Start the schedulers | `services::schedulers::start_all` |
-| 8 | Bind the listener | `main.rs`, `--port` / `--host` |
+| 8 | Bind the requested address and IPv4 loopback | `router-server/src/listener.rs`, `app::serve` |
 
 The DB has to be ready and migrated before any scheduler starts, because the schedulers read
 connections the moment they come up. Auto-ping running before the adapter is a real failure mode,
@@ -200,8 +200,8 @@ under `strictProxy` logs `strictProxy, refusing direct fallback` and returns `Se
 ## OAuth loopback listeners
 
 Only the Codex flow spins a throwaway HTTP server on localhost. It uses a fixed port (`1455`) that
-its OAuth client allows and nothing else, so the server owns it on a second axum listener in
-`services/codex_proxy.rs`. Every other flow has no loopback listener: the redirect lands on the
+its OAuth client allows and nothing else, so the server owns it on a separate axum listener in
+`services/codex_proxy.rs`. Other flows use the main server. The redirect lands on the
 dashboard's callback page, which relays the code back over `postMessage` / `BroadcastChannel` /
 `localStorage` (see `docs/FRONTEND.md`). The server does not shell out to a browser — it hands the
 URL to the frontend, which opens it.
@@ -244,8 +244,8 @@ open that page. `ninerustrouter update-check` prints the same link offline.
 
 ## Launcher behaviour
 
-`ninerustrouter serve` does three things beyond binding the listener, all in
-`crates/ninerustrouter/src/launcher.rs`:
+`ninerustrouter start` adds three steps to foreground serving. The launcher
+and the binary entry point handle them together.
 
 1. Kill whatever holds the port before start (`kill_port_holder`, `netstat`/`taskkill` on Windows,
    `lsof`/`ss`/`kill` elsewhere). If neither tool is present the kill is skipped with a warning.
@@ -326,18 +326,23 @@ many shells export the machine name there.
    Use a specific IP to choose another address. Bare `::1` and `[::1]` both
    work. Bracket IPv6 in URLs, for example `http://[::1]:20129/dashboard`.
 
+The gateway always accepts connections on `127.0.0.1`. Selecting an interface
+or IP adds its address on the same port. The dashboard and API share one
+router and database. A wildcard socket that already covers IPv4 loopback
+needs no extra socket. With `serve --port 0` both addresses use the port the
+OS assigns to the first socket. If a required bind fails, startup closes the
+other socket and reports the address that failed.
+
 Names are resolved once per process. Restart when a VPN reconnects or an
 address changes. On Android, if the OS hides an interface from Termux, pass
 its local IP explicitly. Binding selects an address and does not limit
 incoming traffic by physical device. See [security](../SECURITY.md) before
-allowing network access. Provider OAuth callbacks registered to localhost
-still need a reachable loopback listener during sign-in.
+allowing network access.
 
-The launcher, terminal UI and internal model tests use the listener address.
-Wildcard binds use the corresponding loopback address for these requests.
-The server takes the actual port from its listener. It does not rewrite
-process environment variables. Internal clients carrying the CLI token
-bypass proxies and refuse redirects.
+The launcher, terminal UI and internal model tests use `127.0.0.1` on the
+server port. Internal clients carrying the CLI token bypass proxies and
+refuse redirects. Requests to the network address still follow network
+authentication rules.
 
 `DEFAULT_MITM_ROUTER_BASE` in `router-db` stays `http://localhost:20128`. It is a stored-settings
 parity value, not a live bind address, so it is not moved to the 20129 default.

@@ -20,8 +20,8 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
-    /// Destination for authenticated requests back to this listener.
-    pub(crate) local_addr: SocketAddr,
+    /// Primary bind address, including the actual port assigned by the OS.
+    pub(crate) listener_addr: SocketAddr,
     pub paths: Arc<Paths>,
     pub session: Arc<Session>,
     pub limiter: Arc<Limiter>,
@@ -35,12 +35,16 @@ impl AppState {
         let session = Session::load(&paths)?;
         Ok(Self {
             db,
-            local_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, resolve_port())),
+            listener_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, resolve_port())),
             paths: Arc::new(paths),
             session: Arc::new(session),
             limiter: Arc::new(Limiter::new()),
             cli_token: Arc::new(OnceLock::new()),
         })
+    }
+
+    pub(crate) fn local_url(&self) -> String {
+        format!("http://{}", local_destination(self.listener_addr))
     }
 
     /// `getCliToken()`: the machine id under `9r-cli-auth`, computed once.
@@ -139,14 +143,9 @@ pub fn resolve_host() -> IpAddr {
         .unwrap_or(Ipv4Addr::LOCALHOST.into())
 }
 
-/// Wildcard listeners are reachable locally on the same family's loopback.
-pub fn local_destination(mut addr: SocketAddr) -> SocketAddr {
-    match addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => addr.set_ip(Ipv4Addr::LOCALHOST.into()),
-        IpAddr::V6(ip) if ip.is_unspecified() => addr.set_ip(Ipv6Addr::LOCALHOST.into()),
-        _ => {}
-    }
-    addr
+/// Keep local callers on loopback even when the network address changes.
+pub fn local_destination(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port()))
 }
 
 #[cfg(test)]
@@ -154,18 +153,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn self_requests_follow_the_listener_and_preserve_the_port() {
-        for (bind, expected) in [
-            ("0.0.0.0:8181", "127.0.0.1:8181"),
-            ("[::]:8181", "[::1]:8181"),
-            ("192.0.2.3:8181", "192.0.2.3:8181"),
-            ("[2001:db8::1]:8181", "[2001:db8::1]:8181"),
+    fn self_requests_stay_on_ipv4_loopback_and_preserve_the_port() {
+        for bind in [
+            "0.0.0.0:8181",
+            "[::]:8181",
+            "192.0.2.3:8181",
+            "[2001:db8::1]:8181",
         ] {
             assert_eq!(
                 local_destination(bind.parse().unwrap()).to_string(),
-                expected
+                "127.0.0.1:8181"
             );
         }
+    }
+
+    #[test]
+    fn reject_non_numeric_environment_hosts() {
         for invalid in ["wlan0", "localhost", "127.0.0.1:80", "[127.0.0.1]", ""] {
             assert!(parse_ip(invalid).is_none());
         }

@@ -735,7 +735,7 @@ pub async fn hermes_get(
     let model = yaml::parse_model(&yaml);
     let delegation = yaml::parse_delegation(&yaml);
     let auxiliary = Value::Object(yaml::parse_aux_roles(&yaml));
-    let matches = |cfg: &Value| hermes_has_9router(cfg, state.local_addr);
+    let matches = |cfg: &Value| hermes_has_9router(cfg, state.listener_addr);
     let has = model.as_ref().is_some_and(matches)
         || delegation.as_ref().is_some_and(matches)
         || auxiliary

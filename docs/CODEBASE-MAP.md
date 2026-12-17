@@ -328,6 +328,7 @@ only export handler functions (there is no per-file router/nest).
 
 | File | Purpose | Key symbols |
 |---|---|---|
+| `src/listener.rs` | Accepts connections on the selected address and IPv4 loopback with a shared port. | `GatewayListener` |
 | `src/app.rs` | Assembles the axum router and runs the server; owns route wiring, layer order and the LLM-prefix aliases. | `router`, `serve`, `llm_api`, `MAX_REQUEST_BODY_BYTES`, `shutdown_signal` |
 | `src/lib.rs` | Crate root: module declarations and public re-exports. | `router`, `serve`, `ApiError`, `AppState`, `APP_VERSION` |
 | `src/state.rs` | Process-wide `AppState` (DB, paths, session signer, limiter, CLI-token cache) plus blocking-pool helpers and env-resolved host/port. | `AppState`, `cli_token`, `has_valid_cli_token`, `require_login`, `read`, `write`, `resolve_port`, `resolve_host` |

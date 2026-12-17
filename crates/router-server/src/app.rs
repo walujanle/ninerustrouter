@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
+use axum::serve::{Listener, ListenerExt};
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -301,16 +302,18 @@ pub fn router(state: AppState) -> Router {
 /// `ConnectInfo<SocketAddr>`, and a router served without it answers 500 on
 /// every request.
 pub async fn serve(mut state: AppState, addr: SocketAddr) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = crate::listener::GatewayListener::bind(addr).await?;
     let addr = listener.local_addr()?;
-    state.local_addr = crate::state::local_destination(addr);
+    state.listener_addr = addr;
     tracing::info!("listening on http://{addr}");
+    if addr != crate::state::local_destination(addr) {
+        tracing::info!("local access at {}", state.local_url());
+    }
     // `TCP_NODELAY` on every accepted socket. Without it, Nagle holds the small
     // frames an SSE response writes back to back until the peer ACKs, and a
     // request/response round trip on a keep-alive connection pays the peer's
     // delayed-ACK timer (~40 ms on Linux) on every turn. `axum::serve` does not
     // set it; the listener extension is the supported place.
-    use axum::serve::ListenerExt;
     let listener = listener.tap_io(|tcp| {
         if let Err(error) = tcp.set_nodelay(true) {
             tracing::debug!("failed to set TCP_NODELAY: {error}");

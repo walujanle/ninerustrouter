@@ -1039,7 +1039,7 @@ pub async fn test_models(State(state): State<AppState>, Path(id): Path<String>) 
         })
         .collect();
 
-    let base_url = format!("http://{}", state.local_addr);
+    let base_url = state.local_url();
 
     if is_compatible && models.is_empty() {
         let ids =

@@ -5,6 +5,14 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-18
+
+### Fixed
+
+- Binding to a specific IP or interface now keeps `127.0.0.1` available on
+  the same port. The launcher, terminal UI and model probes use loopback.
+  If either required address cannot bind, startup reports the conflict.
+
 ## [0.1.17] - 2026-12-17
 
 ### Added

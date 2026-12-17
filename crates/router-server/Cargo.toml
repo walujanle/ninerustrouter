@@ -28,6 +28,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1 = "0.11.0"
 sha2.workspace = true
+# Detect IPv6 wildcard sockets that already accept IPv4 connections.
+socket2 = "0.6.7"
 subtle.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "fs", "process", "net", "time", "sync"] }
 toml_edit = "0.25.21"
