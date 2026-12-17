@@ -22,7 +22,7 @@ interface ProviderNodeData {
 	color: string;
 	imageUrl: string | null;
 	textIcon: string;
-	active: boolean;
+	provider: string;
 }
 
 const HANDLE_POSITIONS = [Position.Top, Position.Bottom, Position.Left, Position.Right] as const;
@@ -35,7 +35,8 @@ const ProviderNode = defineComponent({
 	setup(props) {
 		const imgError = ref(false);
 		return () => {
-			const { label, color, imageUrl, textIcon, active } = props.data;
+			const { label, color, imageUrl, textIcon, provider } = props.data;
+            const active = activeSet.value.has(provider);
 			const showImg = imageUrl && !imgError.value;
 			return h(
 				"div",
@@ -98,10 +99,10 @@ const ProviderNode = defineComponent({
 // Center NineRustRouter node — pulse/glow on card only (no expanding rings)
 const RouterNode = defineComponent({
 	name: "RouterNode",
-	props: { data: { type: Object as PropType<{ activeCount: number }>, required: true } },
-	setup(props) {
+	setup() {
 		return () => {
-			const powering = (props.data.activeCount || 0) > 0;
+            const activeCount = activeSet.value.size;
+			const powering = activeCount > 0;
 			return h(
 				"div",
 				{
@@ -127,11 +128,11 @@ const RouterNode = defineComponent({
 						{ class: `text-sm font-bold ${powering ? "topology-router-label text-yellow-300" : "text-primary"}` },
 						"NineRustRouter",
 					),
-					props.data.activeCount > 0
+					activeCount > 0
 						? h(
 								"span",
 								{ class: "ml-2 px-1.5 py-0.5 rounded-full bg-yellow-400 text-black text-xs font-bold topology-router-badge" },
-								props.data.activeCount,
+								activeCount,
 							)
 						: null,
 				],
@@ -151,8 +152,7 @@ const TopologyEdge = defineComponent({
 		targetY: { type: Number, required: true },
 		sourcePosition: { type: String as PropType<Position>, required: true },
 		targetPosition: { type: String as PropType<Position>, required: true },
-		style: { type: Object as PropType<Record<string, any>>, default: () => ({}) },
-		data: { type: Object as PropType<{ active?: boolean }>, default: () => ({}) },
+		data: { type: Object as PropType<{ provider: string }>, required: true },
 	},
 	setup(props) {
 		return () => {
@@ -164,12 +164,17 @@ const TopologyEdge = defineComponent({
 				targetY: props.targetY,
 				targetPosition: props.targetPosition,
 			});
-			const isActive = !!props.data?.active;
-			const stroke = props.style?.stroke || "var(--color-border)";
+			const provider = props.data.provider;
+            const isActive = activeSet.value.has(provider);
 			const filterId = `topo-electric-${props.id}`;
 
 			if (!isActive) {
-				return h(BaseEdge, { id: props.id, path: edgePath, style: { ...props.style, stroke } });
+				const style = provider === errorKey.value
+                    ? { stroke: "#ef4444", strokeWidth: 2.5, opacity: 0.9 }
+                    : provider === lastKey.value
+                        ? { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.7 }
+                        : { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.3 };
+                return h(BaseEdge, { id: props.id, path: edgePath, style });
 			}
 
 			const particles = Array.from({ length: KAME_PARTICLE_COUNT }, (_, i) =>
@@ -282,8 +287,6 @@ const lastKey = computed(() => props.lastProvider?.toLowerCase() || "");
 const errorKey = computed(() => props.errorProvider?.toLowerCase() || "");
 
 const rawActiveSet = computed(() => new Set(activeKey.value ? activeKey.value.split(",") : []));
-const lastSet = computed(() => new Set(lastKey.value ? [lastKey.value] : []));
-const errorSet = computed(() => new Set(errorKey.value ? [errorKey.value] : []));
 
 // Track firstSeen per active provider; drop provider if running too long (BE stuck)
 const firstSeen: Record<string, number> = {};
@@ -329,9 +332,6 @@ function startTick() {
 // Place N nodes evenly along an ellipse around the router center.
 function buildLayout(
 	providers: Array<Record<string, any>>,
-	active: Set<string>,
-	last: Set<string>,
-	error: Set<string>,
 ): { nodes: Node[]; edges: Edge[] } {
 	const nodeW = 180;
 	const nodeH = 30;
@@ -346,7 +346,7 @@ function buildLayout(
 	const ry = Math.max(200, rx * 0.55);
 	if (count === 0) {
 		return {
-			nodes: [{ id: "router", type: "router", position: { x: 0, y: 0 }, data: { activeCount: 0 }, draggable: false }],
+			nodes: [{ id: "router", type: "router", position: { x: 0, y: 0 }, draggable: false }],
 			edges: [],
 		};
 	}
@@ -358,29 +358,19 @@ function buildLayout(
 		id: "router",
 		type: "router",
 		position: { x: -routerW / 2, y: -routerH / 2 },
-		data: { activeCount: active.size },
 		draggable: false,
 	});
 
-	const edgeStyle = (isActive: boolean, isLast: boolean, isError: boolean) => {
-		if (isError) return { stroke: "#ef4444", strokeWidth: 2.5, opacity: 0.9 };
-		if (isActive) return { stroke: "#22d3ee", strokeWidth: 3.5, opacity: 1 };
-		if (isLast) return { stroke: "#f59e0b", strokeWidth: 2, opacity: 0.7 };
-		return { stroke: "var(--color-border)", strokeWidth: 1, opacity: 0.3 };
-	};
-
 	providers.forEach((p, i) => {
 		const config = getProviderConfig(p.provider);
-		const isActive = active.has(p.provider?.toLowerCase());
-		const isLast = !isActive && last.has(p.provider?.toLowerCase());
-		const isError = !isActive && error.has(p.provider?.toLowerCase());
+        const provider = p.provider.toLowerCase();
 		const nodeId = `provider-${p.provider}`;
 		const data: ProviderNodeData = {
 			label: (config.name !== p.provider ? config.name : null) || p.nodeName || p.name || p.provider,
 			color: config.color || "#6b7280",
 			imageUrl: getProviderIconSrc(p.provider),
 			textIcon: config.textIcon || (p.provider || "?").slice(0, 2).toUpperCase(),
-			active: isActive,
+			provider,
 		};
 
 		// Distribute evenly starting from top (−π/2), clockwise
@@ -421,15 +411,14 @@ function buildLayout(
 			target: nodeId,
 			targetHandle,
 			animated: false,
-			data: { active: isActive },
-			style: edgeStyle(isActive, isLast, isError),
+			data: { provider },
 		});
 	});
 
 	return { nodes, edges };
 }
 
-const layout = computed(() => buildLayout(props.providers, activeSet.value, lastSet.value, errorSet.value));
+const layout = computed(() => buildLayout(props.providers));
 const nodes = computed(() => layout.value.nodes);
 const edges = computed(() => layout.value.edges);
 

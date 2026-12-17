@@ -222,6 +222,18 @@ pub fn claude_to_openai_response(chunk: &Value, state: &mut ResponseState) -> Ve
             }
             state.text_block_started = false;
             state.thinking_block_started = false;
+            if let Some(key) = index_key(chunk)
+                && let Some(tool) = state.tool_calls.get_mut(&key)
+                && tool["function"]["arguments"].as_str() == Some("")
+            {
+                tool["function"]["arguments"] = json!("{}");
+                let delta = json!({"tool_calls": [{
+                    "index": tool["index"],
+                    "id": tool["id"],
+                    "function": {"arguments": "{}"},
+                }]});
+                results.push(create_chunk(state, delta, None));
+            }
         }
 
         "message_delta" => {
@@ -370,6 +382,26 @@ mod tests {
 
     fn state() -> ResponseState {
         ResponseState::default()
+    }
+
+    #[test]
+    fn closing_an_empty_tool_call_emits_arguments_once() {
+        let mut state = ResponseState::default();
+        claude_to_openai_response(
+            &json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "tool_use", "id": "toolu_1", "name": "ping", "input": {}},
+            }),
+            &mut state,
+        );
+        let stop = json!({"type": "content_block_stop", "index": 0});
+        let output = claude_to_openai_response(&stop, &mut state);
+        assert_eq!(
+            output[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
+            "{}"
+        );
+        assert!(claude_to_openai_response(&stop, &mut state).is_empty());
     }
 
     #[test]

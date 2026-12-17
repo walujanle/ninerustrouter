@@ -5,6 +5,33 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-17
+
+### Added
+
+- Codex serves GPT 6.3 Astra, including the extended-context variant.
+  Command Code lists GLM 5.4, NVIDIA NIM lists MiniMax M3.1 Flash, and
+  OpenCode Go serves Jev 1.14 through `/v1/systemone`.
+
+### Changed
+
+- Firecrawl uses the v2 scrape API and accepts Markdown and HTML output.
+- The usage overview sorts groups by their displayed totals and preserves
+  topology measurements as requests start and finish.
+
+### Fixed
+
+- Codex startup overloads can trigger failover after queue heartbeats.
+  Stalled upstream Responses streams return a gateway timeout when the client
+  requested JSON. Codex tool schemas omit unsupported keywords and patterns.
+- Empty Claude tool calls stream valid JSON arguments. Token-saver prompts keep
+  the Claude identity block first and preserve file-read results.
+- Custom gateway model entries publish catalog limits when the connection
+  prefix matches the catalog. Explicit vision and reasoning settings are
+  honored for registered models.
+- Dashboard model tests can use an active key that allows the selected model.
+  Quota errors with provider-specific wording apply rate-limit backoff.
+
 ## [0.1.13] - 2026-12-05
 
 ### Added

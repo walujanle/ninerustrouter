@@ -7,10 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::filters::{
-    DETECT_WINDOW, READ_NUMBERED_MIN_HIT_RATIO, SMART_TRUNCATE_MIN_LINES, is_line_numbered_line,
-    names, search::SEARCH_LIST_HEADER_RE,
-};
+use super::filters::{DETECT_WINDOW, is_line_numbered_line, names, search::SEARCH_LIST_HEADER_RE};
 
 static RE_GIT_DIFF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^diff --git ").expect("static pattern"));
@@ -37,25 +34,35 @@ static RE_LS_TOTAL: LazyLock<Regex> =
 
 /// `autoDetectFilter(text)` → filter name, or `None`.
 pub fn auto_detect_filter(text: &str) -> Option<&'static str> {
-    let head: String = if u16len(text) > DETECT_WINDOW {
-        text.chars().take(DETECT_WINDOW).collect()
-    } else {
-        text.to_string()
-    };
+    if text.len() > DETECT_WINDOW {
+        let max = text
+            .char_indices()
+            .nth(DETECT_WINDOW)
+            .map_or(text.len(), |(offset, _)| offset);
+        let head = &text[..max];
+        return detect_head(head);
+    }
+    detect_head(text)
+}
 
-    if RE_GIT_LOG.is_match(&head) {
-        return Some(names::GIT_LOG);
+fn detect_head(head: &str) -> Option<&'static str> {
+    if RE_GIT_LOG.is_match(head)
+        || RE_GIT_DIFF.is_match(head)
+        || RE_GIT_DIFF_HUNK.is_match(head)
+        || head
+            .lines()
+            .take(5)
+            .any(|line| is_line_numbered_line(line) || is_grep_line(line))
+    {
+        return None;
     }
-    if RE_GIT_DIFF.is_match(&head) || RE_GIT_DIFF_HUNK.is_match(&head) {
-        return Some(names::GIT_DIFF);
-    }
-    if RE_GIT_STATUS.is_match(&head) {
+    if RE_GIT_STATUS.is_match(head) {
         return Some(names::GIT_STATUS);
     }
-    if RE_BUILD_OUTPUT.is_match(&head) {
+    if RE_BUILD_OUTPUT.is_match(head) {
         return Some(names::BUILD_OUTPUT);
     }
-    if is_mostly_porcelain(&head) {
+    if is_mostly_porcelain(head) {
         return Some(names::GIT_STATUS);
     }
 
@@ -66,29 +73,20 @@ pub fn auto_detect_filter(text: &str) -> Option<&'static str> {
         .filter(|l| !l.trim().is_empty())
         .collect();
 
-    if non_empty.iter().take(5).any(|l| is_grep_line(l)) {
-        return Some(names::GREP);
-    }
     if non_empty.len() >= 3 && non_empty.iter().all(|l| is_path_like(l)) {
         return Some(names::FIND);
     }
-    if RE_TREE_GLYPH.is_match(&head) {
+    if RE_TREE_GLYPH.is_match(head) {
         return Some(names::TREE);
     }
-    if RE_LS_TOTAL.is_match(&head) || count_matches(&head, &RE_LS_ROW) >= 3 {
+    if RE_LS_TOTAL.is_match(head) || count_matches(head, &RE_LS_ROW) >= 3 {
         return Some(names::LS);
     }
-    if SEARCH_LIST_HEADER_RE.is_match(&head) {
+    if SEARCH_LIST_HEADER_RE.is_match(head) {
         return Some(names::SEARCH_LIST);
-    }
-    if lines.len() >= SMART_TRUNCATE_MIN_LINES && is_line_numbered(&lines) {
-        return Some(names::READ_NUMBERED);
     }
     if non_empty.len() >= 5 {
         return Some(names::DEDUP_LOG);
-    }
-    if text.split('\n').count() >= SMART_TRUNCATE_MIN_LINES {
-        return Some(names::SMART_TRUNCATE);
     }
     None
 }
@@ -136,32 +134,8 @@ fn is_mostly_porcelain(head: &str) -> bool {
     hits as f64 / lines.len() as f64 >= 0.6
 }
 
-/// `isLineNumbered`: of the first 100 non-empty lines, >=70% look numbered.
-fn is_line_numbered(lines: &[&str]) -> bool {
-    let mut hits = 0usize;
-    let mut non_empty = 0usize;
-    for l in lines.iter().take(100) {
-        if l.is_empty() {
-            continue;
-        }
-        non_empty += 1;
-        if is_line_numbered_line(l) {
-            hits += 1;
-        }
-    }
-    if non_empty < 5 {
-        return false;
-    }
-    hits as f64 / non_empty as f64 >= READ_NUMBERED_MIN_HIT_RATIO
-}
-
 fn count_matches(text: &str, re: &Regex) -> usize {
     re.find_iter(text).count()
-}
-
-/// JS `.length` counts UTF-16 code units. The detect window is 1024 of them.
-pub(crate) fn u16len(s: &str) -> usize {
-    s.encode_utf16().count()
 }
 
 #[cfg(test)]
@@ -172,7 +146,7 @@ mod tests {
     fn detects_each_shape() {
         assert_eq!(
             auto_detect_filter("diff --git a/x b/x\n@@ -1 +1 @@\n+a"),
-            Some("git-diff")
+            None
         );
         assert_eq!(
             auto_detect_filter("On branch main\n  modified:   x.js\n"),
@@ -180,7 +154,7 @@ mod tests {
         );
         assert_eq!(
             auto_detect_filter("a.js:1:hello\nb.js:2:world\nc.js:3:foo"),
-            Some("grep")
+            None
         );
         assert_eq!(
             auto_detect_filter("./a/b.js\n./a/c.js\n./a/d.js"),
@@ -194,7 +168,7 @@ mod tests {
             "    Add auth middleware",
         ]
         .join("\n");
-        assert_eq!(auto_detect_filter(&log), Some("git-log"));
+        assert_eq!(auto_detect_filter(&log), None);
         assert_eq!(
             auto_detect_filter("line1\nline2\nline3\nline4\nline5\nline6\n"),
             Some("dedup-log")

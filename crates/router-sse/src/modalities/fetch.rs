@@ -102,7 +102,13 @@ pub async fn fetch_core(
     };
 
     match provider_id {
-        "firecrawl" => run_firecrawl(&ctx, proxy_options).await,
+        "firecrawl" => {
+            let endpoint = config
+                .get("baseUrl")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ModalityError::openai(502, "Firecrawl endpoint is missing"))?;
+            run_firecrawl(&ctx, endpoint, proxy_options).await
+        }
         "tavily" => run_tavily(&ctx, proxy_options).await,
         "exa" => run_exa(&ctx, proxy_options).await,
         "tinyfish" => run_tinyfish(&ctx, proxy_options).await,
@@ -178,6 +184,7 @@ async fn try_fetch(
 /// `runFirecrawl`.
 async fn run_firecrawl(
     ctx: &RunCtx<'_>,
+    endpoint: &str,
     proxy_options: &ProxyOptions,
 ) -> Result<ModalityResponse, ModalityError> {
     let auth: Vec<(&str, String)> = if ctx.api_key.is_empty() {
@@ -186,21 +193,11 @@ async fn run_firecrawl(
         vec![("authorization", format!("Bearer {}", ctx.api_key))]
     };
     let body = json!({ "url": ctx.url, "formats": [ctx.format] });
-    let (json, _, upstream_ms) = try_fetch(
-        ctx,
-        "Firecrawl",
-        "https://api.firecrawl.dev/v1/scrape",
-        &auth,
-        &body,
-        proxy_options,
-    )
-    .await?;
+    let (json, _, upstream_ms) =
+        try_fetch(ctx, "Firecrawl", endpoint, &auth, &body, proxy_options).await?;
 
-    let d = json.get("data").cloned().unwrap_or(Value::Null);
-    let text = truncate(
-        str_or(&d, &["markdown", "html", "text"]).unwrap_or(""),
-        ctx.max_characters,
-    );
+    let d = json.get("data").unwrap_or(&Value::Null);
+    let text = truncate(d[ctx.format].as_str().unwrap_or(""), ctx.max_characters);
     let title = d.pointer("/metadata/title").cloned().unwrap_or(Value::Null);
     Ok(ModalityResponse::json(build_data(
         "firecrawl",
@@ -363,15 +360,6 @@ async fn run_tinyfish(
     Ok(ModalityResponse::json(data))
 }
 
-/// The first non-empty string among `keys` — JS `a || b || c` over strings.
-fn str_or<'a>(item: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|k| {
-        item.get(*k)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-    })
-}
-
 /// `truncate(text, max)`: JS `text.slice(0, max)`, skipped when `max` is falsy.
 fn truncate(text: &str, max: Option<i64>) -> String {
     match max {
@@ -488,13 +476,6 @@ mod tests {
             .block_on(run_tinyfish(&ctx_for("pdf"), &ProxyOptions::default()))
             .unwrap_err();
         assert!(err.message.contains("Unsupported TinyFish format"));
-    }
-
-    #[test]
-    fn str_or_takes_the_first_non_empty() {
-        let v = json!({"markdown": "", "html": "<p>", "text": "t"});
-        assert_eq!(str_or(&v, &["markdown", "html", "text"]), Some("<p>"));
-        assert_eq!(str_or(&v, &["missing"]), None);
     }
 
     #[tokio::test]

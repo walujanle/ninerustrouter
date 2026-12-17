@@ -102,13 +102,15 @@ warm. It *warms* windows; it does not disable anything. The auto quota tracker
 the same usage read and is the piece that acts on an exhausted window.
 
 **3. Model catalog sync.** `services/model_catalog_sync.rs` downloads
-`https://models.dev/api.json` and writes `DATA_DIR/model-catalog.json`. `CATALOG_VERSION` is 2.
+`https://models.dev/api.json` and writes `DATA_DIR/model-catalog.json`. `CATALOG_VERSION` is 3.
 The refresh parses model modalities, limits and reasoning fields and streams its JSON files through
 buffered writers. The refresh can run while the gateway is serving requests.
 The same job also refreshes a bounded, in-memory list of OpenCode free models.
 Model routes read the snapshot without waiting on OpenCode, and the committed
 registry supplies the fallback during startup or upstream outages. Live limits feed
-both model entries and combo seat calculations.
+both model entries and combo seat calculations. The snapshot also keeps limits
+for external gateways. A compatible connection can look them up using its
+public prefix.
 
 ## Ephemeral in-memory state
 
@@ -130,7 +132,7 @@ not "fix" it.
 
 ## Configuration snapshot cache
 
-The chat hot path needs `settings`, `combos`, `modelAliases` and `providerNodes` on every request —
+The chat hot path needs `settings`, `combos`, `modelAliases`, `customModels` and `providerNodes` on every request —
 `settings` for `requireApiKey`, the combo strategy and the token-saver flags; `combos` for model
 resolution; aliases and nodes for `getModelInfo`. Reading each one is a `SELECT` plus a full JSON
 parse, and the data only changes when the dashboard writes it, so a request used to pay that nine to

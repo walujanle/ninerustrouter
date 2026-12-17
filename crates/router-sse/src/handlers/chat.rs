@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 use router_db::Db;
 
+use crate::catalog::catalog::{
+    Capabilities, apply_declared_model_caps, get_capabilities_for_model,
+};
 use crate::executors::http::ProxyOptions;
 use crate::handlers::chat_core::streaming::SaveUsageFn;
 use crate::handlers::chat_core::{
@@ -89,6 +92,35 @@ pub struct ChatRequest<'a> {
     pub api_key: Option<String>,
 }
 
+fn configured_capabilities(
+    config: &router_db::config_cache::ConfigSnapshot,
+    provider: &str,
+    model: &str,
+) -> Capabilities {
+    let prefix = config
+        .nodes
+        .iter()
+        .find(|node| node["id"].as_str() == Some(provider))
+        .and_then(|node| node["prefix"].as_str());
+    let alias =
+        prefix.unwrap_or_else(|| crate::providers::registry::registry().alias_for(provider));
+    apply_declared_model_caps(
+        get_capabilities_for_model(Some(prefix.unwrap_or(provider)), model),
+        &config.custom_models,
+        provider,
+        alias,
+        model,
+    )
+}
+
+fn request_capabilities(
+    config: &router_db::config_cache::ConfigSnapshot,
+    target: &str,
+) -> Capabilities {
+    let info = get_model_info(target, Some(&config.aliases), |_| None, &config.nodes);
+    configured_capabilities(config, &info.provider, &info.model)
+}
+
 /// The chat result a successful combo attempt produced. The combo loop only
 /// carries an index, so the body rides out through this slot.
 type ResultSlot = Arc<Mutex<Option<ChatResult>>>;
@@ -103,8 +135,21 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
 
     let stripped =
         strip_model_context_marker(body.get("model").and_then(Value::as_str).unwrap_or(""));
-    let model_str = stripped.model.to_string();
+    let original = body["model"].as_str().unwrap_or("");
+    let keep_explicit_variant = original.split_once('/').is_some_and(|(provider, model)| {
+        crate::providers::registry::registry()
+            .models_for(provider)
+            .iter()
+            .any(|entry| entry.id == model)
+    });
+    let model_str = if keep_explicit_variant {
+        original
+    } else {
+        stripped.model
+    }
+    .to_string();
     if stripped.context_marker.is_some()
+        && !keep_explicit_variant
         && let Some(obj) = body.as_object_mut()
     {
         obj.insert("model".into(), json!(model_str));
@@ -172,7 +217,10 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
 
     if let Some(combo_models) = get_combo_models(&model_str, combo_lookup) {
         let strategy = combo_strategy(settings, &model_str);
-        let augmented = augment_models_with_capacity_adapter(&combo_models, &required, settings);
+        let augmented =
+            augment_models_with_capacity_adapter(&combo_models, &required, settings, |target| {
+                request_capabilities(&config, target)
+            });
         let adapter_added: HashSet<String> = augmented
             .iter()
             .filter(|m| !combo_models.contains(m))
@@ -230,8 +278,12 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
         return combo_result(outcome, &slot);
     }
 
-    let solo =
-        augment_models_with_capacity_adapter(std::slice::from_ref(&model_str), &required, settings);
+    let solo = augment_models_with_capacity_adapter(
+        std::slice::from_ref(&model_str),
+        &required,
+        settings,
+        |target| request_capabilities(&config, target),
+    );
     if solo.len() > 1 {
         let adapter_added: HashSet<String> =
             solo.iter().filter(|m| **m != model_str).cloned().collect();
@@ -488,8 +540,12 @@ async fn handle_single_model_chat_inner(
                 .await;
             }
             let required = detect_required_capabilities(&body);
-            let augmented =
-                augment_models_with_capacity_adapter(&combo_models, &required, settings);
+            let augmented = augment_models_with_capacity_adapter(
+                &combo_models,
+                &required,
+                settings,
+                |target| request_capabilities(&config, target),
+            );
             let sticky = settings
                 .get("comboStickyRoundRobinLimit")
                 .and_then(Value::as_u64)
@@ -527,6 +583,7 @@ async fn handle_single_model_chat_inner(
 
     let provider = info.provider.clone();
     let model = info.model.clone();
+    let capabilities = configured_capabilities(&config, &provider, &model);
     let user_agent = headers.get("user-agent").map(String::as_str).unwrap_or("");
 
     let mut exclude: HashSet<String> = HashSet::new();
@@ -639,6 +696,7 @@ async fn handle_single_model_chat_inner(
             body: core_body,
             provider: &provider,
             model: &model,
+            capabilities: &capabilities,
             credentials: &mut credentials,
             log: Some(Arc::clone(&log)),
             hooks: Some(Arc::new(DbHooks)),

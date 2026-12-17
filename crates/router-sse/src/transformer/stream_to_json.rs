@@ -177,7 +177,13 @@ pub async fn convert_responses_stream_to_json(mut stream: ByteStream) -> io::Res
     };
 
     let mut bytes = Vec::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::time::timeout(
+        crate::runtime_config::RESPONSES_JSON_IDLE_TIMEOUT,
+        stream.next(),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream Responses stream stalled"))?
+    {
         let chunk = chunk?;
         // A separator that straddles two chunks can begin up to three bytes
         // before the new one.

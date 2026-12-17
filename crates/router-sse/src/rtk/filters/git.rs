@@ -220,7 +220,11 @@ pub fn git_status(input: &str) -> String {
         out.push_str(&format!("conflicts: {conflicts} files\n"));
     }
     if staged == 0 && modified == 0 && untracked == 0 && conflicts == 0 {
-        out.push_str("clean — nothing to commit\n");
+        if input.contains("nothing to commit") || input.is_empty() {
+            out.push_str("clean — nothing to commit\n");
+        } else {
+            return input.to_owned();
+        }
     }
 
     out.trim_end_matches('\n').to_string()

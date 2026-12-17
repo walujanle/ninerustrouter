@@ -14,24 +14,54 @@ use serde_json::Value;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-/// `getInternalHeaders()`: the first active API key as a bearer, plus the CLI
-/// token. The probe has no API key of its own, so it borrows one.
-pub(crate) async fn internal_headers(state: &AppState) -> Vec<(String, String)> {
+/// Prefer a key that permits the request through the loopback route.
+pub(crate) async fn internal_headers(
+    state: &AppState,
+    model: &str,
+    kind: &str,
+) -> Vec<(String, String)> {
     let mut headers = Vec::new();
-    // Prefer an unrestricted key: a restricted one would 403 the dashboard's
-    // own model test for any model outside its allow list.
-    if let Ok(keys) = state.read(router_db::repos::api_keys::get_api_keys).await
-        && let Some(key) = keys
+    if let Ok(keys) = state.read(router_db::repos::api_keys::get_api_keys).await {
+        let active = keys
             .iter()
-            .filter(|k| k.get("isActive") != Some(&Value::Bool(false)))
-            .filter(|k| k.pointer("/access/restricted").and_then(Value::as_bool) != Some(true))
-            .chain(
-                keys.iter()
-                    .filter(|k| k.get("isActive") != Some(&Value::Bool(false))),
-            )
-            .find_map(|k| k.get("key").and_then(Value::as_str))
-    {
-        headers.push(("Authorization".to_string(), format!("Bearer {key}")));
+            .filter(|key| key["isActive"] != false)
+            .filter_map(|key| {
+                Some((
+                    key["key"].as_str().filter(|s| !s.is_empty())?,
+                    &key["access"],
+                ))
+            });
+        let mut chosen = active
+            .clone()
+            .find(|(_, access)| access["restricted"] != true)
+            .map(|(key, _)| key);
+        if chosen.is_none() {
+            let first = active.clone().next().map(|(key, _)| key);
+            if first.is_some() {
+                let resolved = super::v1::resolve_model_info(state, model).await;
+                for (key, _) in active {
+                    if let Some(access) = super::key_access::key_access_for(state, Some(key)).await
+                        && super::key_access::enforce(
+                            Some(&access),
+                            model,
+                            &resolved,
+                            resolved.provider.is_empty()
+                                && !matches!(kind, "embedding" | "systemone"),
+                        )
+                        .is_none()
+                    {
+                        chosen = Some(key);
+                        break;
+                    }
+                }
+                // Let the inference route report its normal authorization error
+                // when all configured keys deny this model.
+                chosen = chosen.or(first);
+            }
+        }
+        if let Some(key) = chosen {
+            headers.push(("Authorization".to_string(), format!("Bearer {key}")));
+        }
     }
     headers.push(("x-9r-cli-token".to_string(), state.cli_token().to_string()));
     headers
@@ -55,7 +85,7 @@ pub async fn test(
     let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("llm");
 
     let base = format!("http://127.0.0.1:{}", crate::state::resolve_port());
-    let headers = internal_headers(&state).await;
+    let headers = internal_headers(&state, model, kind).await;
     let result = router_sse::services::ping::ping_model_by_kind(model, kind, &base, &headers).await;
     Json(result).into_response()
 }

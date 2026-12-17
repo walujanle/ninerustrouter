@@ -65,7 +65,9 @@ The wrapper provides shared GETs, request timeouts and consistent error handling
 
 The dashboard shares one sidebar across screen sizes. The usage route loads its Overview and Logs
 tabs on demand. Overview closes its SSE connection on exit and aborts old queries when the reporting
-period changes. Logs allow one poll at a time, pause scheduled polls while the tab is hidden, and
+period changes. Live events carry activity, recent requests, the last error and
+pending counts. Usage tables sort by group totals, and activity styling can
+update without rebuilding the topology layout. Logs allow one poll at a time, pause scheduled polls while the tab is hidden, and
 abort a pending request on exit. OAuth poll timers, ports and listeners follow the open modal.
 
 ## Overlay stack (`src/utils/overlayStack.ts`)

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::get_capabilities_for_model;
+use crate::catalog::catalog::Capabilities;
 use crate::credentials::Credentials;
 use crate::executors::executor::{ByteStream, ExecError, ExecuteRequest, ExecutorLog};
 use crate::executors::get_executor;
@@ -223,6 +223,7 @@ pub struct ChatCoreRequest<'a> {
     pub body: Value,
     pub provider: &'a str,
     pub model: &'a str,
+    pub capabilities: &'a Capabilities,
     /// Mutated in place: `runtimeTransport`, `rawHeaders`, and the rotated
     /// token fields a refresh writes back.
     pub credentials: &'a mut Credentials,
@@ -284,6 +285,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         mut body,
         provider,
         model,
+        capabilities,
         credentials,
         log,
         hooks,
@@ -448,8 +450,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     credentials.raw_headers = client_headers.clone();
 
     if !passthrough {
-        let caps = get_capabilities_for_model(Some(provider), model);
-        if strip_unsupported_modalities(&mut body, source_format, &caps)
+        if strip_unsupported_modalities(&mut body, source_format, capabilities)
             && let Some(log) = &log
         {
             log.debug(

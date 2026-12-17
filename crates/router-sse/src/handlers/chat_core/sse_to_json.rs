@@ -341,10 +341,18 @@ async fn handle_codex_responses_sse(
             Ok(response) => response,
             Err(error) => {
                 tracing::warn!(%error, "failed to read upstream Responses stream");
-                return ChatResult::error(
-                    http_status::BAD_GATEWAY,
-                    "Invalid upstream Responses stream",
-                );
+                let (status, message) = if error.kind() == std::io::ErrorKind::TimedOut {
+                    (
+                        http_status::GATEWAY_TIMEOUT,
+                        "Upstream Responses stream stalled",
+                    )
+                } else {
+                    (
+                        http_status::BAD_GATEWAY,
+                        "Invalid upstream Responses stream",
+                    )
+                };
+                return ChatResult::error(status, message);
             }
         };
 

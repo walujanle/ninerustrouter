@@ -59,7 +59,8 @@ load-bearing: it spans the dedicated attempt, not each request. Failover follows
 without a fallback. There is no chat-search lane: a provider without a `searchConfig` has no
 search support.
 
-**Fetch.** Providers: **exa**, **firecrawl**, **tavily**, **tinyfish**. One `match`. TinyFish
+**Fetch.** Providers: **exa**, **firecrawl**, **tavily**, **tinyfish**. Firecrawl uses
+the v2 scrape endpoint and supports Markdown and HTML. TinyFish
 answers a partially failed batch as HTTP 200 with a populated `errors[]`, so that array is
 checked before `results[0]`. `sanitize_header_value`
 strips characters above U+00FF from header values before they go out, because a value built from
@@ -69,7 +70,7 @@ user input can carry characters HTTP cannot encode.
 the router sends the resolved model ID. Native answers pass through. If the
 upstream wraps its answers in a Workers AI `result` envelope, the router returns
 the inner answer and records its usage. The registry lists **opencode** and
-**openrouter** for this modality. The request carries an `x-opencode-session` header.
+**openrouter** for this modality, along with **opencode-go** for Jev 1.14. The request carries an `x-opencode-session` header.
 
 ## SSRF guard
 

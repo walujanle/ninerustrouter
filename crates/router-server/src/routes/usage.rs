@@ -318,12 +318,13 @@ pub async fn providers(State(state): State<AppState>) -> Response {
 /// mid-session gets a full first frame.
 pub async fn stream(State(state): State<AppState>) -> Response {
     let stream = async_stream::stream! {
-        let Some(cached) = compute_stats(&state, "all").await else {
+        let mut rx = stats_emitter::subscribe();
+        let Some(snapshot) = compute_stats(&state, "all").await else {
             return;
         };
-        yield Ok::<Bytes, Infallible>(sse_frame(&cached));
+        yield Ok::<Bytes, Infallible>(sse_frame(&snapshot));
+        drop(snapshot);
 
-        let mut rx = stats_emitter::subscribe();
         let mut ticker = tokio::time::interval(Duration::from_secs(25));
         // The first tick fires immediately; consume it so the snapshot is not
         // followed straight away by a ping.
@@ -333,7 +334,7 @@ pub async fn stream(State(state): State<AppState>) -> Response {
             tokio::select! {
                 event = rx.recv() => match event {
                     Ok(StatsEvent::Update | StatsEvent::Pending) => {
-                        yield Ok(sse_frame(&live_fields(&state, &cached).await));
+                        yield Ok(sse_frame(&live_fields(&state).await));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -363,9 +364,8 @@ fn sse_frame(value: &Value) -> Bytes {
     Bytes::from(format!("data: {value}\n\n"))
 }
 
-/// `getActiveRequests()`'s live fields, overlaid on the cached snapshot so the
-/// frame keeps the full payload's shape and key order.
-async fn live_fields(state: &AppState, cached: &Value) -> Value {
+/// The dashboard fetches period-specific aggregates separately.
+async fn live_fields(state: &AppState) -> Value {
     let now_ms = router_db::repos::usage::current_ms();
 
     // The map changes only when a connection is added, renamed or removed, so
@@ -407,7 +407,7 @@ async fn live_fields(state: &AppState, cached: &Value) -> Value {
         .await
         .unwrap_or_default();
 
-    let mut obj = cached.as_object().cloned().unwrap_or_default();
+    let mut obj = Map::new();
     obj.insert(
         "activeRequests".into(),
         json!(router_db::stats::active_requests(&connection_map)),
@@ -839,8 +839,7 @@ mod tests {
         let db = router_db::Db::open(&paths.data_file, 1).expect("open scratch db");
         let state = AppState::new(db, paths).expect("build app state");
 
-        let cached = json!({ "byModel": {}, "byProvider": {} });
-        let frame = live_fields(&state, &cached).await;
+        let frame = live_fields(&state).await;
 
         for key in [
             "activeRequests",
@@ -850,8 +849,7 @@ mod tests {
         ] {
             assert!(frame.get(key).is_some(), "live frame is missing `{key}`");
         }
-        // The cached snapshot is overlaid, not replaced.
-        assert!(frame.get("byModel").is_some());
+        assert_eq!(frame.as_object().map(Map::len), Some(4));
     }
 
     #[test]

@@ -46,6 +46,9 @@ const sortBy = computed(() => (route.query.sortBy as string) || "rawModel");
 const sortOrder = computed(() => (route.query.sortOrder as string) || "asc");
 
 const stats = shallowRef<Record<string, any> | null>(null);
+const activity = shallowRef<Record<string, any> | null>(null);
+const pending = shallowRef<Record<string, any> | null>(null);
+let pendingSnapshot = "";
 const loading = ref(true);
 const fetching = ref(false);
 const tableView = ref("model");
@@ -113,7 +116,7 @@ const PERIODS = [
 	{ value: "all", label: "All" },
 ];
 
-function sortData(dataMap: Record<string, any>, pendingMap: Record<string, number> = {}, by: string, order: string) {
+function usageRows(dataMap: Record<string, any>, pendingMap: Record<string, number>): Record<string, any>[] {
 	return Object.entries(dataMap || {})
 		.map(([key, data]: [string, any]) => {
 			const totalTokens = (data.promptTokens || 0) + (data.completionTokens || 0);
@@ -129,15 +132,12 @@ function sortData(dataMap: Record<string, any>, pendingMap: Record<string, numbe
 			const outputCost = totalTokens > 0 ? (data.completionTokens || 0) * (totalCost / totalTokens) : 0;
 			return { ...data, key, totalTokens, totalCost, inputCost, cachedCost, outputCost, pending: pendingMap[key] || 0 };
 		})
-		.sort((a: any, b: any) => {
-			let valA = a[by];
-			let valB = b[by];
-			if (typeof valA === "string") valA = valA.toLowerCase();
-			if (typeof valB === "string") valB = valB.toLowerCase();
-			if (valA < valB) return order === "asc" ? -1 : 1;
-			if (valA > valB) return order === "asc" ? 1 : -1;
-			return 0;
-		});
+}
+
+function compareValues(a: unknown, b: unknown, order: string) {
+    const direction = order === "asc" ? 1 : -1;
+    if (typeof a === "number" && typeof b === "number") return direction * (a - b);
+    return direction * String(a ?? "").localeCompare(String(b ?? ""), undefined, { sensitivity: "base" });
 }
 
 function getGroupKey(item: any, keyField: string) {
@@ -155,13 +155,13 @@ function getGroupKey(item: any, keyField: string) {
 	}
 }
 
-function groupDataByKey(data: any, keyField: string) {
-	if (!Array.isArray(data)) return [];
-	const groups: Record<string, any> = {};
+function groupDataByKey(data: ReturnType<typeof usageRows>, keyField: string, by: string, order: string) {
+	const groups = new Map<string, { groupKey: string; summary: Record<string, any>; items: typeof data }>();
 	data.forEach((item) => {
 		const gk = getGroupKey(item, keyField);
-		if (!groups[gk]) {
-			groups[gk] = {
+		let group = groups.get(gk);
+		if (!group) {
+			group = {
 				groupKey: gk,
 				summary: {
 					requests: 0,
@@ -169,7 +169,7 @@ function groupDataByKey(data: any, keyField: string) {
 					completionTokens: 0,
 					cachedTokens: 0,
 					totalTokens: 0,
-					cost: 0,
+					totalCost: 0,
 					inputCost: 0,
 					cachedCost: 0,
 					outputCost: 0,
@@ -178,14 +178,15 @@ function groupDataByKey(data: any, keyField: string) {
 				},
 				items: [],
 			};
+			groups.set(gk, group);
 		}
-		const s = groups[gk].summary;
+		const s = group.summary;
 		s.requests += item.requests || 0;
 		s.promptTokens += item.promptTokens || 0;
 		s.completionTokens += item.completionTokens || 0;
 		s.cachedTokens += item.cachedTokens || 0;
 		s.totalTokens += item.totalTokens || 0;
-		s.cost += item.cost || 0;
+		s.totalCost += item.totalCost;
 		s.inputCost += item.inputCost || 0;
 		s.cachedCost += item.cachedCost || 0;
 		s.outputCost += item.outputCost || 0;
@@ -193,9 +194,18 @@ function groupDataByKey(data: any, keyField: string) {
 		if (item.lastUsed && (!s.lastUsed || new Date(item.lastUsed) > new Date(s.lastUsed))) {
 			s.lastUsed = item.lastUsed;
 		}
-		groups[gk].items.push(item);
+		group.items.push(item);
 	});
-	return Object.values(groups);
+	for (const group of groups.values()) {
+        group.items.sort((a, b) => compareValues(a[by], b[by], order));
+    }
+    return Array.from(groups.values()).sort((a, b) =>
+        compareValues(
+            by === keyField ? a.groupKey : a.summary[by],
+            by === keyField ? b.groupKey : b.summary[by],
+            order,
+        ),
+    );
 }
 
 const providersRequest = new AbortController();
@@ -263,14 +273,12 @@ function connectStream() {
 	eventSource.onmessage = (e) => {
 		try {
 			const data = JSON.parse(e.data);
-			if (!stats.value) return;
-			stats.value = {
-				...stats.value,
-				activeRequests: data.activeRequests,
-				recentRequests: data.recentRequests,
-				errorProvider: data.errorProvider,
-				pending: data.pending,
-			};
+			activity.value = data;
+			const nextPending = JSON.stringify(data.pending || {});
+			if (nextPending !== pendingSnapshot) {
+				pendingSnapshot = nextPending;
+				pending.value = data.pending || {};
+			}
 			if (hasLoadedStats) loading.value = false;
 		} catch (err) {
 			console.error("[SSE CLIENT] parse error:", err);
@@ -310,19 +318,20 @@ const activeTableConfig = computed(() => {
 	if (!s) return null;
 	switch (tableView.value) {
 		case "model": {
-			const pendingMap = s.pending?.byModel || {};
+			const pendingMap = (pending.value ?? s.pending)?.byModel || {};
 			return {
 				columns: MODEL_COLUMNS,
-				groupedData: groupDataByKey(sortData(s.byModel, pendingMap, sortBy.value, sortOrder.value), "rawModel"),
+				groupedData: groupDataByKey(usageRows(s.byModel, pendingMap), "rawModel", sortBy.value, sortOrder.value),
 				storageKey: "usage-stats:expanded-models",
 				emptyMessage: "No usage recorded yet.",
 			};
 		}
 		case "account": {
 			const pendingMap: Record<string, number> = {};
-			if (s?.pending?.byAccount) {
+			const accountPending = (pending.value ?? s.pending)?.byAccount;
+			if (accountPending) {
 				Object.entries(s.byAccount || {}).forEach(([accountKey, data]: [string, any]) => {
-					const connPending = s.pending.byAccount[data.connectionId];
+					const connPending = accountPending[data.connectionId];
 					if (connPending) {
 						const modelKey = data.provider ? `${data.rawModel} (${data.provider})` : data.rawModel;
 						pendingMap[accountKey] = connPending[modelKey] || 0;
@@ -331,7 +340,7 @@ const activeTableConfig = computed(() => {
 			}
 			return {
 				columns: ACCOUNT_COLUMNS,
-				groupedData: groupDataByKey(sortData(s.byAccount, pendingMap, sortBy.value, sortOrder.value), "accountName"),
+				groupedData: groupDataByKey(usageRows(s.byAccount, pendingMap), "accountName", sortBy.value, sortOrder.value),
 				storageKey: "usage-stats:expanded-accounts",
 				emptyMessage: "No account-specific usage recorded yet.",
 			};
@@ -339,14 +348,14 @@ const activeTableConfig = computed(() => {
 		case "apiKey":
 			return {
 				columns: API_KEY_COLUMNS,
-				groupedData: groupDataByKey(sortData(s.byApiKey, {}, sortBy.value, sortOrder.value), "keyName"),
+				groupedData: groupDataByKey(usageRows(s.byApiKey, {}), "keyName", sortBy.value, sortOrder.value),
 				storageKey: "usage-stats:expanded-apikeys",
 				emptyMessage: "No API key usage recorded yet.",
 			};
 		default:
 			return {
 				columns: ENDPOINT_COLUMNS,
-				groupedData: groupDataByKey(sortData(s.byEndpoint, {}, sortBy.value, sortOrder.value), "endpoint"),
+				groupedData: groupDataByKey(usageRows(s.byEndpoint, {}), "endpoint", sortBy.value, sortOrder.value),
 				storageKey: "usage-stats:expanded-endpoints",
 				emptyMessage: "No endpoint usage recorded yet.",
 			};
@@ -388,16 +397,16 @@ const activeTableConfig = computed(() => {
     <div v-else-if="stats" class="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
       <ProviderTopology
         :providers="providers"
-        :active-requests="stats.activeRequests || []"
-        :last-provider="stats.recentRequests?.[0]?.provider || ''"
-        :error-provider="stats.errorProvider || ''"
+        :active-requests="(activity ?? stats).activeRequests || []"
+        :last-provider="(activity ?? stats).recentRequests?.[0]?.provider || ''"
+        :error-provider="(activity ?? stats).errorProvider || ''"
       />
       <Card class="flex min-w-0 flex-col overflow-hidden" padding="sm" :style="{ height: '480px' }">
         <div class="px-1 py-2 border-b border-border shrink-0">
           <span class="text-xs font-semibold text-text-muted uppercase tracking-wide">Recent Requests</span>
         </div>
 
-        <div v-if="!(stats.recentRequests || []).length" class="flex-1 flex items-center justify-center text-text-muted text-sm">
+        <div v-if="!((activity ?? stats).recentRequests || []).length" class="flex-1 flex items-center justify-center text-text-muted text-sm">
           No requests yet.
         </div>
         <div v-else class="flex-1 overflow-y-auto">
@@ -412,7 +421,7 @@ const activeTableConfig = computed(() => {
             </thead>
             <tbody class="divide-y divide-border/50">
               <tr
-                v-for="(r, i) in stats.recentRequests || []"
+                v-for="(r, i) in (activity ?? stats).recentRequests || []"
                 :key="i"
                 class="hover:bg-surface-2 transition-colors"
               >

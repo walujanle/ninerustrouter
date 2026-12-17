@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::catalog::catalog::get_capabilities_for_model;
+use crate::catalog::catalog::{Capabilities, get_capabilities_for_model};
 
 /// `CAPABILITY_KEYS`.
 const CAPABILITY_KEYS: [&str; 4] = ["vision", "pdf", "audioInput", "videoInput"];
@@ -162,13 +162,7 @@ fn hard_caps(required: &HashSet<String>) -> Vec<&'static str> {
 }
 
 /// `modelSatisfies(modelStr, requiredHard)`.
-fn model_satisfies(model_str: &str, required_hard: &[&str]) -> bool {
-    let slash = model_str.find('/');
-    let (provider, model) = match slash {
-        Some(0) | None => ("", model_str),
-        Some(i) => (&model_str[..i], &model_str[i + 1..]),
-    };
-    let caps = get_capabilities_for_model((!provider.is_empty()).then_some(provider), model);
+fn model_satisfies(caps: Capabilities, required_hard: &[&str]) -> bool {
     required_hard.iter().all(|c| match *c {
         "vision" => caps.vision,
         "pdf" => caps.pdf,
@@ -187,18 +181,22 @@ pub fn augment_models_with_capacity_adapter(
     models: &[String],
     required_capabilities: &HashSet<String>,
     settings: &Value,
+    capabilities_for: impl Fn(&str) -> Capabilities,
 ) -> Vec<String> {
     let hard = hard_caps(required_capabilities);
     if hard.is_empty() || models.is_empty() {
         return models.to_vec();
     }
-    if models.iter().any(|m| model_satisfies(m, &hard)) {
+    if models
+        .iter()
+        .any(|m| model_satisfies(capabilities_for(m), &hard))
+    {
         return models.to_vec();
     }
 
     let pool: Vec<String> = get_capacity_adapter_models(settings)
         .into_iter()
-        .filter(|m| !models.contains(m) && model_satisfies(m, &hard))
+        .filter(|m| !models.contains(m) && model_satisfies(capabilities_for(m), &hard))
         .collect();
     if pool.is_empty() {
         return models.to_vec();
@@ -337,6 +335,13 @@ pub fn strip_for_adapter_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn static_capabilities(target: &str) -> Capabilities {
+        let (provider, model) = target
+            .split_once('/')
+            .map_or((None, target), |(p, m)| (Some(p), m));
+        crate::catalog::get_capabilities_for_model(provider, model)
+    }
     use serde_json::json;
 
     fn settings_with(cap: &str, entry: Value) -> Value {
@@ -415,7 +420,12 @@ mod tests {
         let models = vec!["a/1".to_string()];
         let settings = settings_with("vision", json!({"enabled": true, "models": ["v/1"]}));
         assert_eq!(
-            augment_models_with_capacity_adapter(&models, &HashSet::new(), &settings),
+            augment_models_with_capacity_adapter(
+                &models,
+                &HashSet::new(),
+                &settings,
+                static_capabilities
+            ),
             models
         );
     }
@@ -428,7 +438,12 @@ mod tests {
         let required: HashSet<String> = ["vision".to_string()].into_iter().collect();
         let settings = settings_with("vision", json!({"enabled": true, "models": ["v/1"]}));
         assert_eq!(
-            augment_models_with_capacity_adapter(&models, &required, &settings),
+            augment_models_with_capacity_adapter(
+                &models,
+                &required,
+                &settings,
+                static_capabilities
+            ),
             models
         );
     }
@@ -441,7 +456,12 @@ mod tests {
         // The pool model must itself satisfy the capability to be added.
         let capable_pool = "openrouter/google/gemini-2.5-flash";
         let settings = settings_with("vision", json!({"enabled": true, "models": [capable_pool]}));
-        let out = augment_models_with_capacity_adapter(&models, &required, &settings);
+        let out = augment_models_with_capacity_adapter(
+            &models,
+            &required,
+            &settings,
+            static_capabilities,
+        );
         assert_eq!(out, vec![capable_pool.to_string(), incapable]);
     }
 
@@ -455,7 +475,12 @@ mod tests {
             json!({"enabled": true, "models": [incapable.clone()]}),
         );
         assert_eq!(
-            augment_models_with_capacity_adapter(&models, &required, &settings),
+            augment_models_with_capacity_adapter(
+                &models,
+                &required,
+                &settings,
+                static_capabilities
+            ),
             models
         );
     }

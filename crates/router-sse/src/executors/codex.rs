@@ -8,8 +8,8 @@
 //!   property escapes, so a `pattern` containing `\p{...}` 400s the whole
 //!   request on *every* account and the combo pays a full failover before
 //!   landing somewhere that accepts it (#3922). The strip is deliberately not a
-//!   general schema sanitizer (#3667): only `pattern` strings that actually
-//!   carry a property escape are touched.
+//!   general schema sanitizer (#3667). It removes unsupported regex patterns
+//!   and the `uniqueItems` schema keyword before dispatch.
 //! * **The proactive refresh window.** A Codex refresh token can go stale while
 //!   still nominally valid, so a refresh also fires once the last one is 8 days
 //!   old, from `oauth.codex.maxRefreshAgeMs`.
@@ -42,8 +42,7 @@ use crate::config::codex_instructions::CODEX_DEFAULT_INSTRUCTIONS;
 use crate::credentials::Credentials;
 use crate::executors::default::DefaultExecutor;
 use crate::executors::executor::{
-    ByteStream, ExecError, ExecuteRequest, Executor, ExecutorLog, UpstreamBody, UpstreamResponse,
-    insert_header,
+    ExecError, ExecuteRequest, Executor, ExecutorLog, UpstreamBody, UpstreamResponse, insert_header,
 };
 use crate::executors::http::ProxyOptions;
 use crate::executors::oauth::{RefreshedCredentials, should_refresh_credentials};
@@ -61,13 +60,9 @@ use crate::translator::formats::responses_api::normalize_responses_input;
 const CODEX_SSE_RETRY_PATTERNS: [&str; 2] = ["server_is_overloaded", "service_unavailable_error"];
 const CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS: [&str; 2] =
     ["selected model is at capacity", "model_at_capacity"];
-const CODEX_SSE_USER_OUTPUT_PATTERNS: [&str; 4] = [
-    "event: response.output_text.delta",
-    "event: response.function_call_arguments.delta",
-    "\"type\":\"response.output_text.delta\"",
-    "\"type\":\"response.function_call_arguments.delta\"",
-];
 const CODEX_SSE_PEEK_BYTES: usize = 256 * 1024;
+const CODEX_SSE_BOOTSTRAP_MAX_WAIT: Duration = Duration::from_secs(240);
+const CODEX_SSE_BOOTSTRAP_MAX_EVENTS: usize = 16;
 const CODEX_MODEL_CAPACITY_MESSAGE: &str =
     "Selected model is at capacity. Please try a different model.";
 
@@ -126,52 +121,89 @@ pub fn has_unicode_property_escape(pattern: &str) -> bool {
     UNICODE_PROPERTY_ESCAPE.is_match(pattern)
 }
 
-/// Returns the cleaned schema and the number of `pattern` keys removed. The walk
-/// is copy-on-write so an untouched schema keeps object identity and a caller
-/// can cheaply detect a no-op; Rust has no identity to preserve, so the count is
-/// the signal.
-///
-/// Everything except a `pattern` carrying a property escape passes through
-/// untouched, and `properties` is special-cased because its keys are arbitrary
-/// property *names* (which may themselves be `pattern` or `properties`) and must
-/// never be read as schema keywords.
-pub fn strip_codex_unsupported_patterns(schema: Value) -> (Value, u64) {
-    fn walk(node: Value, removed: &mut u64) -> Value {
-        match node {
-            Value::Array(items) => {
-                Value::Array(items.into_iter().map(|i| walk(i, removed)).collect())
-            }
-            Value::Object(map) => {
-                let mut next = Map::new();
-                for (key, value) in map {
-                    if key == "pattern"
-                        && let Value::String(pattern) = &value
-                        && has_unicode_property_escape(pattern)
-                    {
-                        *removed += 1;
-                        continue;
-                    }
-                    if key == "properties"
-                        && let Value::Object(props) = value
-                    {
-                        let mut cleaned = Map::new();
-                        for (name, prop_schema) in props {
-                            cleaned.insert(name, walk(prop_schema, removed));
-                        }
-                        next.insert(key, Value::Object(cleaned));
-                        continue;
-                    }
-                    next.insert(key, walk(value, removed));
-                }
-                Value::Object(next)
-            }
-            other => other,
-        }
+/// Rewrite schema nodes in place, leaving property names and literal values intact.
+fn strip_codex_unsupported_schema(schema: &mut Value) -> u64 {
+    let Some(map) = schema.as_object_mut() else {
+        return 0;
+    };
+    let mut removed = u64::from(map.remove("uniqueItems").is_some());
+    if map
+        .get("pattern")
+        .and_then(Value::as_str)
+        .is_some_and(|pattern| has_unicode_property_escape(pattern) || has_lookaround(pattern))
+    {
+        map.remove("pattern");
+        removed += 1;
     }
 
-    let mut removed = 0u64;
-    let cleaned = walk(schema, &mut removed);
-    (cleaned, removed)
+    for (key, value) in map {
+        match key.as_str() {
+            "properties" | "$defs" | "definitions" | "patternProperties" | "dependentSchemas"
+            | "dependencies" => {
+                if let Some(children) = value.as_object_mut() {
+                    removed += children
+                        .values_mut()
+                        .map(strip_codex_unsupported_schema)
+                        .sum::<u64>();
+                }
+            }
+            "allOf" | "anyOf" | "oneOf" | "prefixItems" | "items" => {
+                if let Some(children) = value.as_array_mut() {
+                    removed += children
+                        .iter_mut()
+                        .map(strip_codex_unsupported_schema)
+                        .sum::<u64>();
+                } else {
+                    removed += strip_codex_unsupported_schema(value);
+                }
+            }
+            "additionalProperties"
+            | "unevaluatedProperties"
+            | "propertyNames"
+            | "contains"
+            | "additionalItems"
+            | "unevaluatedItems"
+            | "not"
+            | "if"
+            | "then"
+            | "else" => {
+                removed += strip_codex_unsupported_schema(value);
+            }
+            _ => {}
+        }
+    }
+    removed
+}
+
+pub fn strip_codex_unsupported_patterns(mut schema: Value) -> (Value, u64) {
+    let removed = strip_codex_unsupported_schema(&mut schema);
+    (schema, removed)
+}
+
+fn has_lookaround(pattern: &str) -> bool {
+    let mut escaped = false;
+    let mut in_class = false;
+    for (index, byte) in pattern.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' => escaped = true,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'(' if !in_class
+                && matches!(
+                    pattern.as_bytes().get(index + 1..),
+                    Some([b'?', b'=' | b'!', ..] | [b'?', b'<', b'=' | b'!', ..])
+                ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 // ─── body transforms ─────────────────────────────────────────────────────
@@ -454,38 +486,6 @@ fn find_nested_message(value: &Value, depth: usize) -> Option<String> {
     }
 }
 
-fn extract_sse_error_message(text: &str, fallback: &str) -> String {
-    static CAPACITY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)Selected model is at capacity\. Please try a different model\.")
-            .expect("static pattern")
-    });
-    if let Some(m) = CAPACITY.find(text) {
-        return m.as_str().to_string();
-    }
-
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        if let Ok(parsed) = serde_json::from_str::<Value>(data)
-            && let Some(message) = find_nested_message(&parsed, 0)
-        {
-            return message;
-        }
-    }
-
-    if fallback.is_empty() {
-        CODEX_MODEL_CAPACITY_MESSAGE.to_string()
-    } else {
-        fallback.to_string()
-    }
-}
-
 /// What the peek found, plus the body the caller must use either way.
 struct Peek {
     matched: Option<String>,
@@ -494,13 +494,8 @@ struct Peek {
     body: UpstreamBody,
 }
 
-/// Read at most `CODEX_SSE_PEEK_BYTES` of a 200-OK body looking for an overload
-/// the status never showed.
-///
-/// When nothing matches, the bytes already read are re-assembled in front of
-/// the remaining upstream stream — the original body has been consumed by then,
-/// so the caller has to take `body` back.
-async fn peek_sse_transient_error(body: UpstreamBody) -> Peek {
+/// Resolve bootstrap frames before sending headers so an overload can still fail over.
+async fn peek_sse_transient_error(body: UpstreamBody, streaming: bool) -> Result<Peek, ()> {
     let unchanged = |body: UpstreamBody| Peek {
         matched: None,
         message: None,
@@ -510,71 +505,172 @@ async fn peek_sse_transient_error(body: UpstreamBody) -> Peek {
 
     let response = match body {
         UpstreamBody::Stream(response) => response,
-        other => return unchanged(other),
+        other => return Ok(unchanged(other)),
     };
-    if !response.status().is_success() {
-        return unchanged(UpstreamBody::Stream(response));
+    if !response.status().is_success()
+        || !response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.starts_with("text/event-stream"))
+    {
+        return Ok(unchanged(UpstreamBody::Stream(response)));
     }
 
     let mut stream = response.bytes_stream();
-    let mut chunks: Vec<Bytes> = Vec::new();
-    let mut text = String::new();
-    let mut matched: Option<String> = None;
-    let mut account_fallback = false;
-
-    while text.len() < CODEX_SSE_PEEK_BYTES {
-        match stream.next().await {
-            Some(Ok(chunk)) => {
-                text.push_str(&String::from_utf8_lossy(&chunk));
+    let mut chunks = Vec::new();
+    let mut buffered = Vec::new();
+    let (mut cursor, mut line_start, mut frame_start, mut handshake_count) = (0, 0, 0, 0);
+    let deadline = tokio::time::Instant::now() + CODEX_SSE_BOOTSTRAP_MAX_WAIT;
+    let idle = if streaming {
+        Duration::from_millis(crate::runtime_config::STREAM_FIRST_CHUNK_TIMEOUT_MS)
+    } else {
+        crate::runtime_config::RESPONSES_JSON_IDLE_TIMEOUT
+    };
+    let mut read_error = None;
+    'bootstrap: loop {
+        let idle_deadline = tokio::time::Instant::now() + idle;
+        match tokio::time::timeout_at(deadline.min(idle_deadline), stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let remaining = CODEX_SSE_PEEK_BYTES - buffered.len();
+                buffered.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
                 chunks.push(chunk);
             }
-            // A read error: keep what was read.
-            _ => break,
+            Ok(Some(Err(error))) => {
+                read_error = Some(std::io::Error::other(error));
+                break;
+            }
+            Ok(None) => {
+                if frame_start < buffered.len() {
+                    buffered.extend_from_slice(b"\n\n");
+                } else {
+                    break;
+                }
+            }
+            Err(_) if idle_deadline < deadline => return Err(()),
+            Err(_) => break,
         }
 
-        let lower = text.to_lowercase();
-        if let Some(hit) = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS
-            .iter()
-            .find(|p| lower.contains(**p))
-        {
-            matched = Some((*hit).to_string());
-            account_fallback = true;
-            break;
+        while let Some(newline) = memchr::memchr(b'\n', &buffered[cursor..]) {
+            let end = cursor + newline;
+            let line = &buffered[line_start..end];
+            cursor = end + 1;
+            line_start = cursor;
+            if !line.is_empty() && line != b"\r" {
+                continue;
+            }
+            let frame = &buffered[frame_start..cursor];
+            frame_start = cursor;
+            match classify_bootstrap_frame(frame) {
+                BootstrapFrame::Heartbeat => {}
+                BootstrapFrame::Handshake => {
+                    handshake_count += 1;
+                    if handshake_count > CODEX_SSE_BOOTSTRAP_MAX_EVENTS {
+                        break 'bootstrap;
+                    }
+                }
+                BootstrapFrame::Release => break 'bootstrap,
+                BootstrapFrame::Overload {
+                    matched,
+                    message,
+                    account_fallback,
+                } => {
+                    return Ok(Peek {
+                        matched: Some(matched.to_owned()),
+                        message: Some(message),
+                        account_fallback,
+                        body: UpstreamBody::Buffered(Bytes::new()),
+                    });
+                }
+            }
         }
-        if let Some(hit) = CODEX_SSE_RETRY_PATTERNS
-            .iter()
-            .find(|p| lower.contains(**p))
-        {
-            matched = Some((*hit).to_string());
-            break;
-        }
-        if CODEX_SSE_USER_OUTPUT_PATTERNS
-            .iter()
-            .any(|p| lower.contains(p))
-        {
+        cursor = buffered.len();
+        if buffered.len() >= CODEX_SSE_PEEK_BYTES {
             break;
         }
     }
 
-    if let Some(matched) = matched {
-        // Decode the whole prefix as one buffer: a multi-byte character split
-        // across chunks would mangle under a per-chunk decode.
-        let raw: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
-        let full = String::from_utf8_lossy(&raw);
-        // Dropping the stream cancels the upstream read.
-        return Peek {
-            message: Some(extract_sse_error_message(&full, &matched)),
-            matched: Some(matched),
-            account_fallback,
-            body: UpstreamBody::Buffered(Bytes::new()),
-        };
-    }
+    let rest = stream.map(|r| r.map_err(std::io::Error::other));
+    let replay = futures::stream::iter(chunks.into_iter().map(Ok).chain(read_error.map(Err)));
+    Ok(unchanged(UpstreamBody::Synthesized(Box::pin(
+        replay.chain(rest),
+    ))))
+}
 
-    let rest: ByteStream = Box::pin(stream.map(|r| r.map_err(std::io::Error::other)));
-    let combined: ByteStream = Box::pin(
-        futures::stream::iter(chunks.into_iter().map(Ok::<Bytes, std::io::Error>)).chain(rest),
-    );
-    unchanged(UpstreamBody::Synthesized(combined))
+enum BootstrapFrame {
+    Heartbeat,
+    Handshake,
+    Release,
+    Overload {
+        matched: &'static str,
+        message: String,
+        account_fallback: bool,
+    },
+}
+
+fn classify_bootstrap_frame(frame: &[u8]) -> BootstrapFrame {
+    let text = String::from_utf8_lossy(frame);
+    let event = text
+        .lines()
+        .find_map(|line| line.strip_prefix("event:"))
+        .map(str::trim);
+    let mut data = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:").map(str::trim));
+    let Some(first) = data.next() else {
+        return BootstrapFrame::Heartbeat;
+    };
+    let payload = if let Some(second) = data.next() {
+        std::borrow::Cow::Owned(
+            std::iter::once(first)
+                .chain(std::iter::once(second))
+                .chain(data)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(first)
+    };
+    let value = serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null);
+    let kind = value["type"].as_str().or(event).unwrap_or_else(|| {
+        if value["error"].is_object() {
+            "error"
+        } else {
+            ""
+        }
+    });
+    match kind {
+        "keepalive" => BootstrapFrame::Heartbeat,
+        "response.created"
+        | "response.in_progress"
+        | "response.metadata"
+        | "codex.rate_limits"
+        | "codex.response.metadata" => BootstrapFrame::Handshake,
+        "error" | "response.failed" | "response.incomplete" => {
+            let lower = payload.to_ascii_lowercase();
+            let rotate = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS
+                .into_iter()
+                .find(|probe| lower.contains(probe));
+            let retry = CODEX_SSE_RETRY_PATTERNS
+                .into_iter()
+                .find(|probe| lower.contains(probe));
+            match rotate.or(retry) {
+                Some(matched) => BootstrapFrame::Overload {
+                    matched,
+                    message: find_nested_message(&value, 0).unwrap_or_else(|| {
+                        if rotate.is_some() {
+                            CODEX_MODEL_CAPACITY_MESSAGE.to_owned()
+                        } else {
+                            matched.to_owned()
+                        }
+                    }),
+                    account_fallback: rotate.is_some(),
+                },
+                None => BootstrapFrame::Release,
+            }
+        }
+        _ => BootstrapFrame::Release,
+    }
 }
 
 /// The error shape the account-fallback layer reads to decide whether to rotate
@@ -1075,7 +1171,13 @@ impl Executor for CodexExecutor {
             };
             let mut result = base_loop.execute(attempt_req).await?;
 
-            let peek = peek_sse_transient_error(result.take_body()).await;
+            let Ok(peek) = peek_sse_transient_error(result.take_body(), stream).await else {
+                return Ok(codex_sse_error_response(
+                    result,
+                    http_status::GATEWAY_TIMEOUT,
+                    "Codex stream stalled before producing a response",
+                ));
+            };
             let Some(matched) = peek.matched.clone() else {
                 result.body = peek.body;
                 return Ok(result);
@@ -1395,23 +1497,54 @@ mod tests {
     }
 
     #[test]
-    fn sse_error_messages_prefer_the_capacity_text_then_the_nested_message() {
+    fn startup_classification_ignores_queue_events_and_error_words_in_output() {
+        assert!(matches!(
+            classify_bootstrap_frame(b": queued\n\n"),
+            BootstrapFrame::Heartbeat
+        ));
+        assert!(matches!(
+            classify_bootstrap_frame(b"data: {\"type\":\"keepalive\"}\n\n"),
+            BootstrapFrame::Heartbeat
+        ));
+        assert!(matches!(
+            classify_bootstrap_frame(b"data: {\"type\":\"response.metadata\"}\n\n"),
+            BootstrapFrame::Handshake
+        ));
+        assert!(matches!(
+            classify_bootstrap_frame(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"server_is_overloaded\"}\n\n"),
+            BootstrapFrame::Release
+        ));
+        match classify_bootstrap_frame(b"event: error\r\ndata: {\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Queue full\"}}\r\n\r\n") {
+            BootstrapFrame::Overload { matched, message, .. } => {
+                assert_eq!(matched, "server_is_overloaded");
+                assert_eq!(message, "Queue full");
+            }
+            _ => panic!("expected startup overload"),
+        }
+    }
+
+    #[test]
+    fn schema_walk_preserves_literal_data_and_property_names() {
+        let schema = json!({
+            "uniqueItems": true,
+            "$defs": {"uniqueItems": {"pattern": "(?<=a)b"}},
+            "properties": {
+                "pattern": {"pattern": "^[a-z]+$"},
+                "uniqueItems": {"items": {"uniqueItems": false}},
+                "literal": {"pattern": r"\(\?=text", "default": {"uniqueItems": true}},
+            },
+        });
+        let (cleaned, removed) = strip_codex_unsupported_patterns(schema.clone());
+        assert_eq!(removed, 3);
         assert_eq!(
-            extract_sse_error_message(
-                "blah Selected model is at capacity. Please try a different model. blah",
-                "fb"
-            ),
-            "Selected model is at capacity. Please try a different model."
+            cleaned["properties"]["literal"],
+            schema["properties"]["literal"]
         );
         assert_eq!(
-            extract_sse_error_message("data: {\"error\":{\"message\":\"deep\"}}\n", "fb"),
-            "deep"
+            cleaned["properties"]["pattern"],
+            schema["properties"]["pattern"]
         );
-        assert_eq!(extract_sse_error_message("data: [DONE]\n", "fb"), "fb");
-        assert_eq!(
-            extract_sse_error_message("", ""),
-            CODEX_MODEL_CAPACITY_MESSAGE
-        );
+        assert_eq!(cleaned["$defs"]["uniqueItems"], json!({}));
     }
 
     #[test]

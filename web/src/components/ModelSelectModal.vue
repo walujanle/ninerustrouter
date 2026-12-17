@@ -422,7 +422,8 @@ const groupedModels = computed<Record<string, any>>(() => {
 			// Custom models registered via /api/models/custom (provider "Add Model" button)
 			const customAliasIds = new Set(customAliasModels.map((m) => m.id));
 			const customRegisteredModels = customModels.value
-				.filter((m) => m.providerAlias === alias && !hardcodedIds.has(m.id) && !customAliasIds.has(m.id))
+				.filter((m) => m.providerAlias === alias)
+                .filter((m) => props.kindFilter ? getModelKind(m) === props.kindFilter : !hardcodedIds.has(m.id) && !customAliasIds.has(m.id))
 				.map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, isCustom: true }));
 
 			const merged = [
@@ -432,13 +433,11 @@ const groupedModels = computed<Record<string, any>>(() => {
 			];
 			// Dedupe by value (alias may equal hardcoded id)
 			const seen = new Set();
-			let allModels = filterByKind(
-				merged.filter((m) => {
-					if (seen.has(m.value)) return false;
-					seen.add(m.value);
-					return true;
-				}),
-			);
+            let allModels = filterByKind(merged).filter((m) => {
+                if (seen.has(m.value)) return false;
+                seen.add(m.value);
+                return true;
+            });
 
 			// Provider-as-model fallback: providers that support the kind but have no
 			// hardcoded models can still be picked (value = providerAlias).

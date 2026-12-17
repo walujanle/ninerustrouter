@@ -76,6 +76,20 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             drop_message_fields: &[],
             rename_message_fields: &[("reasoning", "reasoning_content")],
         },
+        Rule {
+            provider: Some("nvidia"),
+            matcher: Matcher::Re("(?i)minimax"),
+            drop: &["thinking"],
+            drop_message_fields: &[],
+            rename_message_fields: &[],
+        },
+        Rule {
+            provider: Some("opencode-go"),
+            matcher: Matcher::Re(r"(?i)^muse-ember-1\.1-free(?:\([^()]+\))?$"),
+            drop: &["stop"],
+            drop_message_fields: &[],
+            rename_message_fields: &[],
+        },
         // OpenCode Go's relay rejects `response_format` for the deepseek family
         // with a 400 that names neither the field nor the reason. Every other
         // family on the same relay accepts it.
@@ -106,10 +120,54 @@ fn is_blank_string(value: &Value) -> bool {
     value.as_str().is_some_and(|s| s.trim().is_empty())
 }
 
+/// NIM accepts these constraint values only as JSON numbers.
+fn normalize_nim_schema(schema: &mut Value) {
+    let Some(fields) = schema.as_object_mut() else {
+        return;
+    };
+    for (key, value) in fields {
+        match key.as_str() {
+            "maxLength" | "minLength" | "maxItems" | "minItems" | "maxProperties"
+            | "minProperties" | "maximum" | "minimum" | "multipleOf" => {
+                if let Some(number) = value.as_str().and_then(|number| {
+                    serde_json::from_str::<serde_json::Number>(number.trim()).ok()
+                }) {
+                    *value = Value::Number(number);
+                }
+            }
+            "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
+                if let Some(children) = value.as_object_mut() {
+                    children.values_mut().for_each(normalize_nim_schema);
+                }
+            }
+            "items" | "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
+                if let Some(children) = value.as_array_mut() {
+                    children.iter_mut().for_each(normalize_nim_schema);
+                } else {
+                    normalize_nim_schema(value);
+                }
+            }
+            "additionalProperties" | "contains" | "not" | "if" | "then" | "else" => {
+                normalize_nim_schema(value);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Strip the params this provider/model rejects, in place.
 pub fn strip_unsupported_params(provider: Option<&str>, model: &str, body: &mut Value) {
     if model.is_empty() || !body.is_object() {
         return;
+    }
+    if provider == Some("nvidia")
+        && let Some(tools) = body["tools"].as_array_mut()
+    {
+        for tool in tools {
+            if let Some(schema) = tool.pointer_mut("/function/parameters") {
+                normalize_nim_schema(schema);
+            }
+        }
     }
     for rule in RULES.iter() {
         if rule.provider.is_some_and(|p| Some(p) != provider) {

@@ -6,6 +6,8 @@ All three live under `/api/cli-tools/` — `codex-settings`, `claude-settings`, 
 
 ## Codex
 
+The terminal Quick Setup suggests `cx/gpt-6.3-astra`.
+
 Writes `~/.codex/config.toml` and `~/.codex/auth.json`.
 
 - TOML is edited with `toml_edit`, so unknown keys and comments survive. A parse/serialize round-trip through a plain TOML value destroys both.

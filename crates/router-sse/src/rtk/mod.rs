@@ -9,6 +9,8 @@
 //! External compression proxying and image-context compression are not
 //! implemented; no branch here calls them.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 pub mod autodetect;
@@ -85,11 +87,41 @@ pub fn compress_messages(body: &mut Value, enabled: bool) -> Option<RtkStats> {
         return None;
     };
 
+    let read_ids: HashSet<String> = body[items_key]
+        .as_array()?
+        .iter()
+        .flat_map(|item| {
+            let nested = ["tool_calls", "content"]
+                .into_iter()
+                .flat_map(|key| item[key].as_array().into_iter().flatten());
+            std::iter::once(item).chain(nested)
+        })
+        .filter_map(|call| {
+            let name = call["function"]["name"]
+                .as_str()
+                .or_else(|| call["name"].as_str())?;
+            if !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "read" | "read_file" | "view"
+            ) {
+                return None;
+            }
+            call["call_id"]
+                .as_str()
+                .or_else(|| call["id"].as_str())
+                .map(str::to_owned)
+        })
+        .collect();
+
     let mut stats = RtkStats::default();
     let items = body.get_mut(items_key)?.as_array_mut()?;
 
     for msg in items.iter_mut() {
-        if msg.is_null() {
+        if msg.is_null()
+            || ["call_id", "tool_call_id"]
+                .iter()
+                .any(|key| msg[key].as_str().is_some_and(|id| read_ids.contains(id)))
+        {
             continue;
         }
 
@@ -146,7 +178,11 @@ pub fn compress_messages(body: &mut Value, enabled: bool) -> Option<RtkStats> {
             if block.get("type").and_then(Value::as_str) != Some("tool_result") {
                 continue;
             }
-            if block.get("is_error").and_then(Value::as_bool) == Some(true) {
+            if block.get("is_error").and_then(Value::as_bool) == Some(true)
+                || block["tool_use_id"]
+                    .as_str()
+                    .is_some_and(|id| read_ids.contains(id))
+            {
                 continue;
             }
             match block.get_mut("content") {
@@ -313,18 +349,10 @@ mod tests {
     use crate::translator::formats;
     use serde_json::json;
 
-    fn long_diff() -> String {
-        let mut lines: Vec<String> = vec![
-            "diff --git a/foo.js b/foo.js".into(),
-            "index abc..def 100644".into(),
-            "--- a/foo.js".into(),
-            "+++ b/foo.js".into(),
-            "@@ -1,3 +1,200 @@".into(),
-        ];
-        for i in 0..200 {
-            lines.push(format!("+added line {i} {}", "x".repeat(20)));
-        }
-        lines.join("\n")
+    fn build_log() -> String {
+        (0..50)
+            .map(|i| format!("   Compiling package-{i} v1.0.0\n"))
+            .collect()
     }
 
     #[test]
@@ -386,7 +414,7 @@ MINE"
 
     #[test]
     fn disabled_returns_none() {
-        let mut body = json!({"messages": [{"role": "tool", "content": long_diff()}]});
+        let mut body = json!({"messages": [{"role": "tool", "content": build_log()}]});
         assert!(compress_messages(&mut body, false).is_none());
     }
 
@@ -398,7 +426,7 @@ MINE"
 
     #[test]
     fn openai_tool_string_is_compressed() {
-        let big = long_diff();
+        let big = build_log();
         let mut body =
             json!({"messages": [{"role": "tool", "tool_call_id": "call_1", "content": big}]});
         let stats = compress_messages(&mut body, true).unwrap();
@@ -407,12 +435,12 @@ MINE"
         assert!(after.len() < big.len());
         assert!(stats.bytes_before > stats.bytes_after);
         assert_eq!(stats.hits[0].shape, "openai-tool");
-        assert_eq!(stats.hits[0].filter, "git-diff");
+        assert_eq!(stats.hits[0].filter, "build-output");
     }
 
     #[test]
     fn claude_string_tool_result_is_compressed() {
-        let big = long_diff();
+        let big = build_log();
         let mut body = json!({"messages": [{"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "toolu_1", "content": big}
         ]}]});
@@ -426,7 +454,7 @@ MINE"
 
     #[test]
     fn claude_array_tool_result_compresses_text_parts() {
-        let big = long_diff();
+        let big = build_log();
         let mut body = json!({"messages": [{"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": "toolu_1",
             "content": [{"type": "text", "text": big}, {"type": "text", "text": "unchanged short"}]
@@ -445,7 +473,7 @@ MINE"
 
     #[test]
     fn is_error_tool_result_is_skipped() {
-        let big = long_diff();
+        let big = build_log();
         let mut body = json!({"messages": [{"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "toolu_1", "content": big, "is_error": true}
         ]}]});
@@ -476,7 +504,7 @@ MINE"
 
     #[test]
     fn responses_function_call_output_string_and_array() {
-        let big = long_diff();
+        let big = build_log();
         let mut body = json!({"input": [
             {"type": "function_call_output", "output": big},
             {"type": "function_call_output", "output": [{"type": "input_text", "text": big}]}

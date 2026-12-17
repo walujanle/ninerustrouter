@@ -17,7 +17,7 @@ futures.workspace = true
 memchr.workspace = true
 hex = "0.4.3"
 indexmap = { workspace = true, features = ["serde"] }
-rand = "0.10.4"
+rand = "0.10.5"
 regex.workspace = true
 reqwest = { workspace = true, default-features = false, features = ["rustls", "http2", "json", "multipart", "socks", "stream", "charset", "gzip", "brotli", "deflate", "zstd", "cookies", "system-proxy", "query", "form"] }
 router-db.workspace = true

@@ -19,6 +19,7 @@ pub struct ConfigSnapshot {
     pub settings: Value,
     pub combos: Vec<Value>,
     pub aliases: Map<String, Value>,
+    pub custom_models: Vec<Value>,
     pub nodes: Vec<Value>,
 }
 
@@ -86,6 +87,7 @@ fn load(db: &Db) -> DbResult<ConfigSnapshot> {
                 _ => Map::new(),
             },
             nodes: nodes::get_provider_nodes(&tx, None)?,
+            custom_models: aliases::get_custom_models(&tx)?,
         };
         tx.commit()?;
         Ok(config)

@@ -405,12 +405,9 @@ fn codex_quick_setup(ctx: &Ctx) {
         term::pause("Press Enter to continue...");
         return;
     };
-    let Some(model) = select_model_from_list(
-        &ctx.api,
-        "Select Codex Model",
-        "cx/claude-sonnet-4-5-20250929",
-        true,
-    ) else {
+    let Some(model) =
+        select_model_from_list(&ctx.api, "Select Codex Model", "cx/gpt-6.3-astra", true)
+    else {
         return;
     };
     let result = ctx.api.apply_cli_tool_settings(

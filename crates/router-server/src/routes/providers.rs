@@ -1057,21 +1057,13 @@ pub async fn test_models(State(state): State<AppState>, Path(id): Path<String>) 
         return ApiError::bad_request("No models configured for this provider").into_response();
     }
 
-    let headers = internal_headers(&state).await;
-    let first = &models[0];
-    // Warm up with the first model so a token refresh lands before the rest.
-    let first_result = router_sse::services::ping::ping_model_by_kind(
-        &format!("{alias}/{}", first.id),
-        &first.kind,
-        &base_url,
-        &headers,
-    )
-    .await;
-    let mut results = vec![model_result(first, first_result)];
-
-    for model in &models[1..] {
+    let mut results = Vec::with_capacity(models.len());
+    // Run in order so the first probe refreshes credentials before the rest.
+    for model in &models {
+        let target = format!("{alias}/{}", model.id);
+        let headers = internal_headers(&state, &target, &model.kind).await;
         let result = router_sse::services::ping::ping_model_by_kind(
-            &format!("{alias}/{}", model.id),
+            &target,
             &model.kind,
             &base_url,
             &headers,

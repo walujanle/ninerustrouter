@@ -1,5 +1,6 @@
 <script lang="ts">
-export const fmt = (n?: number) => new Intl.NumberFormat().format(n || 0);
+const numberFormat = new Intl.NumberFormat();
+export const fmt = (n?: number) => numberFormat.format(n || 0);
 export const fmtCost = (n?: number) => `$${(n || 0).toFixed(2)}`;
 
 export function fmtTime(iso?: string | null): string {

@@ -185,8 +185,9 @@ capped at `MAX_RATE_LIMIT_COOLDOWN_MS` (30 minutes).
 An unclassified client error — a 400/405/406/409/413/422 that matched no
 `ERROR_RULES` entry — answers `should_fallback: false` **and**
 `request_scoped: true`. The credential is fine; this member cannot serve this
-request. The account stays in rotation, and a combo advances to the next member
-instead of aborting.
+request. The account stays in rotation, and a combo advances to the next member.
+Rate-limit classification also recognizes provider-specific quota codes and
+requests or tokens per minute, including quota errors sent with HTTP 413.
 
 `clear_account_error` resets `testStatus`/`lastError` **only when no active locks
 remain**, clears the succeeded model's lock, and drops expired locks. Getting this

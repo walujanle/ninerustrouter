@@ -186,7 +186,14 @@ converting it to a sanitised JSON error.
 
 `build_on_stream_complete` persists the final usage row and logs the done line.
 
+The Codex executor waits through startup metadata and queue heartbeats before
+it commits the SSE response. It can route a startup overload through the retry
+and fallback path. The peek scans up to 256 KiB and stops after four minutes.
+
 ## Non-streaming and forced-SSE-to-JSON
+
+Buffered Responses streams have a 120-second idle deadline per upstream read.
+A timeout returns 504 so the next candidate can serve the request.
 
 `handlers/chat_core/non_streaming.rs` holds hand-written whole-body response converters for Claude /
 Responses → OpenAI, used when no registry entry exists — the registry's response translators
@@ -353,7 +360,9 @@ All fail-open: any error returns `None` and leaves the body untouched, and none 
 hook.
 
 - **RTK** (`rtk/`): compresses `tool_result` content in place. Skips results flagged as errors
-  (`is_error`), so error traces survive.
+  (`is_error`) and file reads identified by their tool calls. Diffs, grep
+  matches and numbered source listings pass through automatic detection.
+  Build progress is compacted in place while diagnostic lines retain their order.
 - **Caveman**: level from `cavemanLevel`; `lite` / `full` / `ultra`.
 - **Ponytail**: level from `ponytailLevel`; `lite` / `full` / `ultra`.
 - **Custom system prompt**: `customPromptEnabled` + `customPrompt`. Independent of the three savers

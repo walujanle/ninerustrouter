@@ -590,10 +590,19 @@ pub async fn build_models_list(
                 model.insert("object".into(), json!("model"));
                 model.insert("owned_by".into(), json!(output_alias));
 
+                let catalog_provider = if is_compatible {
+                    output_alias.as_str()
+                } else {
+                    provider_id
+                };
                 let service_caps = capabilities_from_service_kind(custom_kind.unwrap_or(""));
                 let mut caps = service_caps.or_else(|| {
-                    (kind == LLM_KIND)
-                        .then(|| json!(get_capabilities_for_model(Some(provider_id), &model_id)))
+                    (kind == LLM_KIND).then(|| {
+                        json!(get_capabilities_for_model(
+                            Some(catalog_provider),
+                            &model_id
+                        ))
+                    })
                 });
                 if let Some(caps_value) = caps.take() {
                     model.insert("capabilities".into(), caps_value.clone());
@@ -602,7 +611,8 @@ pub async fn build_models_list(
                             caps_value.get("contextWindow").and_then(Value::as_f64);
                         let mut max_output = caps_value.get("maxOutput").and_then(Value::as_f64);
                         if context_window.is_none() || max_output.is_none() {
-                            let fallback = get_capabilities_for_model(Some(provider_id), &model_id);
+                            let fallback =
+                                get_capabilities_for_model(Some(catalog_provider), &model_id);
                             if context_window.is_none() {
                                 context_window = Some(fallback.context_window as f64);
                             }

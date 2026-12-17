@@ -315,10 +315,12 @@ fn inject_claude_system(body: &mut Value, prompt: &str) {
                 // Insert before the last cache_control block so the cache prefix
                 // is not broken; otherwise append.
                 let last_cache = sys.iter().rposition(|b| b.get("cache_control").is_some());
-                match last_cache {
-                    Some(i) => sys.insert(i, Value::Object(block)),
-                    None => sys.push(Value::Object(block)),
-                }
+                let index = last_cache.unwrap_or(sys.len());
+                let is_identity = sys
+                    .get(index)
+                    .and_then(|b| b["text"].as_str())
+                    .is_some_and(|text| text.starts_with(crate::constants::CLAUDE_SYSTEM_PROMPT));
+                sys.insert(index + usize::from(is_identity), Value::Object(block));
             }
         }
         _ => {

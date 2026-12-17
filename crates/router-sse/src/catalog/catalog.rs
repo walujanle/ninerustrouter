@@ -131,6 +131,15 @@ pub struct Pricing {
     pub reasoning: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_creation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context: Option<LongContextPricing>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct LongContextPricing {
+    pub threshold: f64,
+    #[serde(flatten)]
+    pub rates: Box<Pricing>,
 }
 
 /// `{ pattern, caps }` from `PATTERN_CAPABILITIES`.
@@ -362,6 +371,30 @@ pub fn get_capabilities_for_model(provider: Option<&str>, model: &str) -> Capabi
     caps
 }
 
+/// Declared custom-model capabilities can enable features without changing limits.
+pub fn apply_declared_model_caps(
+    mut caps: Capabilities,
+    models: &[Value],
+    provider: &str,
+    alias: &str,
+    model: &str,
+) -> Capabilities {
+    for entry in models {
+        if entry["id"].as_str() == Some(model)
+            && entry["type"]
+                .as_str()
+                .is_none_or(|kind| matches!(kind, "llm" | "imageToText"))
+            && entry["providerAlias"]
+                .as_str()
+                .is_some_and(|id| id == provider || id == alias)
+        {
+            caps.vision |= entry["caps"]["vision"] == true;
+            caps.reasoning |= entry["caps"]["reasoning"] == true;
+        }
+    }
+    caps
+}
+
 /// `comboSeatLimits(combo, combosByName)`: the smallest window and the smallest
 /// output any seat can promise, expanded through nested combo names with a
 /// cycle guard.
@@ -471,7 +504,7 @@ fn compute_capabilities(provider: Option<&str>, model: &str, use_source: bool) -
         caps.thinking_effort_supported = true;
         caps.vision = !is_commandcode_text_only(model);
         caps.context_window = 1_000_000;
-        caps.max_output = 384_000;
+        caps.max_output = 200_000;
         return caps;
     }
 
@@ -776,6 +809,13 @@ fn resolve_pricing(provider: Option<&str>, model: &str) -> Option<&'static Prici
     if let Some(p) = CATALOG.model_pricing.get(model) {
         return Some(p);
     }
+    if provider == Some("codex")
+        && let Some(p) = base_model
+            .strip_suffix("[1m]")
+            .and_then(|id| CATALOG.model_pricing.get(id))
+    {
+        return Some(p);
+    }
 
     CATALOG
         .pattern_pricing
@@ -924,6 +964,11 @@ pub fn calculate_cost_from_tokens(tokens: &serde_json::Value, pricing: &Pricing)
             num(tokens, "input_tokens")
         }
     };
+    let pricing = pricing
+        .long_context
+        .as_ref()
+        .filter(|tier| input_tokens > tier.threshold)
+        .map_or(pricing, |tier| &tier.rates);
     let cached_tokens = {
         let v = num(tokens, "cached_tokens");
         if v != 0.0 {
@@ -1022,6 +1067,23 @@ mod tests {
     }
 
     #[test]
+    fn codex_astra_variants_route_to_one_upstream_model_and_use_the_right_price() {
+        let models = crate::providers::registry::registry().models_for("cx");
+        for id in ["gpt-6.3-astra", "gpt-6.3-astra[1m]"] {
+            assert!(models.iter().any(|model| model.id == id));
+            assert_eq!(
+                crate::providers::lookup::model_upstream_id("cx", id),
+                "gpt-6.3-astra"
+            );
+            let pricing = get_pricing_for_model(Some("codex"), id).unwrap();
+            let standard = calculate_cost_from_tokens(&json!({"input_tokens": 272_000}), pricing);
+            let long = calculate_cost_from_tokens(&json!({"input_tokens": 300_000}), pricing);
+            assert!((standard - 2.176).abs() < 1e-9);
+            assert!((long - 4.8).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn commandcode_ignores_the_family_patterns() {
         // A deepseek-v4 id would normally resolve to thinkingFormat "deepseek";
         // on the commandcode wire it must stay "commandcode".
@@ -1036,7 +1098,7 @@ mod tests {
         let caps = get_capabilities_for_model(Some("commandcode"), "some/new-model");
         assert!(caps.vision);
         assert_eq!(caps.context_window, 1_000_000);
-        assert_eq!(caps.max_output, 384_000);
+        assert_eq!(caps.max_output, 200_000);
     }
 
     #[test]
@@ -1100,7 +1162,9 @@ mod tests {
     #[test]
     fn catalog_parses_with_the_expected_shape() {
         assert_eq!(CATALOG.model_capabilities.len(), 65);
-        assert_eq!(CATALOG.pattern_capabilities.len(), 102);
+        let caps = get_capabilities_for_model(None, "glm-5-4");
+        assert!(caps.vision && caps.pdf && caps.video_input);
+        assert_eq!(caps.context_window, 1_000_000);
         // `qoder-cn` left with the provider; the dump filters the
         // provider-keyed tables against the kept id set.
         assert!(!CATALOG.provider_capabilities.contains_key("qoder-cn"));

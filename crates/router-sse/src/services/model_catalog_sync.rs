@@ -36,7 +36,7 @@ const STARTUP_DELAY_MS: Duration = Duration::from_secs(60);
 /// `RETRY_DELAY_MS`.
 const RETRY_DELAY_MS: Duration = Duration::from_secs(30 * 60);
 /// `CATALOG_VERSION` — bumped when the file schema changes.
-pub const CATALOG_VERSION: i64 = 2;
+pub const CATALOG_VERSION: i64 = 3;
 /// `LIMIT_TOLERANCE`.
 const LIMIT_TOLERANCE: f64 = 0.1;
 
@@ -331,16 +331,36 @@ fn build(catalog: &Catalog, entries: &[Entry]) -> (Map<String, Value>, Map<Strin
         }
     }
 
+    let registry_ids: std::collections::HashSet<_> = entries
+        .iter()
+        .map(|entry| entry.provider.as_str())
+        .collect();
+    let mut providers: Map<String, Value> = Map::new();
     let mut by_provider = HashMap::new();
     let mut models: Map<String, Value> = Map::new();
     for (provider_id, entries) in catalog {
         let fallback = vec![provider_id.clone()];
         let locals = local_ids.get(provider_id).unwrap_or(&fallback);
         let mut models_by_id = HashMap::new();
+        let mut gateway_limits = Map::new();
         let mut seen = std::collections::HashSet::new();
         for (model_id, model) in entries {
             let id = base_id(model_id);
             models_by_id.insert(id.clone(), model);
+            if !registry_ids.contains(provider_id.as_str()) {
+                let mut limits = Map::new();
+                for (input, output) in [("context", "contextWindow"), ("output", "maxOutput")] {
+                    if let Some(tokens) = model.limit[input].as_i64().filter(|tokens| *tokens > 0) {
+                        limits.insert(output.into(), json!(tokens));
+                    }
+                }
+                if !limits.is_empty() {
+                    gateway_limits.insert(model_id.clone(), Value::Object(limits.clone()));
+                    gateway_limits
+                        .entry(id.clone())
+                        .or_insert(Value::Object(limits));
+                }
+            }
             if !seen.insert(id.clone()) {
                 continue;
             }
@@ -362,10 +382,12 @@ fn build(catalog: &Catalog, entries: &[Entry]) -> (Map<String, Value>, Map<Strin
                 }
             }
         }
+        if !gateway_limits.is_empty() {
+            providers.insert(provider_id.clone(), Value::Object(gateway_limits));
+        }
         by_provider.insert(provider_id.as_str(), models_by_id);
     }
 
-    let mut providers: Map<String, Value> = Map::new();
     for e in entries {
         let alias = provider_alias(&e.provider);
         let upstream = if catalog.contains_key(&e.provider) {
