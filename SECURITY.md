@@ -10,7 +10,9 @@ Only the latest release is supported.
 ## Deployment checklist
 
 - Keep the default `127.0.0.1:20129` listener unless another host needs access.
-  `-H` or `--host` overrides `HOSTNAME`. Binding `0.0.0.0` exposes every IPv4 interface.
+  `-H` or `--host` takes a local IP or interface name and overrides `HOSTNAME`.
+  A name selects one address at startup. Firewall rules still control which
+  networks can reach that address. Binding `0.0.0.0` exposes every IPv4 interface.
 - Set a unique `INITIAL_PASSWORD` before first use or change the password
   locally in **Profile**. The local default is public. Any process on the
   host may be able to use it. Keep local login and API key checks enabled.

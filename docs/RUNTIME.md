@@ -268,7 +268,7 @@ The SQLite driver is compiled in, so there is no native runtime to self-heal at 
 ### CLI data backups
 
 Run `ninerustrouter backup` and press Enter or type `y` at the `[Y/n]` prompt.
-On Linux and macOS, the `nrr` launcher shortcut also accepts `nrr backup`.
+If you use the separate Termux shortcut, `nrr backup` runs the same command.
 Typing `n` or closing input cancels the backup. The command reads the existing
 database directly and works while the server is running or stopped.
 It creates the destination directories and prints the path to a timestamped
@@ -306,19 +306,38 @@ client in `executors/http.rs`.
 
 ### Port and host overrides
 
-`serve` and `start` take `-p/--port` and `-H/--host`. `stop` takes only the
-port. Flags override `PORT` and `HOSTNAME`. The default is `127.0.0.1:20129`.
-An exported machine name in `HOSTNAME` is ignored unless it parses as a
-numeric bind address. Use `--host 0.0.0.0` only on a protected network.
-See [security](../SECURITY.md) before allowing remote clients.
+`serve` and `start` accept `-p/--port` and `-H/--host`. Without a subcommand,
+`ninerustrouter --host wlan0 -p 20128` runs `start`, including its port-holder
+shutdown behavior. Use `serve` to leave an occupied port alone. `stop` takes
+only the port. Flags override `PORT` and `HOSTNAME`. The default is
+`127.0.0.1:20129`. Only numeric IP addresses in `HOSTNAME` are used, because
+many shells export the machine name there.
 
-The flag has to reach more than the bind. Two routes build a loopback URL back into this same
-server — `POST /api/models/test` (`routes/models_test.rs`) and `POST /api/providers/{id}/test-models`
-(`routes/providers.rs`) — and they read the port from the environment via `state::resolve_port()`.
-`apply_overrides` in the binary pushes the flag into `PORT`/`HOSTNAME` once at startup, before any
-thread exists, so those self-referential URLs follow the flag too. A port the flag never reaches
-would leave them pointing at 20129 while the listener sits elsewhere, and the probe would fail with
-connection-refused instead of a real result.
+1. Run `ninerustrouter interfaces` to see names and addresses visible to the
+   process. Quote names with spaces. Windows also accepts ASCII case changes.
+2. Check a choice with `ninerustrouter resolve-host "Wi-Fi"`. It verifies
+   the IP on a temporary port. A missing interface or unusable address fails
+   before `start` stops a port holder. There is no DNS lookup or automatic
+   fallback to every interface.
+3. Run `ninerustrouter serve --host wlan0`, using your chosen name. The first
+   address listed for that interface wins. Regular IPv4 comes first, followed
+   by IPv6 and then link-local IPv4. Ties use the lowest numeric address.
+   Link-local IPv6 is skipped because browser URLs need a zone identifier.
+   Use a specific IP to choose another address. Bare `::1` and `[::1]` both
+   work. Bracket IPv6 in URLs, for example `http://[::1]:20129/dashboard`.
+
+Names are resolved once per process. Restart when a VPN reconnects or an
+address changes. On Android, if the OS hides an interface from Termux, pass
+its local IP explicitly. Binding selects an address and does not limit
+incoming traffic by physical device. See [security](../SECURITY.md) before
+allowing network access. Provider OAuth callbacks registered to localhost
+still need a reachable loopback listener during sign-in.
+
+The launcher, terminal UI and internal model tests use the listener address.
+Wildcard binds use the corresponding loopback address for these requests.
+The server takes the actual port from its listener. It does not rewrite
+process environment variables. Internal clients carrying the CLI token
+bypass proxies and refuse redirects.
 
 `DEFAULT_MITM_ROUTER_BASE` in `router-db` stays `http://localhost:20128`. It is a stored-settings
 parity value, not a live bind address, so it is not moved to the 20129 default.

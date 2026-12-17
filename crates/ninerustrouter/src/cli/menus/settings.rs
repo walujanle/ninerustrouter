@@ -24,8 +24,8 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
             colors::YELLOW
         };
         format!(
-            "  Endpoint: http://localhost:{}/v1\n  RTK:      {}{}{} {}(Token Saver){}\n  Auth:     {auth_color}{}{} {}(login mode){}",
-            ctx.port,
+            "  Endpoint: {}\n  RTK:      {}{}{} {}(Token Saver){}\n  Auth:     {auth_color}{}{} {}(login mode){}",
+            ctx.api.endpoint(),
             if rtk_on { colors::GREEN } else { colors::RED },
             if rtk_on { "ON" } else { "OFF" },
             colors::RESET,

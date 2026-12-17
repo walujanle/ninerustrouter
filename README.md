@@ -36,6 +36,10 @@ TLS reverse proxy and follow the [security checklist](SECURITY.md).
 |---|---|
 | `ninerustrouter serve` | Run in the foreground. An occupied port causes startup to fail. |
 | `ninerustrouter serve --port 8080` | Choose another port. |
+| `ninerustrouter interfaces` | List interface names and IP addresses. |
+| `ninerustrouter resolve-host wlan0` | Check the local address without starting the gateway. |
+| `ninerustrouter serve --host wlan0` | Bind in the foreground to the selected interface's current address. |
+| `ninerustrouter --host "Wi-Fi"` | Run `start` with a Windows adapter name. |
 | `ninerustrouter start` | Stop the port holder, start the gateway and supervise restarts. Also the default with no command. |
 | `ninerustrouter stop` | Stop the process holding the selected port. |
 | `ninerustrouter backup` | Prompt to save a JSON configuration backup. |
@@ -43,6 +47,12 @@ TLS reverse proxy and follow the [security checklist](SECURITY.md).
 
 **Check port ownership before using `start` or `stop`.** These commands can
 terminate unrelated processes. Use `serve` when a service manager handles restarts.
+
+Use the exact name printed by `interfaces`, such as `wlan0`, `swlan0` or
+`tun0` on Android or Linux, `en0` on macOS, or `"Ethernet 2"` on Windows.
+You can also pass a local IPv4 or IPv6 address, such as `--host 192.168.1.20`
+or `--host ::1`. Use the selected IP in the dashboard URL. Restart after
+an address change. See [address selection](docs/RUNTIME.md#port-and-host-overrides).
 
 ## Data and recovery
 

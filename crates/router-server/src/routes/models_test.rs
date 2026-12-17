@@ -1,7 +1,7 @@
 //! `POST /api/models/test` — probe one model through this server's own `/v1`
 //! surface.
 //!
-//! The probe calls back into the running server over loopback with the caller's
+//! The probe calls back into the running server at its bound address with the caller's
 //! API key and the CLI token, so the request goes through the full pipeline
 //! (executor, translator, credentials) exactly as a client would.
 
@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-/// Prefer a key that permits the request through the loopback route.
+/// Prefer a key that permits the request through the local route.
 pub(crate) async fn internal_headers(
     state: &AppState,
     model: &str,
@@ -84,7 +84,7 @@ pub async fn test(
     };
     let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("llm");
 
-    let base = format!("http://127.0.0.1:{}", crate::state::resolve_port());
+    let base = format!("http://{}", state.local_addr);
     let headers = internal_headers(&state, model, kind).await;
     let result = router_sse::services::ping::ping_model_by_kind(model, kind, &base, &headers).await;
     Json(result).into_response()

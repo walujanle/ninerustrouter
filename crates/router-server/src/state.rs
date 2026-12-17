@@ -5,6 +5,7 @@
 //! what the handlers need: the DB pool, the resolved paths, the JWT signer, the
 //! login limiter, and the CLI-token cache.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use router_db::{Db, Paths};
@@ -19,6 +20,8 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
+    /// Destination for authenticated requests back to this listener.
+    pub(crate) local_addr: SocketAddr,
     pub paths: Arc<Paths>,
     pub session: Arc<Session>,
     pub limiter: Arc<Limiter>,
@@ -32,6 +35,7 @@ impl AppState {
         let session = Session::load(&paths)?;
         Ok(Self {
             db,
+            local_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, resolve_port())),
             paths: Arc::new(paths),
             session: Arc::new(session),
             limiter: Arc::new(Limiter::new()),
@@ -114,19 +118,58 @@ pub fn resolve_port() -> u16 {
         .unwrap_or(20129)
 }
 
-/// `process.env.HOSTNAME || "127.0.0.1"`.
-pub fn resolve_host() -> String {
-    // Some shells export the machine name as HOSTNAME. Only socket
-    // addresses are valid bind overrides.
+/// Accept bare IP literals and the bracketed IPv6 form used in URLs.
+pub fn parse_ip(value: &str) -> Option<IpAddr> {
+    value.parse().ok().or_else(|| {
+        value
+            .strip_prefix('[')?
+            .strip_suffix(']')?
+            .parse::<Ipv6Addr>()
+            .ok()
+            .map(IpAddr::V6)
+    })
+}
+
+/// Shells commonly export the machine name here. Only explicit CLI flags
+/// may select an interface by name.
+pub fn resolve_host() -> IpAddr {
     std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| format!("{s}:0").parse::<std::net::SocketAddr>().is_ok())
-        .unwrap_or_else(|| "127.0.0.1".to_string())
+        .and_then(|s| parse_ip(&s))
+        .unwrap_or(Ipv4Addr::LOCALHOST.into())
+}
+
+/// Wildcard listeners are reachable locally on the same family's loopback.
+pub fn local_destination(mut addr: SocketAddr) -> SocketAddr {
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => addr.set_ip(Ipv4Addr::LOCALHOST.into()),
+        IpAddr::V6(ip) if ip.is_unspecified() => addr.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => {}
+    }
+    addr
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_requests_follow_the_listener_and_preserve_the_port() {
+        for (bind, expected) in [
+            ("0.0.0.0:8181", "127.0.0.1:8181"),
+            ("[::]:8181", "[::1]:8181"),
+            ("192.0.2.3:8181", "192.0.2.3:8181"),
+            ("[2001:db8::1]:8181", "[2001:db8::1]:8181"),
+        ] {
+            assert_eq!(
+                local_destination(bind.parse().unwrap()).to_string(),
+                expected
+            );
+        }
+        for invalid in ["wlan0", "localhost", "127.0.0.1:80", "[127.0.0.1]", ""] {
+            assert!(parse_ip(invalid).is_none());
+        }
+    }
 
     #[test]
     fn port_defaults_to_20129() {
@@ -140,7 +183,7 @@ mod tests {
     #[test]
     fn host_defaults_to_loopback() {
         if std::env::var("HOSTNAME").is_err() {
-            assert_eq!(resolve_host(), "127.0.0.1");
+            assert_eq!(resolve_host(), Ipv4Addr::LOCALHOST);
         }
     }
 }

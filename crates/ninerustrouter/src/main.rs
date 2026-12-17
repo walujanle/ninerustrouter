@@ -9,6 +9,7 @@
 
 mod backup;
 mod cli;
+mod host;
 mod launcher;
 mod mem_report;
 
@@ -16,9 +17,9 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use router_db::{Db, Paths};
-use router_server::state::{AppState, resolve_host, resolve_port};
+use router_server::state::{AppState, local_destination, resolve_port};
 
 /// mimalloc returns freed pages to the OS instead of holding them in per-thread
 /// arenas, which keeps the Rust heap from ratcheting up under a burst. It backs
@@ -69,33 +70,36 @@ fn server_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 #[command(
     name = "ninerustrouter",
     version,
+    args_conflicts_with_subcommands = true,
     about = "Local AI routing gateway plus dashboard, on the shared SQLite database"
 )]
 struct Cli {
+    #[command(flatten)]
+    listen: ListenArgs,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(Args)]
+struct ListenArgs {
+    /// Port to run the server (default: 20129).
+    #[arg(short, long)]
+    port: Option<u16>,
+    /// Local IP or interface name, e.g. wlan0, en0 or "Wi-Fi" (default: 127.0.0.1).
+    #[arg(short = 'H', long)]
+    host: Option<String>,
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// Run in the foreground until interrupted.
-    Serve {
-        /// Port to run the server (default: 20129).
-        #[arg(short, long)]
-        port: Option<u16>,
-        /// Host to bind (default: 127.0.0.1).
-        #[arg(short = 'H', long)]
-        host: Option<String>,
-    },
-    /// Kill whatever holds the port, then run, restarting on crash.
-    Start {
-        /// Port to run the server (default: 20129).
-        #[arg(short, long)]
-        port: Option<u16>,
-        /// Host to bind (default: 127.0.0.1).
-        #[arg(short = 'H', long)]
-        host: Option<String>,
-    },
+    Serve(ListenArgs),
+    /// Kill whatever holds the port, then run, restarting on crash (default).
+    Start(ListenArgs),
+    /// List local interface names and addresses, preferred address first.
+    Interfaces,
+    /// Print the selected local IP without starting the server.
+    ResolveHost { host: Option<String> },
     /// Kill the process holding the port.
     Stop {
         /// Port the server runs on (default: 20129).
@@ -126,44 +130,41 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
-    match cli.command.unwrap_or(Command::Start {
-        port: None,
-        host: None,
-    }) {
-        Command::Serve { port, host } => {
-            apply_overrides(port, host.clone());
-            mem_report::spawn_if_enabled();
-            let runtime = server_runtime()?;
-            runtime.block_on(serve_once(port, host))
+    match cli.command.unwrap_or(Command::Start(cli.listen)) {
+        Command::Interfaces => host::list(),
+        Command::ResolveHost { host } => {
+            println!("{}", host::checked(host.as_deref())?);
+            Ok(())
         }
-        Command::Start { port, host } => {
-            let port = port.unwrap_or_else(resolve_port);
-            apply_overrides(Some(port), host.clone());
+        Command::Serve(args) => {
+            let ip = host::resolve(args.host.as_deref())?;
+            let addr = SocketAddr::new(ip, args.port.unwrap_or_else(resolve_port));
+            mem_report::spawn_if_enabled();
+            server_runtime()?.block_on(serve_once(addr))
+        }
+        Command::Start(args) => {
+            let ip = host::checked(args.host.as_deref())?;
+            let port = args.port.unwrap_or_else(resolve_port);
+            anyhow::ensure!(port != 0, "start requires a nonzero port");
+            let addr = SocketAddr::new(ip, port);
+            let local = local_destination(addr);
             mem_report::spawn_if_enabled();
             launcher::kill_port_holder(port);
 
-            // The server owns its own thread so the main thread can drive the
-            // interface menu and keep the terminal.
-            let server = std::thread::spawn({
-                let host = host.clone();
-                move || {
-                    launcher::supervise(move || {
-                        let runtime = server_runtime()?;
-                        runtime.block_on(serve_once(Some(port), host.clone()))
-                    })
-                }
+            let server = std::thread::spawn(move || {
+                launcher::supervise(|| server_runtime()?.block_on(serve_once(addr)))
             });
 
             if !cli::term::interactive() {
                 return server.join().unwrap_or(Ok(()));
             }
 
-            wait_ready(port);
+            wait_ready(local)?;
             let token = cli_token()?;
             loop {
-                match cli::interface::choose(port, router_server::APP_VERSION) {
-                    cli::interface::Interface::Web => cli::interface::open_dashboard(port),
-                    cli::interface::Interface::Terminal => cli::tui::start(port, token.clone())?,
+                match cli::interface::choose(local, router_server::APP_VERSION) {
+                    cli::interface::Interface::Web => cli::interface::open_dashboard(local),
+                    cli::interface::Interface::Terminal => cli::tui::start(local, token.clone())?,
                     // The server lives on a thread inside this process, so a
                     // normal return would leave it running; the launcher's Exit
                     // ends the process.
@@ -189,29 +190,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
 }
 
-/// Push the CLI overrides into `PORT`/`HOSTNAME` so code that resolves them
-/// from the environment follows the flag too.
-///
-/// The bind already uses the threaded value, but `router-server` reads the port
-/// back out of the environment in two places that build a loopback URL for
-/// itself (`/api/models/test`, `/api/providers/{id}/test-models`). Setting the
-/// environment once, before any thread starts, is what makes `--port 20128`
-/// mean 20128 everywhere.
-fn apply_overrides(port: Option<u16>, host: Option<String>) {
-    // SAFETY: called on the main thread before the server thread or the tokio
-    // runtime exists, so no other thread can be reading the environment
-    // concurrently. The edition-2024 `set_var` soundness requirement is that
-    // no other thread is calling `getenv` at the same time.
-    unsafe {
-        if let Some(port) = port {
-            std::env::set_var("PORT", port.to_string());
-        }
-        if let Some(host) = host {
-            std::env::set_var("HOSTNAME", host);
-        }
-    }
-}
-
 /// The `x-9r-cli-token` the TUI sends: the machine id under the CLI salt, the
 /// same value `AppState::cli_token()` hands the guard. Derived in-process, so
 /// the terminal UI never has to log in.
@@ -225,14 +203,15 @@ fn cli_token() -> anyhow::Result<String> {
 }
 
 /// Poll until the server accepts a TCP connection, or `timeout` elapses.
-fn wait_ready(port: u16) {
+fn wait_ready(addr: SocketAddr) -> anyhow::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return;
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok() {
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+    anyhow::bail!("server did not start on {addr} within 15 seconds")
 }
 
 /// Open the shared database, migrate, and serve.
@@ -241,7 +220,7 @@ fn wait_ready(port: u16) {
 /// be ready and migrated before any scheduler starts, because the schedulers
 /// read connections the moment they come up. The checkpoint timer is here
 /// because it is pure DB hygiene.
-async fn serve_once(port: Option<u16>, host: Option<String>) -> anyhow::Result<()> {
+async fn serve_once(addr: SocketAddr) -> anyhow::Result<()> {
     let paths = Paths::from_env();
     paths.ensure_dirs()?;
 
@@ -275,12 +254,6 @@ async fn serve_once(port: Option<u16>, host: Option<String>) -> anyhow::Result<(
     // The three schedulers, started once the DB is ready and before the
     // listener binds (`docs/RUNTIME.md`, startup order).
     router_server::services::schedulers::start_all(state.clone()).await;
-
-    let port = port.unwrap_or_else(resolve_port);
-    let host = host.unwrap_or_else(resolve_host);
-    let addr: SocketAddr = format!("{host}:{port}")
-        .parse()
-        .map_err(|e| anyhow::anyhow!("invalid bind address {host}:{port}: {e}"))?;
 
     router_server::serve(state, addr).await?;
     Ok(())
@@ -316,20 +289,24 @@ fn init_tracing() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use router_server::state::{resolve_host, resolve_port};
 
-    /// The whole point of `apply_overrides`: after it runs, the env-only
-    /// resolvers the server uses for its self-referential URLs report the flag
-    /// value, not the default. Lives in this test binary, so the env mutation
-    /// cannot race the router-server crate's own tests.
     #[test]
-    fn overrides_reach_the_env_resolvers() {
-        apply_overrides(Some(20128), Some("127.0.0.1".to_string()));
-        assert_eq!(resolve_port(), 20128);
-        assert_eq!(resolve_host(), "127.0.0.1");
-
-        // A `None` leaves the resolved value alone (serve with no flag).
-        apply_overrides(None, None);
-        assert_eq!(resolve_port(), 20128);
+    fn host_and_port_are_available_on_both_commands_and_default_start() {
+        for args in [
+            vec!["nrr", "--host", "Wi-Fi 2", "-p", "20128"],
+            vec!["nrr", "start", "-H", "Wi-Fi 2", "--port=20128"],
+            vec!["nrr", "serve", "--host=Wi-Fi 2", "-p", "20128"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let listen = match cli.command {
+                Some(Command::Serve(options) | Command::Start(options)) => options,
+                None => cli.listen,
+                _ => panic!("expected a listener"),
+            };
+            assert_eq!(listen.host.as_deref(), Some("Wi-Fi 2"));
+            assert_eq!(listen.port, Some(20128));
+        }
+        assert!(Cli::try_parse_from(["nrr", "--host"]).is_err());
+        assert!(Cli::try_parse_from(["nrr", "--host", "wlan0", "stop"]).is_err());
     }
 }

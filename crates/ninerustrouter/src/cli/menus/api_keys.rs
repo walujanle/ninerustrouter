@@ -8,7 +8,7 @@ use crate::cli::term::{self, StatusKind};
 use crate::cli::{Ctx, copy_to_clipboard, format_date, mask_key};
 
 pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
-    let endpoint = format!("http://localhost:{}/v1", ctx.port);
+    let endpoint = ctx.api.endpoint();
 
     let on_select = |key: &Value| show_key_actions(ctx, key, breadcrumb);
     let create = || handle_create_key(ctx);
@@ -62,7 +62,7 @@ fn show_key_actions(ctx: &Ctx, key: &Value, breadcrumb: &[String]) {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let endpoint = format!("http://localhost:{}/v1", ctx.port);
+    let endpoint = ctx.api.endpoint();
 
     let copy = |_: &Value| {
         handle_copy_key(key);

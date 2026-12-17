@@ -8,12 +8,12 @@ use super::menu::{self, Entry};
 use super::menus;
 use super::{Ctx, colors};
 
-/// Start the terminal UI against a running server on `port`, using `token` for
+/// Start the terminal UI against a running server at `addr`, using `token` for
 /// the CLI header.
-pub fn start(port: u16, token: String) -> anyhow::Result<()> {
+pub fn start(addr: std::net::SocketAddr, token: String) -> anyhow::Result<()> {
     let ctx = Ctx {
-        api: super::api::Api::new(port, token)?,
-        port,
+        api: super::api::Api::new(addr, token)?,
+        port: addr.port(),
     };
     // A shared borrow, so every row's closure captures a `Copy` of the
     // borrow rather than moving the context.
@@ -99,7 +99,7 @@ fn render_header(ctx: &Ctx) -> String {
         Vec::new()
     };
 
-    let mut lines = vec![format!("Endpoint: http://localhost:{}/v1", ctx.port)];
+    let mut lines = vec![format!("Endpoint: {}", ctx.api.endpoint())];
     if keys.is_empty() {
         lines.push(format!(
             "Key:      {}No API keys yet{}",

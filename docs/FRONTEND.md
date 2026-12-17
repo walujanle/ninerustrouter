@@ -152,7 +152,7 @@ section here before a provider can use it.
 
 Model capabilities (vision / reasoning / context window) come from a separate `GET /api/models` fetch shared by every `useModelCaps` instance (`src/hooks/useModelCaps.ts`). Custom models change at runtime, so that fetch drops its cache and refetches on the `customModelChanged` event.
 
-`liveAppPort()` in `src/constants/config.ts` returns `window.location.port` and falls back to `UPDATER_CONFIG.appPort` (20129) only where there is no browser. Any code that builds a URL back into the running server must use it — `BaseUrlSelect.vue` and `cliEndpointPresets.ts` for the "local" endpoint preset, and the media combo curl snippet, which builds from `window.location.origin`.
+`BaseUrlSelect.vue` and `cliEndpointPresets.ts` use `localEndpoint()` in `src/constants/config.ts`. A dashboard opened at a numeric IPv4 or IPv6 address uses that origin. For DNS names the local preset uses `127.0.0.1` and the page port, defaulting to 20129. `cliEndpointMatch.ts` checks the parsed loopback host or the current dashboard origin.
 
 ## Branding and functional identifiers
 

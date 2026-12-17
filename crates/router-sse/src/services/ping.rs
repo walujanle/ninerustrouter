@@ -93,6 +93,8 @@ pub async fn ping_model_by_kind(
 ) -> Value {
     let started = Instant::now();
     let Ok(client) = tls_builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
         .build()
     else {

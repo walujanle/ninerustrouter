@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import { liveAppPort } from "@/constants/config";
+import { localEndpoint } from "@/constants/config";
 import {
 	deletePreset,
 	readPresets,
@@ -49,7 +49,7 @@ function buildOptions(): Option[] {
 	const withV1 = props.withV1;
 	const wrap = (url: string) => (withV1 ? ensureV1(url) : (url || "").replace(/\/+$/, ""));
 	if (!props.requiresExternalUrl) {
-		const localUrl = wrap(`http://127.0.0.1:${liveAppPort()}`);
+		const localUrl = wrap(localEndpoint());
 		opts.push({ value: "local", label: localUrl, url: localUrl });
 	}
 	savedPresets.value.forEach((p) => {

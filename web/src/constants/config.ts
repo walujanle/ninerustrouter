@@ -13,17 +13,15 @@ export const UPDATER_CONFIG = {
 	appPort: 20129,
 };
 
-// The port the dashboard is actually served on. `appPort` is the build-time
-// default, but the server can be started on another port (`ninerustrouter start
-// --port N`), so anything that builds a local endpoint for the running server
-// must read the live port from the page origin and only fall back to the
-// default when there is no browser (SSR/build).
-export function liveAppPort(): number {
-	if (typeof window !== "undefined" && window.location.port) {
-		const parsed = Number(window.location.port);
-		if (Number.isInteger(parsed) && parsed > 0) return parsed;
-	}
-	return UPDATER_CONFIG.appPort;
+// Follow numeric listener addresses, including bracketed IPv6. Keep a
+// reverse proxy's DNS name out of locally generated tool configurations.
+export function localEndpoint(): string {
+	if (typeof window === "undefined")
+		return `http://127.0.0.1:${UPDATER_CONFIG.appPort}`;
+	const { hostname, origin, port } = window.location;
+	if (hostname.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(hostname))
+		return origin;
+	return `http://127.0.0.1:${port || UPDATER_CONFIG.appPort}`;
 }
 
 // Theme configuration

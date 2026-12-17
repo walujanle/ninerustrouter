@@ -52,16 +52,22 @@ pub struct Api {
 }
 
 impl Api {
-    /// Build a client for `http://localhost:{port}`, sending `token`.
-    pub fn new(port: u16, token: String) -> anyhow::Result<Self> {
+    /// Keep the CLI token on direct requests to this instance.
+    pub fn new(addr: std::net::SocketAddr, token: String) -> anyhow::Result<Self> {
         let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {
             client,
-            base: format!("http://localhost:{port}"),
+            base: format!("http://{addr}"),
             token,
         })
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("{}/v1", self.base)
     }
 
     /// Never returns `Err`: a transport failure is a `success: false` result

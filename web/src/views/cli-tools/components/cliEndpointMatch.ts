@@ -1,9 +1,13 @@
-// Match a configured CLI base URL against the known endpoints. Only a local
-// endpoint counts as "configured".
-const stripTrailingSlash = (s: string) => (s || "").replace(/\/+$/, "");
-
+// Compare parsed hosts so a hostname containing "localhost" cannot match.
 export function matchKnownEndpoint(currentUrl: string): boolean {
-	if (!currentUrl) return false;
-	const url = stripTrailingSlash(currentUrl);
-	return /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(url);
+	try {
+		const { protocol, hostname, origin } = new URL(currentUrl);
+		if (protocol !== "http:" && protocol !== "https:") return false;
+		return (
+			["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(hostname) ||
+			(typeof window !== "undefined" && origin === window.location.origin)
+		);
+	} catch {
+		return false;
+	}
 }

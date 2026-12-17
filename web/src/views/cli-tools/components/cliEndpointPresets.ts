@@ -1,4 +1,4 @@
-import { liveAppPort } from "@/constants/config";
+import { localEndpoint } from "@/constants/config";
 
 // Browser-local preset stores (endpoints, API keys) shared by every CLI tool card
 function createStore<T extends { name: string }>({
@@ -110,7 +110,7 @@ export function rememberEndpoint(baseUrl: string): string | null {
 	const url = stripSlash(baseUrl);
 	if (!url) return null;
 
-	const builtIns = [`http://127.0.0.1:${liveAppPort()}`].flatMap((u) => [
+	const builtIns = [localEndpoint()].flatMap((u) => [
 		stripSlash(u),
 		`${stripSlash(u)}/v1`,
 	]);

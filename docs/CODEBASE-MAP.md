@@ -385,7 +385,8 @@ Keys, Combos, CLI Tools, Settings) over the same HTTP API the dashboard uses.
 
 | File | Purpose | Key symbols |
 |---|---|---|
-| `src/main.rs` | Binary entry point and clap CLI; owns runtime sizing, env overrides, tracing capture. | `Command`, `serve`, `start`, `stop`, `server_runtime`, `apply_overrides`, `wait_ready`, `init_tracing` |
+| `src/main.rs` | Binary entry point, CLI, runtime sizing and tracing capture. | `Command`, `ListenArgs`, `server_runtime`, `serve_once`, `wait_ready`, `init_tracing` |
+| `src/host.rs` | Local interface discovery and address selection. | `list`, `resolve`, `checked` |
 | `src/backup.rs` | Save a JSON configuration snapshot from the existing SQLite database. | `run`, `save_backup` |
 | `src/launcher.rs` | Startup/stop behaviours: platform-specific port-holder kill and crash-restart supervision. | `kill_port_holder`, `supervise`, `RESTART_ATTEMPTS`, `pids_listening_on`, `pids_from_netstat` |
 | `src/mem_report.rs` | Env-gated resident-memory sampler (`NINERUSTROUTER_MEM_REPORT=1`), diagnostic only. | `spawn_if_enabled`, `sample`, `SAMPLE_INTERVAL` |

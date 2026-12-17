@@ -5,6 +5,20 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-12-17
+
+### Added
+
+- Bind to a network interface or IP address with `ninerustrouter --host wlan0`,
+  `start --host` or `serve --host`. Both bare and bracketed IPv6 addresses work.
+  Use `ninerustrouter interfaces` to find names and `resolve-host NAME` to
+  check the chosen address before starting.
+
+### Fixed
+
+- The launcher, terminal UI and model tests now connect to the selected
+  address. Unknown interfaces fail before the launcher stops a port holder.
+
 ## [0.1.16] - 2026-12-17
 
 ### Security

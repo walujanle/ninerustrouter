@@ -1272,6 +1272,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1606,13 +1616,14 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "ninerustrouter"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "clap",
  "crossterm",
  "dirs",
  "dotenvy",
+ "if-addrs",
  "jiff",
  "mimalloc",
  "reqwest",
@@ -2016,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "router-db"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "dirs",
  "filetime",
@@ -2037,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "router-server"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-stream",
  "axum",
@@ -2075,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "router-sse"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-stream",
  "async-trait",

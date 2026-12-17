@@ -20,11 +20,6 @@ const CLAUDE_MODEL_TYPES: [(&str, &str, &str); 3] = [
     ("Haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL", ""),
 ];
 
-/// `getEndpoint(port)`: tunnel is dropped, so this is the local endpoint.
-fn endpoint(ctx: &Ctx) -> String {
-    format!("http://localhost:{}/v1", ctx.port)
-}
-
 pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
     let claude = {
         let mut crumb = breadcrumb.to_vec();
@@ -59,7 +54,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
 
     let header = format!(
         "Configure CLI tools to use NineRustRouter\nEndpoint: {}",
-        endpoint(ctx)
+        ctx.api.endpoint()
     );
     menu::show_menu_with_back(
         "🔧 CLI Tools",
@@ -217,7 +212,7 @@ fn claude_quick_setup(ctx: &Ctx) {
         return;
     };
     let mut env = json!({
-        "ANTHROPIC_BASE_URL": endpoint(ctx),
+        "ANTHROPIC_BASE_URL": ctx.api.endpoint(),
         "ANTHROPIC_AUTH_TOKEN": api_key,
         "API_TIMEOUT_MS": "600000",
     });
@@ -255,7 +250,7 @@ fn claude_select_model(ctx: &Ctx, index: usize) {
         .and_then(|e| e.get("ANTHROPIC_BASE_URL"))
         .is_some();
     if !configured {
-        env["ANTHROPIC_BASE_URL"] = json!(endpoint(ctx));
+        env["ANTHROPIC_BASE_URL"] = json!(ctx.api.endpoint());
         env["API_TIMEOUT_MS"] = json!("600000");
         if let Some(api_key) = first_api_key(&ctx.api) {
             env["ANTHROPIC_AUTH_TOKEN"] = json!(api_key);
@@ -412,7 +407,7 @@ fn codex_quick_setup(ctx: &Ctx) {
     };
     let result = ctx.api.apply_cli_tool_settings(
         "codex",
-        &json!({ "baseUrl": endpoint(ctx), "apiKey": api_key, "model": model }),
+        &json!({ "baseUrl": ctx.api.endpoint(), "apiKey": api_key, "model": model }),
     );
     if result.success {
         term::show_status("Codex setup completed!", StatusKind::Success);
@@ -524,7 +519,7 @@ fn hermes_quick_setup(ctx: &Ctx) {
     };
     let result = ctx.api.apply_cli_tool_settings(
         "hermes",
-        &json!({ "baseUrl": endpoint(ctx), "apiKey": api_key, "model": model }),
+        &json!({ "baseUrl": ctx.api.endpoint(), "apiKey": api_key, "model": model }),
     );
     if result.success {
         term::show_status("Hermes setup completed!", StatusKind::Success);

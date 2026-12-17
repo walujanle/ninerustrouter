@@ -49,7 +49,7 @@ Writes `~/.hermes/config.yaml` and `~/.hermes/.env`.
 - `~/.hermes/.env` carries `OPENAI_API_KEY=`.
 - Editing is regex-based on purpose. Routing the file through a YAML serializer would reorder keys and strip comments from a file the user also hand-edits; use the `regex` crate, never a YAML library.
 - POST takes a `selections` array of `{role, model}` (a bare `model` is the older single-role shape) and requires a `default` role. Roles other than `default` and `delegation` become `auxiliary` entries.
-- `has9Router` is true when a block has `provider: "custom"` and a `base_url` pointing at `localhost`, `127.0.0.1` or `0.0.0.0`.
+- `has9Router` is true when a block has `provider: "custom"` and a `base_url` pointing at `localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0` or the active local address and port.
 - DELETE removes the `model:` and `delegation:` blocks and every `auxiliary` role whose provider is `custom`.
 - The role goes into the YAML as a key *and* into a `Regex`, so an unescaped metacharacter in the request body either panicked `Regex::new` or matched the wrong block. The role is escaped with `regex::escape` before it reaches the pattern, and the endpoint rejects any role outside the `[A-Za-z0-9_]` charset the read path already enforced. Both halves are needed: the escape makes the pattern safe, the charset keeps what is stored addressable.
 
@@ -66,7 +66,7 @@ One card per tool — `ClaudeToolCard.vue`, `CodexToolCard.vue`, `HermesToolCard
 
 Keep the storage keys stable so a user's browser presets survive: `9router.cliToolEndpointPresets` and `9router.cliToolApiKeyPresets` (change events `9router:endpoint-presets-changed` and `9router:api-key-presets-changed`).
 
-`BaseUrlSelect.vue` and `cliEndpointPresets.ts` build the "local" endpoint from the running server's port. They call `liveAppPort()` (`constants/config.ts`), which reads `window.location.port` and falls back to `UPDATER_CONFIG.appPort` (20129) only where there is no browser. The server can be started on another port (`ninerustrouter start --port N`), and a baked 20129 would write the wrong base URL into a CLI tool's config and stop recognising the real local URL as a built-in preset. `cliEndpointMatch.ts` decides whether a configured URL counts as local by matching `localhost`, `127.0.0.1` or `0.0.0.0`.
+`BaseUrlSelect.vue` and `cliEndpointPresets.ts` use `localEndpoint()` in `src/constants/config.ts`. A dashboard opened at a numeric IPv4 or IPv6 address uses that origin. For DNS names the local preset uses `127.0.0.1` and the page port, defaulting to 20129. `cliEndpointMatch.ts` checks the parsed loopback host or the current dashboard origin.
 
 ## Guarding
 

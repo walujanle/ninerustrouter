@@ -700,16 +700,25 @@ mod yaml {
     }
 }
 
-fn hermes_has_9router(cfg: &Value) -> bool {
+fn hermes_has_9router(cfg: &Value, addr: std::net::SocketAddr) -> bool {
     let Some(base) = cfg.get("base_url").and_then(Value::as_str) else {
         return false;
     };
     cfg.get("provider").and_then(Value::as_str) == Some("custom")
-        && (base.contains("localhost") || base.contains("127.0.0.1") || base.contains("0.0.0.0"))
+        && url::Url::parse(base).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && (matches!(
+                    url.host_str(),
+                    Some("localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]")
+                ) || (url.host_str().and_then(crate::state::parse_ip) == Some(addr.ip())
+                    && url.port_or_known_default() == Some(addr.port())))
+        })
 }
 
 /// `GET /api/cli-tools/hermes-settings`.
-pub async fn hermes_get() -> Response {
+pub async fn hermes_get(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+) -> Response {
     let Some(config_path) = hermes_config_path() else {
         return Json(json!({ "installed": false, "settings": null, "message": "Hermes Agent is not installed" }))
             .into_response();
@@ -726,11 +735,12 @@ pub async fn hermes_get() -> Response {
     let model = yaml::parse_model(&yaml);
     let delegation = yaml::parse_delegation(&yaml);
     let auxiliary = Value::Object(yaml::parse_aux_roles(&yaml));
-    let has = model.as_ref().is_some_and(hermes_has_9router)
-        || delegation.as_ref().is_some_and(hermes_has_9router)
+    let matches = |cfg: &Value| hermes_has_9router(cfg, state.local_addr);
+    let has = model.as_ref().is_some_and(matches)
+        || delegation.as_ref().is_some_and(matches)
         || auxiliary
             .as_object()
-            .is_some_and(|m| m.values().any(hermes_has_9router));
+            .is_some_and(|m| m.values().any(matches));
     Json(json!({
         "installed": true,
         "settings": {
@@ -963,11 +973,23 @@ mod tests {
     }
 
     #[test]
+    fn hermes_recognizes_the_bound_interface() {
+        let addr = "[2001:db8::1]:8123".parse().unwrap();
+        let matches = |url| hermes_has_9router(&json!({"provider":"custom","base_url":url}), addr);
+        assert!(matches("http://[2001:db8::1]:8123/v1"));
+        assert!(!matches("http://[2001:db8::1]:8080/v1"));
+        assert!(!matches("http://localhost.example.org:8123/v1"));
+    }
+
+    #[test]
     fn hermes_aux_roles_parse() {
         let yaml = "auxiliary:\n  fast:\n    provider: \"custom\"\n    model: \"x\"\n    base_url: \"http://localhost:20129/v1\"\n";
         let roles = yaml::parse_aux_roles(yaml);
         assert_eq!(roles["fast"]["model"], json!("x"));
-        assert!(hermes_has_9router(&roles["fast"]));
+        assert!(hermes_has_9router(
+            &roles["fast"],
+            "127.0.0.1:20129".parse().unwrap()
+        ));
     }
 
     #[test]

@@ -16,6 +16,7 @@ anyhow = "1.0.105"
 jiff.workspace = true
 dirs.workspace = true
 dotenvy = "0.15.7"
+if-addrs = "0.16.0"
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
 # Raw-mode keyboard input for the interactive terminal UI. Hand-rolling raw mode
 # plus key decoding on Windows and Unix is the exact bug farm this crate exists

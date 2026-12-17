@@ -1039,7 +1039,7 @@ pub async fn test_models(State(state): State<AppState>, Path(id): Path<String>) 
         })
         .collect();
 
-    let base_url = format!("http://127.0.0.1:{}", crate::state::resolve_port());
+    let base_url = format!("http://{}", state.local_addr);
 
     if is_compatible && models.is_empty() {
         let ids =

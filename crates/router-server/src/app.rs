@@ -300,8 +300,10 @@ pub fn router(state: AppState) -> Router {
 /// The connect-info variant is mandatory: the guard extracts
 /// `ConnectInfo<SocketAddr>`, and a router served without it answers 500 on
 /// every request.
-pub async fn serve(state: AppState, addr: SocketAddr) -> std::io::Result<()> {
+pub async fn serve(mut state: AppState, addr: SocketAddr) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let addr = listener.local_addr()?;
+    state.local_addr = crate::state::local_destination(addr);
     tracing::info!("listening on http://{addr}");
     // `TCP_NODELAY` on every accepted socket. Without it, Nagle holds the small
     // frames an SSE response writes back to back until the peer ACKs, and a
