@@ -32,7 +32,7 @@ sha2.workspace = true
 socket2 = "0.6.7"
 subtle.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "fs", "process", "net", "time", "sync"] }
-toml_edit = "0.25.21"
+toml_edit = "0.25.22"
 tower-http = { version = "0.7.1", features = ["fs", "trace", "cors", "compression-gzip", "compression-br", "compression-zstd", "compression-deflate", "decompression-gzip", "decompression-br", "decompression-zstd", "decompression-deflate", "limit", "timeout", "request-id", "catch-panic", "set-header", "normalize-path"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "json"] }

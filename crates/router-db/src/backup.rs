@@ -182,12 +182,20 @@ mod tests {
         for i in 0..6 {
             let d = paths.backups_dir.join(format!("b{i}"));
             std::fs::create_dir_all(&d).unwrap();
-            let f = d.join("stamp");
-            std::fs::write(&f, b"").unwrap();
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+
+                const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                options
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
             let t = base + std::time::Duration::from_secs(i);
-            let ft = filetime::FileTime::from_system_time(t);
-            filetime::set_file_mtime(&f, ft).unwrap();
-            filetime::set_file_mtime(&d, ft).unwrap();
+            options.open(d).unwrap().set_modified(t).unwrap();
         }
 
         prune_old_backups(&paths);

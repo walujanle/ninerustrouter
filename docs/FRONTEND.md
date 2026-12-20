@@ -41,10 +41,10 @@ the theme button and canvas charts.
 navigation loads the registry and checks the session in parallel. Public pages can render immediately.
 
 **`npm run build`** runs the frontend type checks, `biome check`, and `vite build`. The type check
-uses one TypeScript 7.1 RC compiler for the Vue application and Vite config.
+uses one TypeScript 7.1.2 compiler for the Vue application and Vite config.
 `@vue/content-mapper` maps Vue scripts and templates to TypeScript diagnostics.
-`--runExternalCode` enables the pinned mapper. The package override lets npm
-resolve the exact RC through peer ranges until the stable compiler is adopted.
+`--runExternalCode` enables the pinned mapper. The mapper is still released as
+an alpha and provides template checking with TypeScript 7.
 Biome checks source formatting without rewriting files.
 
 Colour utilities resolve only through the tokens declared in `@theme inline` in `src/style.css`: `bg-surface`, `bg-surface-2`, `bg-surface-3`. A class naming a token that does not exist (`bg-bg-base`, `bg-bg-subtle`, `bg-background`) compiles to nothing and the element falls through to whatever sits behind it — a silent failure, not a build error.
@@ -74,7 +74,7 @@ loads on demand and cancels its lookups on close.
 `usePageVisible` tracks document visibility. Usage Overview and Console Log close their
 event streams when hidden or unmounted. On return, the usage stream supplies a current
 snapshot. Overview retains the live fields separately from the selected period's totals.
-The timestamp clock runs only while recent requests are visible. The topology loads when
+The timestamp clock runs only while recent requests are visible. The topology uses Vue Flow 2 and loads when
 there are providers to display, and activity changes reuse the layout.
 
 The Logs tab polls only while enabled and visible. Quota Tracker uses one minute-long

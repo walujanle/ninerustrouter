@@ -26,7 +26,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       is_tag: ${{ steps.version.outputs.is_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - name: Resolve version and assert tag agreement
@@ -44,6 +44,9 @@ jobs:
           else
             echo "is_tag=false" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .node-version
       - name: Assert every manifest agrees with PROJECT_VERSION
         run: node scripts/set-version.mjs --check
 
@@ -54,12 +57,12 @@ jobs:
   gate:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y cmake clang
       - run: cargo fmt --all --check
@@ -67,27 +70,31 @@ jobs:
       - run: cargo test --workspace
       - run: cargo install cargo-audit --locked
       - run: cargo audit
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 24
-      - run: npm audit --audit-level=high
+          node-version-file: .node-version
+      - name: Install the pinned npm version
+        run: npm install --global npm@"$(node -p "require('./web/package.json').engines.npm")"
+      - run: npm audit --audit-level=info
         working-directory: web
 
   frontend:
     needs: [verify]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Install the pinned npm version
+        run: npm install --global npm@"$(node -p "require('./web/package.json').engines.npm")"
       - run: npm ci
         working-directory: web
       - run: npm run build
         working-directory: web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: web-dist
           path: web/dist
@@ -123,16 +130,16 @@ jobs:
             ext: .exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: web-dist
           path: web/dist
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: ${{ matrix.name }}
 
@@ -179,7 +186,7 @@ jobs:
           else
             shasum -a 256 "$file" | cut -d' ' -f1 > "${file}.sha256"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: binary-${{ matrix.name }}
           path: dist/*
@@ -194,16 +201,16 @@ jobs:
     needs: [verify, gate, frontend]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: web-dist
           path: web/dist
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
           targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: android-aarch64
       - name: Install cargo-ndk
@@ -220,7 +227,7 @@ jobs:
           cp target/aarch64-linux-android/release/ninerustrouter dist/ninerustrouter
           ( cd dist && tar -czf "${asset}.tar.gz" ninerustrouter && rm ninerustrouter )
           sha256sum "dist/${asset}.tar.gz" | cut -d' ' -f1 > "dist/${asset}.tar.gz.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: binary-linux-android-aarch64
           path: dist/*
@@ -233,12 +240,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: binary-*
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .node-version
       - name: Build release notes from the changelog
         run: node scripts/extract-changelog.mjs "${{ needs.verify.outputs.version }}" > notes.md
       - name: Create the GitHub Release

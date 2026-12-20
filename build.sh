@@ -174,8 +174,8 @@ need() {
 	}
 }
 need cargo
-need node "Install Node.js 20.19+ on the 20.x line, or 22.12+."
-need npm "Install Node.js 20.19+ on the 20.x line, or 22.12+."
+need node "Install Node.js 26.15.1."
+need npm "Install npm 12.2.3."
 
 # ─── memory plan ──────────────────────────────────────────────────────────
 

@@ -79,7 +79,8 @@ Interactive dashboard controls require JavaScript.
 
 Use `build.bat` on Windows, `./build.sh` on Linux or macOS, or
 `./build-android.sh` for Android. The scripts write to `ninerustrouter-binary/`.
-For a manual build, use the pinned Rust toolchain, Node.js and npm.
+For a manual build, use the pinned Rust toolchain, Node.js 26.15.1
+and npm 12.2.3.
 Build the dashboard first so Cargo embeds it.
 
 ```sh
@@ -92,7 +93,7 @@ cargo audit
 node scripts/set-version.mjs --check
 ```
 
-The workspace declares Rust 1.89 as its minimum. TypeScript 7.1 RC checks
+The workspace declares Rust 1.89 as its minimum. TypeScript 7.1.2 checks
 Vue templates and the Vite configuration. Keep the compiler and mapper pins
 in [web/package.json](web/package.json) during routine upgrades.
 

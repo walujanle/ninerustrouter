@@ -73,7 +73,7 @@ Every push to `main` and every pull request runs `.github/workflows/ci.yml`:
 `scripts/set-version.mjs --check`, `cargo fmt --all --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, `cargo test --workspace`, the
 frontend `npm run build`, `biome ci`, `npm test`, `cargo audit` and `npm audit
---audit-level=high`. The release workflow's `gate` job runs the same Rust and
+--audit-level=info`. The release workflow's `gate` job runs the same Rust and
 audit checks on the tag before any artifact is built, so a tag pushed at a
 commit that never went through a pull request still cannot publish a binary that
 fails a check.

@@ -83,7 +83,7 @@ Four crates. `router-sse` has no inbound HTTP server so it can be unit-tested on
 
 Resolved Rust versions live in `Cargo.lock`. The workspace uses Rust edition
 2024 and has a minimum Rust version of 1.89. Frontend versions live in
-`web/package.json` and `web/package-lock.json`. TypeScript 7.1 RC checks both
+`web/package.json` and `web/package-lock.json`. TypeScript 7.1.2 checks both
 the Vue app and Vite config.
 
 Session signing is byte-compatible with the `jose` library (`crates/router-server/src/auth/jwt.rs`). The protected header is exactly `{"alg":"HS256"}` with no `typ`, base64url is unpadded, the payload keeps insertion order, and `exp` is rejected at `exp <= now` with no clock tolerance. The `alg` is pinned before the key is touched, so an `alg: "none"` or `alg: "HS512"` token cannot be accepted. A token minted by one side verifies on the other only while these hold.

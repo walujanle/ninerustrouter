@@ -126,7 +126,7 @@ No such test ships today; the executor tests use local inputs.
 
 ## Coverage gaps
 
-- The frontend unit suite (`web/test/*.test.ts`) runs via `npm test` in Node's built-in test runner. `npm run build` checks the Vue app and Vite config with TypeScript 7.1 RC before running Biome and Vite. Browser interactions and the production CSP need a browser check against the Rust server.
+- The frontend unit suite (`web/test/*.test.ts`) runs via `npm test` in Node's built-in test runner. `npm run build` checks the Vue app and Vite config with TypeScript 7.1.2 before running Biome and Vite. Browser interactions and the production CSP need a browser check against the Rust server.
   - Use an isolated data directory. Check phone and desktop sizes, both themes, keyboard focus in
     the navigation drawer and nested dialogs, and the browser console for CSP violations. Include
     populated quota and usage tables. Wide tables should scroll within their own panels.

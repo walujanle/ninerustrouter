@@ -52,7 +52,7 @@ free memory so a small device is not OOM-killed; `--help` lists its flags.
 
 Toolchain floor is Rust 1.89 (`edition = "2024"`); that is the highest MSRV among the current
 dependency tree, so do not lower it. Use the local Biome binary for `biome ci`.
-`npm run typecheck` checks both frontend projects with TypeScript 7.1 RC. The Vue content
+`npm run typecheck` checks both frontend projects with TypeScript 7.1.2. The Vue content
 mapper checks `.vue` templates as part of the same compiler run. Verify both projects with
 `npm run build` after updating the compiler or mapper.
 

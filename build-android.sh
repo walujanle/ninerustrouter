@@ -201,8 +201,8 @@ need() {
 	}
 }
 need cargo
-need node "Install a Vite-compatible Node.js version (pkg install nodejs-lts)."
-need npm "Install a Vite-compatible Node.js version (pkg install nodejs-lts)."
+need node "Install Node.js 26.15.1 (nodejs-lts on Termux)."
+need npm "Install npm 12.2.3."
 
 echo "============================================================"
 echo " ninerustrouter production build - Android aarch64 (Termux)"

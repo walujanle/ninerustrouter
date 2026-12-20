@@ -502,11 +502,11 @@ UI primitives (`src/components/ui/`): `UiButton`, `UiCard`, `UiInput`, `UiSelect
 | `build.sh` | Linux/macOS production build: frontend first then backend, memory-sized cargo jobs, emits `ninerustrouter-binary/ninerustrouter` (plus the versioned `.tar.gz` with `--release-name`). |
 | `build.bat` | Windows production build: `npm run build` then `cargo build --release`, emits `ninerustrouter-binary\ninerustrouter.exe` and the versioned zip. |
 | `build-android.sh` | Android aarch64 build (Termux native or NDK cross), memory-sized, emits `ninerustrouter-binary/ninerustrouter-linux-android-aarch64` and, with `--release-name`, its `.tar.gz`. |
-| `.github/workflows/ci.yml` | CI on push/PR: fmt, clippy `-D warnings`, workspace tests, MSRV 1.89 check, frontend build, advisory cargo/npm audit. |
+| `.github/workflows/ci.yml` | CI on push/PR: fmt, clippy `-D warnings`, workspace tests, MSRV 1.89 check, frontend build, cargo/npm audit. |
 | `.github/workflows/release.yml` | `v*` tag release: verify version, build web-dist, six platform archives (+sha256) incl. Android, create GitHub Release from CHANGELOG. Publishes nothing to a registry. |
 | `scripts/set-version.mjs` | Propagates `PROJECT_VERSION` into every manifest (Cargo.toml, Cargo.lock, web package+lock); `--check` verifies without writing. |
 | `scripts/extract-changelog.mjs` | Prints the CHANGELOG section for a version (falls back to Unreleased) for the GitHub Release body. |
-| `rust-toolchain.toml` | Pins the verified toolchain (1.97.1) with rustfmt + clippy; MSRV floor stays 1.89. |
+| `rust-toolchain.toml` | Pins the verified toolchain (1.100.1) with rustfmt + clippy; MSRV floor stays 1.89. |
 | `PROJECT_VERSION` | Single version source. |
 | `Cargo.toml` | Workspace root: four members, shared dependency versions, release profile (thin LTO, codegen-units=1, stripped). |
 | `crates/*/Cargo.toml` | Per-crate manifests. Feature flags live here, versions in the workspace. |

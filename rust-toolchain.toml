@@ -3,5 +3,5 @@
 # version the workspace is verified against. The MSRV is 1.89
 # (`rust-version` in Cargo.toml), checked with `cargo +1.89.0 check --workspace`.
 [toolchain]
-channel = "1.97.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

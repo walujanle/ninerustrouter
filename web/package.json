@@ -1,8 +1,12 @@
 {
 	"name": "web",
 	"private": true,
-	"version": "0.1.18",
+	"version": "0.1.19",
 	"type": "module",
+	"engines": {
+		"node": "26.15.1",
+		"npm": "12.2.3"
+	},
 	"scripts": {
 		"dev": "vite",
 		"build": "npm run typecheck && biome check && vite build",
@@ -11,27 +15,24 @@
 		"typecheck": "tsc -b --runExternalCode"
 	},
 	"dependencies": {
-		"@lucide/vue": "^1.93.0",
+		"@lucide/vue": "^1.94.0",
 		"@tailwindcss/vite": "^4.3.5",
-		"@vue-flow/core": "^1.48.2",
+		"@xyflow/vue": "^2.1.0",
 		"chart.js": "^4.6.3",
 		"pinia": "^4.1.1",
 		"tailwindcss": "^4.3.5",
-		"vue": "^3.5.47",
+		"vue": "^3.5.48",
 		"vue-chartjs": "^5.3.7",
 		"vue-draggable-plus": "^0.6.1",
-		"vue-router": "^5.7.2"
+		"vue-router": "^5.7.6"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",
 		"@types/node": "^26.6.12",
-		"@vitejs/plugin-vue": "^6.1.1",
-		"@vue/content-mapper": "4.0.0-alpha.8",
+		"@vitejs/plugin-vue": "^6.1.2",
+		"@vue/content-mapper": "4.0.0-alpha.15",
 		"@vue/tsconfig": "^0.9.1",
-		"typescript": "7.1.1-rc",
+		"typescript": "7.1.2",
 		"vite": "^8.4.4"
-	},
-	"overrides": {
-		"typescript": "$typescript"
 	}
 }

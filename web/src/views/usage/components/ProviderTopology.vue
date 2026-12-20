@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { Edge, EdgeTypesObject, Node, NodeTypesObject } from "@vue-flow/core";
-import { BaseEdge, getBezierPath, Handle, Panel, Position, VueFlow, type VueFlowStore } from "@vue-flow/core";
-import "@vue-flow/core/dist/style.css";
+import type { Edge, EdgeTypesObject, Node, NodeTypesObject } from "@xyflow/vue";
+import { BaseEdge, getBezierPath, Handle, Panel, Position, VueFlow, type VueFlowInstance } from "@xyflow/vue";
+import "@xyflow/vue/base.css";
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, type PropType, ref, shallowRef, useTemplateRef, watch } from "vue";
 
 import { useProviders } from "@/constants/providers";
@@ -9,13 +9,13 @@ import { getProviderIconSrc, markProviderIconMissing } from "@/utils/providerIco
 
 const HANDLE_CLASS = "!bg-transparent !border-0 !w-0 !h-0";
 
-interface ProviderNodeData {
+type ProviderNodeData = {
 	label: string;
 	color: string;
 	imageUrl: string | null;
 	textIcon: string;
 	provider: string;
-}
+};
 
 const HANDLE_POSITIONS = [Position.Top, Position.Bottom, Position.Left, Position.Right] as const;
 const HANDLE_IDS = ["top", "bottom", "left", "right"] as const;
@@ -188,7 +188,7 @@ function buildLayout(
 	const ry = Math.max(200, rx * 0.55);
 	if (count === 0) {
 		return {
-			nodes: [{ id: "router", type: "router", position: { x: 0, y: 0 }, draggable: false }],
+			nodes: [{ id: "router", type: "router", position: { x: 0, y: 0 }, data: {}, draggable: false }],
 			edges: [],
 		};
 	}
@@ -200,6 +200,7 @@ function buildLayout(
 		id: "router",
 		type: "router",
 		position: { x: -routerW / 2, y: -routerH / 2 },
+		data: {},
 		draggable: false,
 	});
 
@@ -267,8 +268,8 @@ const edges = computed(() => layout.value.edges);
 const nodeTypes = { provider: ProviderNode, router: RouterNode } as unknown as NodeTypesObject;
 const edgeTypes = { topology: TopologyEdge } as unknown as EdgeTypesObject;
 
-const fitOpts = { padding: 0.2, duration: 0 };
-const flow = shallowRef<VueFlowStore | null>(null);
+const fitOpts = { padding: "8.33%", duration: 0 } as const;
+const flow = shallowRef<VueFlowInstance | null>(null);
 let resizeObserver: ResizeObserver | null = null;
 let fitTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -276,7 +277,7 @@ function fit() {
 	flow.value?.fitView(fitOpts);
 }
 
-function onFlowInit(instance: VueFlowStore) {
+function onFlowInit(instance: VueFlowInstance) {
 	flow.value = instance;
 	refit();
 }
@@ -309,7 +310,8 @@ watch(() => nodes.value.length, refit);
       :edges="edges"
       :node-types="nodeTypes"
       :edge-types="edgeTypes"
-      fit-view-on-init
+      fit-view
+      :fit-view-options="fitOpts"
       :min-zoom="0.1"
       :max-zoom="2"
       pan-on-drag

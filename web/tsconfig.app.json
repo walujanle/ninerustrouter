@@ -17,8 +17,7 @@
 	"contentMappers": [
 		{
 			"package": "@vue/content-mapper",
-			"extensions": [".vue"],
-			"options": { "fallthroughAttributes": true }
+			"extensions": [".vue"]
 		}
 	],
 	"include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"]

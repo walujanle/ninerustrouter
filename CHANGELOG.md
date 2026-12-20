@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-21
+
+### Changed
+
+- Manual dashboard builds now use Node.js 26.15.1, npm 12.2.3 and
+  TypeScript 7.1.2. The Rust build uses toolchain 1.100.1.
+- Updated the dashboard and gateway dependencies, including the usage
+  dashboard’s topology graph and the gateway’s async runtime.
+
 ## [0.1.18] - 2026-12-18
 
 ### Fixed
