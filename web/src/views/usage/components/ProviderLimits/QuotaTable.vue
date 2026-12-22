@@ -95,6 +95,12 @@ function getColorClasses(remainingPercentage: number) {
 	};
 }
 
+function usageText(quota: NormalizedQuota) {
+	const total = quota.total > 0 ? quota.total.toLocaleString() : "∞";
+	const text = `${quota.used.toLocaleString()} / ${total}`;
+	return quota.unit ? `${text} ${quota.unit}` : text;
+}
+
 function sortQuotas(quotas: NormalizedQuota[], sortMode: string) {
 	if (sortMode === "remaining-asc") {
 		return [...quotas].sort(
@@ -216,7 +222,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
                   ? `${quota.used.toLocaleString()} used · Unlimited`
                   : quota.isCreditBalance === true
                     ? `Credit balance: ${quota.total.toFixed(2)} ${quota.currency || ''}`
-                    : `${quota.used.toLocaleString()} / ${quota.total > 0 ? quota.total.toLocaleString() : '∞'}`
+                    : usageText(quota)
               "
             >
               {{
@@ -224,7 +230,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
                   ? `${quota.used.toLocaleString()} used · Unlimited`
                   : quota.isCreditBalance === true
                     ? `Credit: ${quota.total.toFixed(2)} ${quota.currency || ''}`
-                    : `${quota.used.toLocaleString()} / ${quota.total > 0 ? quota.total.toLocaleString() : '∞'}`
+                    : usageText(quota)
               }}
             </span>
             <span

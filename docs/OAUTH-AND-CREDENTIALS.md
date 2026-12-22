@@ -135,6 +135,9 @@ contain `/` and `:`.
 - **CodeBuddy** posts the literal `{}` (two bytes) to its billing endpoint
   (`/v2/billing/meter/get-user-resource`). The endpoint answers 400 to a zero-byte
   body, so the request is a JSON POST with a body, not an empty one.
+- **OpenRouter** reports usage from `/api/v1/key`: the spend budget of the key and,
+  for free models, the requests left today, which reset at midnight UTC. A paid
+  key also reads the account balance. A failed balance read keeps the rest.
 - **Codex** is the only usage handler that propagates an error instead of
   returning a `{message}` payload, and the only one that merges three
   rate-limit key shapes into one object.

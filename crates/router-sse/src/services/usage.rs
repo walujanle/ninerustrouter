@@ -15,6 +15,7 @@
 
 mod codebuddy;
 mod codex;
+mod openrouter;
 
 use crate::executors::http::metadata_text;
 use std::time::Duration;
@@ -76,6 +77,7 @@ pub async fn get_usage_for_provider(
         "commandcode" => Ok(get_commandcode_usage(c.api_key, proxy_options).await),
         "deepseek" => Ok(get_deepseek_usage(c.api_key, proxy_options).await),
         "opencode-go" => Ok(get_opencode_usage(c.api_key, proxy_options).await),
+        "openrouter" => Ok(openrouter::get_openrouter_usage(c.api_key, proxy_options).await),
         "codebuddy-intl" => {
             Ok(codebuddy::get_codebuddy_intl_usage(c.access_token, c.api_key, proxy_options).await)
         }
@@ -853,7 +855,12 @@ mod tests {
         for id in supported {
             let handled = matches!(
                 id,
-                "codex" | "commandcode" | "deepseek" | "opencode-go" | "codebuddy-intl"
+                "codex"
+                    | "commandcode"
+                    | "deepseek"
+                    | "opencode-go"
+                    | "openrouter"
+                    | "codebuddy-intl"
             );
             assert!(handled, "{id} advertises usage but has no handler");
         }

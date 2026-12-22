@@ -511,9 +511,10 @@ export function parseQuotaData(provider: string, data: any): QuotaRow[] {
 					Object.entries(data.quotas).forEach(
 						([name, quota]: [string, any]) => {
 							normalizedQuotas.push({
-								name,
+								name: quota.name || name,
 								used: quota.used || 0,
 								total: quota.total || 0,
+								unit: quota.unit || undefined,
 								resetAt: quota.resetAt || null,
 							});
 						},
