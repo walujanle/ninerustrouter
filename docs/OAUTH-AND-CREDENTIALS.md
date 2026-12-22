@@ -228,9 +228,8 @@ time as `N/A` rather than as a wrong value — the field simply never parsed.
 process-global map (`COMBO_ROTATION_STATE`) keyed by combo name. Not persisted,
 lost on restart — acceptable, but note it.
 
-`detect_required_capabilities` + `augment_models_with_capacity_adapter` +
-`strip_for_adapter_model` add a capability-bearing model to the candidate list and
-strip the adapter-only fields on the way out.
+Member order, nested combos and the capacity adapter are described in
+[the chat pipeline](CHAT-PIPELINE.md#account-selection-and-fallback).
 
 ## Open decisions
 

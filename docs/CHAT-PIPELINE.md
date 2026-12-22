@@ -334,7 +334,8 @@ the chain of combo names being resolved; a name already in the chain answers 400
 a -> b -> a`, and a chain longer than `MAX_COMBO_DEPTH` (16) answers `Combo nesting exceeds 16
 levels`. Without the chain, a combo naming itself re-entered expansion until the stack ran out — the
 abort surfaced as `thread 'tokio-rt-worker' (...) has overflowed its stack`, and raising the stack
-size only moved the failure. `POST`/`PUT /api/combos` also reject a cycle at save time, so the stored
+size only moved the failure. A member that leads back into the chain is skipped while a sibling
+can still answer. `POST`/`PUT /api/combos` also reject a cycle at save time, so the stored
 graph never holds one. The 16-level cap is for a deep but acyclic nest, which is legitimate.
 
 **A 2xx with nothing in it does not win the combo.** `isZeroContentResponse` (`services/combo.rs`)
@@ -346,9 +347,22 @@ rather than nothing at all.
 (`RUNTIME_STACK_SIZE`). Tokio otherwise leaves the choice to `std::thread`, which uses 2 MiB on both
 Unix and Windows. This is headroom for the recursive JSON walkers, not a fix for the cycle above.
 
-Capacity adapter: `detect_required_capabilities(body)` then `augment_models_with_capacity_adapter`
-appends models that have the missing capability, with `strip_for_adapter_model` removing the
-adapter-only fields on the way out (`services/capacity_adapter.rs`).
+**Members are ordered by what the request carries.** `CapabilityRanker`
+(`services/capacity_adapter.rs`) puts each member in a tier: it takes every input and feature, it
+takes every input, or it would lose one. A nested combo ranks as its best single model, because one
+member that reads PDFs and another that hears audio cannot serve a request carrying both. Ordering
+is stable, so fallback and round-robin order survive within a tier.
+
+**A nested combo hands its last resorts back.** `ComboQueue` runs the members of a nested combo that
+fit the request, then returns the ones that would drop an image or file. The parent tries them after
+its own capable members. An image request reaches a sibling that can see before a nested model that
+cannot.
+
+**The capacity adapter only fills a gap.** `augment_models_with_capacity_adapter` adds adapter models
+ahead of the rest when no configured route, nested combos included, takes the inputs.
+`strip_for_adapter_model` then trims history to the adapter's window. It drops whole tool exchanges
+from the middle, because a result without its call is a 400 on strict providers. System messages and
+the current user turn always stay.
 
 Bypass handling runs **before** combo rotation so naming/warmup requests do not consume rotation slots.
 

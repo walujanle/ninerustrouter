@@ -19,13 +19,9 @@ use serde_json::{Value, json};
 
 use crate::catalog::catalog::get_capabilities_for_model;
 use crate::services::account_fallback::{check_fallback_error, format_retry_after};
+use crate::services::capacity_adapter::{CapabilityRanker, CapabilityTier};
 use crate::translator::concerns::primitives::{js_string, js_truthy};
 use crate::translator::formats::gemini::extract_text_content;
-
-/// `HARD_CAPS`: input modalities. Missing one drops request data (an image gets
-/// stripped), so they are prioritised over soft capabilities like `search`,
-/// which only degrade a feature.
-const HARD_CAPS: [&str; 4] = ["vision", "pdf", "audioInput", "videoInput"];
 
 /// `TOOL_CALL_PREFIX` / `TOOL_RESULT_PREFIX`: the markers that replace structured
 /// tool turns when a panel model must not see tools.
@@ -136,52 +132,11 @@ fn flatten_tool_history(messages: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// `reorderByCapabilities(models, required)`: stable sort into
-/// tier 0 (all hard + all soft), tier 1 (all hard), tier 2 (rest).
-///
-/// Never drops a model, so the fallback chain stays intact.
-pub fn reorder_by_capabilities(models: &[String], required: &HashSet<String>) -> Vec<String> {
-    if required.is_empty() || models.len() <= 1 {
-        return models.to_vec();
-    }
-    let hard: Vec<&String> = required
-        .iter()
-        .filter(|c| HARD_CAPS.contains(&c.as_str()))
-        .collect();
-    let soft: Vec<&String> = required
-        .iter()
-        .filter(|c| !HARD_CAPS.contains(&c.as_str()))
-        .collect();
-
-    let tier_of = |m: &str| {
-        let slash = m.find('/');
-        let (provider, model) = match slash {
-            // `slash > 0`: a leading slash means no provider prefix.
-            Some(0) | None => ("", m),
-            Some(i) => (&m[..i], &m[i + 1..]),
-        };
-        let caps = get_capabilities_for_model((!provider.is_empty()).then_some(provider), model);
-        let has = |c: &str| match c {
-            "vision" => caps.vision,
-            "pdf" => caps.pdf,
-            "audioInput" => caps.audio_input,
-            "videoInput" => caps.video_input,
-            "search" => caps.search,
-            _ => false,
-        };
-        if !hard.iter().all(|c| has(c)) {
-            return 2;
-        }
-        if soft.iter().all(|c| has(c)) { 0 } else { 1 }
-    };
-
-    let mut indexed: Vec<(usize, String, u8)> = models
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (i, m.clone(), tier_of(m)))
-        .collect();
-    indexed.sort_by_key(|(i, _, t)| (*t, *i));
-    indexed.into_iter().map(|(_, m, _)| m).collect()
+/// `reorderByCapabilities(models, required, comboLookup, rank)`: best tier
+/// first. Stable, and never drops a model, so fallback and round-robin order
+/// survive among equals.
+pub fn reorder_by_capabilities(models: &mut [String], ranker: &mut CapabilityRanker<'_>) {
+    models.sort_by_key(|m| ranker.tier(m));
 }
 
 /// `comboRotationState`: combo name → `{index, consecutiveUseCount}`.
@@ -635,15 +590,73 @@ pub fn is_zero_content_response(data: &Value) -> bool {
     false
 }
 
-/// `handleComboChat({...})`.
+/// One queued attempt of a combo.
+#[derive(Debug, Clone)]
+pub struct ComboSeat<B> {
+    pub model: String,
+    /// What the caller needs to run this seat. A seat handed up from a nested
+    /// combo keeps the context of the branch it came from.
+    pub branch: B,
+    /// The seat is a nested combo that may hand its last resorts back up.
+    pub may_defer: bool,
+    /// Cannot take the request's inputs; only worth trying when nothing can.
+    pub last_resort: bool,
+}
+
+/// The attempts of one combo, in order.
+#[derive(Debug)]
+pub struct ComboQueue<B> {
+    seats: Vec<ComboSeat<B>>,
+    /// Where seats handed back by nested combos go: after every capable seat,
+    /// before this combo's own last resorts.
+    insert_at: usize,
+    defer_unsupported: bool,
+}
+
+impl<B: Clone> ComboQueue<B> {
+    /// `planComboAttempts(...)`: seats for `models`, which are already in tier
+    /// order. With `tiers`, a nested combo that fits the request hands its own
+    /// last resorts back, so a sibling that keeps the image goes before a
+    /// nested member that would drop it. `defer_unsupported` says this combo is
+    /// itself nested and must do the same for its parent.
+    pub fn plan(
+        models: &[String],
+        branch: &B,
+        tiers: Option<&[CapabilityTier]>,
+        is_combo: impl Fn(&str) -> bool,
+        defer_unsupported: bool,
+    ) -> Self {
+        let capable = tiers.map_or(models.len(), |tiers| {
+            tiers
+                .iter()
+                .take_while(|t| **t != CapabilityTier::Unsupported)
+                .count()
+        });
+        // One capable seat at the top has no sibling to wait for.
+        let nested_defers = tiers.is_some() && (defer_unsupported || capable > 1);
+        let seats = models
+            .iter()
+            .enumerate()
+            .map(|(i, model)| ComboSeat {
+                model: model.clone(),
+                branch: branch.clone(),
+                may_defer: nested_defers && i < capable && is_combo(model),
+                last_resort: defer_unsupported && i >= capable,
+            })
+            .collect();
+        Self {
+            seats,
+            insert_at: capable,
+            defer_unsupported,
+        }
+    }
+}
+
+/// `handleComboChat({...})` over a flat list of models.
 ///
-/// `handle_single_model` is called once per model with the request body and the
-/// model string; it is the caller's job to route, execute and translate. Its
-/// success/failure detail collapses into the returned [`ComboAttempt`].
-///
-/// The transient-wait rule is preserved: a 502/503/504 with a cooldown of 5s or
-/// less sleeps before moving on, so a briefly overloaded provider gets a chance
-/// to recover instead of being skipped.
+/// `handle_single_model` is called once per model; it is the caller's job to
+/// route, execute and translate. Its success/failure detail collapses into the
+/// returned [`ComboAttempt`].
 pub async fn handle_combo_chat<F, Fut>(
     body: &Value,
     models: &[String],
@@ -658,22 +671,47 @@ where
     Fut: std::future::Future<Output = ComboAttempt>,
 {
     let mut rotated = get_rotated_models(models, combo_name, combo_strategy, combo_sticky_limit);
-
-    if auto_switch {
-        let required = detect_required_capabilities(body);
-        if !required.is_empty() {
-            let reordered = reorder_by_capabilities(&rotated, &required);
-            if reordered.first() != rotated.first() {
-                tracing::info!(
-                    "COMBO auto-switch for [{}] -> {}",
-                    required.iter().cloned().collect::<Vec<_>>().join(","),
-                    reordered.first().cloned().unwrap_or_default()
-                );
-            }
-            rotated = reordered;
-        }
+    let required = detect_required_capabilities(body);
+    if auto_switch && !required.is_empty() {
+        let catalog = |target: &str| match target.split_once('/') {
+            Some((provider, model)) => get_capabilities_for_model(Some(provider), model),
+            None => get_capabilities_for_model(None, target),
+        };
+        let mut ranker = CapabilityRanker::new(&required, &[], &[], &catalog);
+        reorder_by_capabilities(&mut rotated, &mut ranker);
     }
+    let queue = ComboQueue::plan(&rotated, &(), None, |_| false, false);
+    let (outcome, _) = run_combo_queue(queue, |i, seat| {
+        let attempt = handle_single_model(i, &seat.model);
+        async move { (attempt.await, Vec::new()) }
+    })
+    .await;
+    outcome
+}
 
+/// Try the seats in order until one answers.
+///
+/// An attempt returns the seats a nested combo deferred along with its result.
+/// A nested combo's own run stops at its first last resort and returns the
+/// remaining seats, for the parent to queue the same way.
+///
+/// The transient-wait rule is preserved: a 502/503/504 with a cooldown of 5s or
+/// less sleeps before moving on, so a briefly overloaded provider gets a chance
+/// to recover instead of being skipped.
+pub async fn run_combo_queue<B, F, Fut>(
+    queue: ComboQueue<B>,
+    mut attempt: F,
+) -> (ComboOutcome, Vec<ComboSeat<B>>)
+where
+    F: FnMut(usize, &ComboSeat<B>) -> Fut,
+    Fut: std::future::Future<Output = (ComboAttempt, Vec<ComboSeat<B>>)>,
+{
+    let ComboQueue {
+        mut seats,
+        mut insert_at,
+        defer_unsupported,
+    } = queue;
+    let mut deferred: Vec<ComboSeat<B>> = Vec::new();
     let mut last_error: Option<String> = None;
     let mut earliest_retry_after: Option<String> = None;
     let mut last_status: Option<u16> = None;
@@ -681,31 +719,44 @@ where
     // can serve it, so the client sees the cause instead of a synthesized 503.
     let mut request_scoped_result: Option<(u16, String)> = None;
 
-    for (i, model_str) in rotated.iter().enumerate() {
+    let mut i = 0;
+    while i < seats.len() {
+        // Checked after the nested seats ran, so their last resorts are already
+        // queued ahead of this combo's own.
+        if defer_unsupported && seats[i].last_resort {
+            deferred = seats.split_off(i);
+            break;
+        }
+        let model_str = seats[i].model.clone();
         tracing::info!(
             "COMBO trying model {}/{}: {}",
             i + 1,
-            rotated.len(),
+            seats.len(),
             model_str
         );
 
-        let result = handle_single_model(i, model_str).await;
+        let (result, handed_back) = attempt(i, &seats[i]).await;
+        let added = handed_back.len();
+        seats.splice(insert_at..insert_at, handed_back);
+        insert_at += added;
+        i += 1;
 
         if result.ok {
             // A 2xx with no content is not a win: an empty assistant message
             // would otherwise be handed to the client while the next model in
             // the chain could have answered. The last seat still returns it,
             // because there is nothing left to try.
-            if result.zero_content && i + 1 < rotated.len() {
+            if result.zero_content && i < seats.len() {
                 tracing::warn!(
                     "COMBO model {model_str} returned HTTP 200 with zero usable content, falling back"
                 );
                 last_error = Some("Zero usable content".to_string());
-                last_status = Some(200);
+                // The parent of a nested combo needs a failure to move on from.
+                last_status = Some(if defer_unsupported { 502 } else { 200 });
                 continue;
             }
             tracing::info!("COMBO model {model_str} succeeded");
-            return ComboOutcome::Success { index: i };
+            return (ComboOutcome::Success { index: i - 1 }, deferred);
         }
 
         let mut error_text = result.error_text;
@@ -736,12 +787,13 @@ where
                 "COMBO model {model_str} failed (no fallback) status={}",
                 result.status
             );
-            return ComboOutcome::AllFailed {
+            let outcome = ComboOutcome::AllFailed {
                 status: result.status,
                 message: error_text,
                 retry_after: earliest_retry_after,
                 retry_after_human: String::new(),
             };
+            return (outcome, deferred);
         }
 
         // A request-scoped 4xx says this member cannot serve THIS request, not
@@ -788,12 +840,13 @@ where
         tracing::warn!(
             "COMBO no model served the request; returning the first request-scoped failure ({status})"
         );
-        return ComboOutcome::AllFailed {
+        let outcome = ComboOutcome::AllFailed {
             status,
             message,
             retry_after: earliest_retry_after,
             retry_after_human: String::new(),
         };
+        return (outcome, deferred);
     }
 
     // All models failed. 503 rather than 406: the providers are unavailable or
@@ -810,12 +863,13 @@ where
         .map(|r| format_retry_after(Some(r)))
         .unwrap_or_default();
 
-    ComboOutcome::AllFailed {
+    let outcome = ComboOutcome::AllFailed {
         status,
         message: last_error,
         retry_after: earliest_retry_after,
         retry_after_human,
-    }
+    };
+    (outcome, deferred)
 }
 
 // ─── fusion ──────────────────────────────────────────────────────────────
@@ -1350,12 +1404,25 @@ mod tests {
         let incapable = "openrouter/deepseek/deepseek-chat".to_string();
         let models = vec![incapable.clone(), capable.clone()];
         let required: HashSet<String> = ["vision".to_string()].into_iter().collect();
-        let reordered = reorder_by_capabilities(&models, &required);
-        assert_eq!(reordered.len(), 2);
-        assert!(reordered.contains(&incapable) && reordered.contains(&capable));
+        let catalog = |id: &str| {
+            let (provider, model) = id.split_once('/').unwrap();
+            get_capabilities_for_model(Some(provider), model)
+        };
+        let mut reordered = models.clone();
+        reorder_by_capabilities(
+            &mut reordered,
+            &mut CapabilityRanker::new(&required, &[], &[], &catalog),
+        );
+        assert_eq!(reordered, [capable, incapable]);
 
         // With nothing required the order is untouched.
-        assert_eq!(reorder_by_capabilities(&models, &HashSet::new()), models);
+        let nothing = HashSet::new();
+        let mut same = models.clone();
+        reorder_by_capabilities(
+            &mut same,
+            &mut CapabilityRanker::new(&nothing, &[], &[], &catalog),
+        );
+        assert_eq!(same, models);
     }
 
     #[test]

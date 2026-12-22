@@ -33,11 +33,13 @@ use crate::services::auth::{
     is_valid_api_key, mark_account_unavailable,
 };
 use crate::services::capacity_adapter::{
-    augment_models_with_capacity_adapter, get_active_adapter_strategy, strip_for_adapter_model,
+    CapabilityRanker, CapabilityTier, augment_models_with_capacity_adapter, find_combo,
+    get_active_adapter_strategy, strip_for_adapter_model,
 };
 use crate::services::combo::{
-    ComboAttempt, ComboOutcome, FusionOutcome, FusionTuning, detect_required_capabilities,
-    handle_combo_chat, handle_fusion_chat, is_zero_content_response,
+    ComboAttempt, ComboOutcome, ComboQueue, ComboSeat, FusionOutcome, FusionTuning,
+    detect_required_capabilities, get_rotated_models, handle_fusion_chat, is_zero_content_response,
+    run_combo_queue,
 };
 use crate::services::model::{ModelInfo, get_combo_models, get_model_info};
 use crate::services::token_refresh::{check_and_refresh_token, update_provider_credentials};
@@ -208,191 +210,239 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
         };
     }
 
-    let required = detect_required_capabilities(&body);
-    // The snapshot already carries every combo row, so the combo expansion
-    // below reads them from memory instead of re-querying `combos` a second time
-    // in the same request.
-    let combo_lookup = |name: &str| -> Option<Value> { lookup_combo(&config.combos, name) };
+    let route = Route {
+        db: db.clone(),
+        headers: Arc::new(headers.clone()),
+        endpoint: endpoint.map(str::to_string),
+        api_key,
+        chain: ComboChain::new(),
+        config,
+    };
+    if let Some(members) = combo_members(&route.config, &model_str) {
+        return chat_combo(route, body, model_str, members, false).await.0;
+    }
 
-    if let Some(combo_models) = get_combo_models(&model_str, combo_lookup) {
-        let strategy = combo_strategy(settings, &model_str);
-        let augmented =
-            augment_models_with_capacity_adapter(&combo_models, &required, settings, |target| {
-                request_capabilities(&config, target)
-            });
-        let adapter_added: HashSet<String> = augmented
+    // The target may still lack a modality the request needs, in which case a
+    // capacity-adapter model goes first.
+    let required = detect_required_capabilities(&body);
+    let (solo, tiers) = plan_models(
+        &route.config,
+        std::slice::from_ref(&model_str),
+        &required,
+        &[],
+        &[],
+    );
+    if solo.len() > 1 {
+        let strategy = get_active_adapter_strategy(&required, &route.config.settings);
+        let mut rotated = get_rotated_models(&solo, Some(&model_str), strategy, 1);
+        rotated.sort_by_key(|m| tiers.get(m).copied());
+        let branch = Branch {
+            chain: ComboChain::new(),
+            adapters: Arc::new(solo.iter().filter(|m| **m != model_str).cloned().collect()),
+            members: None,
+        };
+        let queue = ComboQueue::plan(&rotated, &branch, None, |_| false, false);
+        return run_queue(route, body, queue).await.0;
+    }
+
+    single_model(route, body, model_str, false).await.0
+}
+
+/// The request context every hop of a combo expansion shares. Cloned per hop,
+/// since a fusion panel runs its members as separate tasks.
+#[derive(Clone)]
+struct Route {
+    db: Db,
+    headers: Arc<HashMap<String, String>>,
+    endpoint: Option<String>,
+    api_key: Option<String>,
+    chain: ComboChain,
+    config: Arc<router_db::config_cache::ConfigSnapshot>,
+}
+
+/// What a queued seat needs from the combo it was planned in.
+#[derive(Debug, Clone)]
+struct Branch {
+    chain: ComboChain,
+    /// Models the capacity adapter added; their history is trimmed to fit.
+    adapters: Arc<HashSet<String>>,
+    /// The seat reruns its combo with only these members.
+    members: Option<Vec<String>>,
+}
+
+type Seat = ComboSeat<Branch>;
+/// A result, plus the seats a nested combo left for its parent to try.
+type Hop<'a> = Pin<Box<dyn Future<Output = (ChatResult, Vec<Seat>)> + Send + 'a>>;
+
+/// The members of a combo, or `None` when the name is not one or it is empty.
+fn combo_members(
+    config: &router_db::config_cache::ConfigSnapshot,
+    name: &str,
+) -> Option<Vec<String>> {
+    get_combo_models(name, |name| find_combo(&config.combos, name).cloned())
+}
+
+/// Order `members` for the request: capacity-adapter models first when no member
+/// fits, and each model's tier alongside. Tiers are empty when the request needs
+/// nothing special.
+fn plan_models(
+    config: &router_db::config_cache::ConfigSnapshot,
+    members: &[String],
+    required: &HashSet<String>,
+    combos: &[Value],
+    chain: &[String],
+) -> (Vec<String>, HashMap<String, CapabilityTier>) {
+    if required.is_empty() {
+        return (members.to_vec(), HashMap::new());
+    }
+    let capabilities = |target: &str| request_capabilities(config, target);
+    let mut ranker = CapabilityRanker::new(required, combos, chain, &capabilities);
+    let models = augment_models_with_capacity_adapter(members, &config.settings, &mut ranker);
+    let tiers = models.iter().map(|m| (m.clone(), ranker.tier(m))).collect();
+    (models, tiers)
+}
+
+/// `handleChatCombo(body, modelStr, comboModels, context)`: one level of combo
+/// expansion, top-level or nested.
+///
+/// With `defer_unsupported`, members that would drop an input of this request
+/// are returned instead of tried.
+fn chat_combo<'a>(
+    mut route: Route,
+    body: Value,
+    name: String,
+    members: Vec<String>,
+    defer_unsupported: bool,
+) -> Hop<'a> {
+    Box::pin(async move {
+        let outer_chain = route.chain.clone();
+        if let Err(error) = push_combo(&mut route.chain, &name) {
+            return (ChatResult::error(http_status::BAD_REQUEST, &error), vec![]);
+        }
+        // A member already being expanded leads back here; the others still work.
+        let reachable: Vec<String> = members
             .iter()
-            .filter(|m| !combo_models.contains(m))
+            .filter(|m| !m.is_empty() && !route.chain.contains(m))
             .cloned()
             .collect();
-
-        // The requested name is the outermost level of the expansion, so a combo
-        // that lists itself fails here instead of one level deeper.
-        let mut chain = ComboChain::new();
-        if let Err(error) = push_combo(&mut chain, &model_str) {
-            return ChatResult::error(http_status::BAD_REQUEST, &error);
+        if reachable.is_empty() {
+            let error = members
+                .iter()
+                .find_map(|m| push_combo(&mut route.chain.clone(), m).err())
+                .unwrap_or_else(|| "No reachable combo members".to_string());
+            return (ChatResult::error(http_status::BAD_REQUEST, &error), vec![]);
         }
 
+        let config = Arc::clone(&route.config);
+        let settings = &config.settings;
+        let required = detect_required_capabilities(&body);
+        let (models, tiers) =
+            plan_models(&config, &reachable, &required, &config.combos, &route.chain);
+        let strategy = combo_strategy(settings, &name);
+
         if strategy == "fusion" {
-            return run_fusion(
-                db,
-                body,
-                combo_models,
-                settings,
-                &model_str,
-                headers,
-                endpoint,
-                api_key,
-                chain,
-                Arc::clone(&config),
-            )
-            .await;
+            let (panel, later): (Vec<String>, Vec<String>) = reachable.into_iter().partition(|m| {
+                !defer_unsupported || tiers.get(m) != Some(&CapabilityTier::Unsupported)
+            });
+            let (result, mut deferred) =
+                run_fusion(route, body, panel, &name, defer_unsupported).await;
+            if !later.is_empty() {
+                deferred.push(ComboSeat {
+                    model: name,
+                    branch: Branch {
+                        chain: outer_chain,
+                        adapters: Arc::default(),
+                        members: Some(later),
+                    },
+                    may_defer: false,
+                    last_resort: true,
+                });
+            }
+            return (result, deferred);
         }
 
         let sticky = settings
             .get("comboStickyRoundRobinLimit")
             .and_then(Value::as_u64)
             .unwrap_or(1);
-        let slot: ResultSlot = Arc::new(Mutex::new(None));
-        let outcome = handle_combo_chat(
-            &body,
-            &augmented,
-            Some(&model_str),
-            strategy,
-            sticky,
-            true,
-            combo_closure(
-                db,
-                &body,
-                &adapter_added,
-                headers,
-                endpoint,
-                api_key.clone(),
-                Arc::clone(&slot),
-                &chain,
-                &config,
+        let mut rotated = get_rotated_models(&models, Some(&name), strategy, sticky);
+        let tier_of = |m: &String| tiers.get(m).copied().unwrap_or(CapabilityTier::Full);
+        // Stable, so fallback and round-robin order survive among equals.
+        rotated.sort_by_key(tier_of);
+        if rotated.first() != models.first() && !required.is_empty() {
+            tracing::info!("COMBO auto-switch for {required:?} -> {}", rotated[0]);
+        }
+        let ranks: Vec<CapabilityTier> = rotated.iter().map(tier_of).collect();
+        let branch = Branch {
+            chain: route.chain.clone(),
+            adapters: Arc::new(
+                models
+                    .iter()
+                    .filter(|m| !members.contains(m))
+                    .cloned()
+                    .collect(),
             ),
-        )
-        .await;
-        return combo_result(outcome, &slot);
-    }
-
-    let solo = augment_models_with_capacity_adapter(
-        std::slice::from_ref(&model_str),
-        &required,
-        settings,
-        |target| request_capabilities(&config, target),
-    );
-    if solo.len() > 1 {
-        let adapter_added: HashSet<String> =
-            solo.iter().filter(|m| **m != model_str).cloned().collect();
-        let strategy = get_active_adapter_strategy(&required, settings);
-        let slot: ResultSlot = Arc::new(Mutex::new(None));
-        let outcome = handle_combo_chat(
-            &body,
-            &solo,
-            Some(&model_str),
-            strategy,
-            1,
-            true,
-            combo_closure(
-                db,
-                &body,
-                &adapter_added,
-                headers,
-                endpoint,
-                api_key.clone(),
-                Arc::clone(&slot),
-                &ComboChain::new(),
-                &config,
-            ),
-        )
-        .await;
-        return combo_result(outcome, &slot);
-    }
-
-    handle_single_model_chat(
-        db,
-        body,
-        &model_str,
-        headers,
-        endpoint,
-        api_key,
-        ComboChain::new(),
-        config,
-    )
-    .await
+            members: None,
+        };
+        let queue = ComboQueue::plan(
+            &rotated,
+            &branch,
+            (!required.is_empty()).then_some(ranks.as_slice()),
+            |m| find_combo(&config.combos, m).is_some(),
+            defer_unsupported,
+        );
+        run_queue(route, body, queue).await
+    })
 }
 
-/// The `withCapacityAdapterStripping((b, m) => handleSingleModelChat(...))`
-/// callback, storing the winning result so the combo loop can hand it back.
-#[allow(clippy::too_many_arguments)]
-fn combo_closure<'a>(
-    db: &'a Db,
-    body: &'a Value,
-    adapter_added: &'a HashSet<String>,
-    headers: &'a HashMap<String, String>,
-    endpoint: Option<&'a str>,
-    api_key: Option<String>,
-    slot: ResultSlot,
-    chain: &'a ComboChain,
-    config: &'a Arc<router_db::config_cache::ConfigSnapshot>,
-) -> impl FnMut(
-    usize,
-    &str,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ComboAttempt> + Send + 'a>> {
-    move |_index, model| {
-        let model = model.to_string();
-        let mut attempt_body = body.clone();
-        if let Some(trimmed) = strip_for_adapter_model(&attempt_body, &model, adapter_added) {
-            attempt_body = trimmed;
-        }
-        let api_key = api_key.clone();
+/// Run a combo's seats and turn the outcome into the client's response. The
+/// combo loop only carries an index, so the winning body rides out in a slot.
+async fn run_queue(
+    route: Route,
+    body: Value,
+    queue: ComboQueue<Branch>,
+) -> (ChatResult, Vec<Seat>) {
+    let slot: ResultSlot = Arc::new(Mutex::new(None));
+    let (outcome, deferred) = run_combo_queue(queue, |_index, seat: &Seat| {
+        let seat = seat.clone();
         let slot = Arc::clone(&slot);
-        // Each attempt starts from the chain this combo was expanded under, so a
-        // member that is itself a combo extends the same path.
-        let chain = chain.clone();
-        let config = Arc::clone(config);
-        Box::pin(async move {
-            let result = handle_single_model_chat(
-                db,
-                attempt_body,
-                &model,
-                headers,
-                endpoint,
-                api_key,
-                chain,
-                config,
-            )
-            .await;
-            if result.success() {
-                // Only a buffered JSON body can be inspected. A live stream has
-                // already begun writing to the client, so it always wins.
-                let zero_content = match &result.body {
-                    ChatBody::Json(text) => serde_json::from_str::<Value>(text)
-                        .is_ok_and(|v| is_zero_content_response(&v)),
-                    ChatBody::Bytes(bytes) => serde_json::from_slice::<Value>(bytes)
-                        .is_ok_and(|v| is_zero_content_response(&v)),
-                    ChatBody::Stream(_) => false,
-                };
-                let attempt = if zero_content {
-                    ComboAttempt::zero_content()
-                } else {
-                    ComboAttempt::ok()
-                };
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-                attempt
-            } else {
-                ComboAttempt::failed(
-                    result.status,
-                    result
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| result.status.to_string()),
-                )
+        let mut route = route.clone();
+        let body = strip_for_adapter_model(&body, &seat.model, &seat.branch.adapters)
+            .unwrap_or_else(|| body.clone());
+        async move {
+            route.chain = seat.branch.chain;
+            let (result, deferred) = match seat.branch.members {
+                Some(members) => chat_combo(route, body, seat.model, members, false).await,
+                None => single_model(route, body, seat.model, seat.may_defer).await,
+            };
+            if !result.success() {
+                let message = result
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| result.status.to_string());
+                return (ComboAttempt::failed(result.status, message), deferred);
             }
-        })
-    }
+            // Only a buffered JSON body can be inspected. A live stream has
+            // already begun writing to the client, so it always wins.
+            let zero_content = match &result.body {
+                ChatBody::Json(text) => {
+                    serde_json::from_str::<Value>(text).is_ok_and(|v| is_zero_content_response(&v))
+                }
+                ChatBody::Bytes(bytes) => serde_json::from_slice::<Value>(bytes)
+                    .is_ok_and(|v| is_zero_content_response(&v)),
+                ChatBody::Stream(_) => false,
+            };
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            let attempt = if zero_content {
+                ComboAttempt::zero_content()
+            } else {
+                ComboAttempt::ok()
+            };
+            (attempt, deferred)
+        }
+    })
+    .await;
+    (combo_result(outcome, &slot), deferred)
 }
 
 /// Map a combo outcome onto the response.
@@ -466,123 +516,54 @@ fn push_combo(chain: &mut ComboChain, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey)`.
+/// `handleSingleModelChat(body, modelStr, context)`.
 ///
-/// Boxed because it and [`run_fusion`] call each other: an unboxed cycle makes
+/// Boxed because it and [`chat_combo`] call each other: an unboxed cycle makes
 /// the compiler's type computation diverge (`E0391`), so the box erases one
 /// edge of the cycle.
-// The parameters are the request context, threaded unchanged through the combo
-// and fusion recursion; grouping them into a struct would only move the same
-// fields behind one more indirection on every hop.
-#[allow(clippy::too_many_arguments)]
-pub fn handle_single_model_chat<'a>(
-    db: &'a Db,
+fn single_model<'a>(
+    route: Route,
     body: Value,
-    model_str: &'a str,
-    headers: &'a HashMap<String, String>,
-    endpoint: Option<&'a str>,
-    api_key: Option<String>,
-    chain: ComboChain,
-    config: Arc<router_db::config_cache::ConfigSnapshot>,
-) -> Pin<Box<dyn Future<Output = ChatResult> + Send + 'a>> {
-    Box::pin(handle_single_model_chat_inner(
-        db, body, model_str, headers, endpoint, api_key, chain, config,
-    ))
+    model_str: String,
+    defer_unsupported: bool,
+) -> Hop<'a> {
+    Box::pin(async move {
+        let info: ModelInfo = get_model_info(
+            &model_str,
+            Some(&route.config.aliases),
+            |name| find_combo(&route.config.combos, name).cloned(),
+            &route.config.nodes,
+        );
+        if !info.provider.is_empty() {
+            return (call_provider(&route, body, info).await, vec![]);
+        }
+        match combo_members(&route.config, &model_str) {
+            Some(members) => chat_combo(route, body, model_str, members, defer_unsupported).await,
+            None => {
+                let error = ChatResult::error(http_status::BAD_REQUEST, "Invalid model format");
+                (error, vec![])
+            }
+        }
+    })
 }
 
-// Same context as the boxed wrapper above, minus the `Box::pin`.
-#[allow(clippy::too_many_arguments)]
-async fn handle_single_model_chat_inner(
-    db: &Db,
-    body: Value,
-    model_str: &str,
-    headers: &HashMap<String, String>,
-    endpoint: Option<&str>,
-    api_key: Option<String>,
-    mut chain: ComboChain,
-    config: Arc<router_db::config_cache::ConfigSnapshot>,
-) -> ChatResult {
+/// Send the request to one provider, moving through its accounts until one
+/// answers or the failure is not the account's.
+async fn call_provider(route: &Route, body: Value, info: ModelInfo) -> ChatResult {
     let log: Arc<dyn ChatLog> = Arc::new(TracingChatLog);
-    let combo_lookup = |name: &str| -> Option<Value> { lookup_combo(&config.combos, name) };
-
-    let info: ModelInfo = get_model_info(
-        model_str,
-        Some(&config.aliases),
-        combo_lookup,
-        &config.nodes,
-    );
-
-    if info.provider.is_empty() {
-        // A combo name that reached the single-model path: re-check, since the
-        // caller may have routed here directly.
-        if let Some(combo_models) = get_combo_models(model_str, combo_lookup) {
-            // The chain covers the whole expansion below, including the
-            // recursion through `combo_closure` and `run_fusion`.
-            if let Err(error) = push_combo(&mut chain, model_str) {
-                return ChatResult::error(http_status::BAD_REQUEST, &error);
-            }
-            let settings = &config.settings;
-            let strategy = combo_strategy(settings, model_str);
-            if strategy == "fusion" {
-                return run_fusion(
-                    db,
-                    body,
-                    combo_models,
-                    settings,
-                    model_str,
-                    headers,
-                    endpoint,
-                    api_key,
-                    chain,
-                    Arc::clone(&config),
-                )
-                .await;
-            }
-            let required = detect_required_capabilities(&body);
-            let augmented = augment_models_with_capacity_adapter(
-                &combo_models,
-                &required,
-                settings,
-                |target| request_capabilities(&config, target),
-            );
-            let sticky = settings
-                .get("comboStickyRoundRobinLimit")
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            let adapter_added: HashSet<String> = augmented
-                .iter()
-                .filter(|m| !combo_models.contains(m))
-                .cloned()
-                .collect();
-            let slot: ResultSlot = Arc::new(Mutex::new(None));
-            let outcome = handle_combo_chat(
-                &body,
-                &augmented,
-                Some(model_str),
-                strategy,
-                sticky,
-                true,
-                combo_closure(
-                    db,
-                    &body,
-                    &adapter_added,
-                    headers,
-                    endpoint,
-                    api_key,
-                    Arc::clone(&slot),
-                    &chain,
-                    &config,
-                ),
-            )
-            .await;
-            return combo_result(outcome, &slot);
-        }
-        return ChatResult::error(http_status::BAD_REQUEST, "Invalid model format");
-    }
+    let Route {
+        db,
+        headers,
+        endpoint,
+        api_key,
+        config,
+        ..
+    } = route;
+    let endpoint = endpoint.as_deref();
 
     let provider = info.provider.clone();
     let model = info.model.clone();
-    let capabilities = configured_capabilities(&config, &provider, &model);
+    let capabilities = configured_capabilities(config, &provider, &model);
     let user_agent = headers.get("user-agent").map(String::as_str).unwrap_or("");
 
     let mut exclude: HashSet<String> = HashSet::new();
@@ -686,7 +667,7 @@ async fn handle_single_model_chat_inner(
             credentials: &mut credentials,
             log: Some(Arc::clone(&log)),
             hooks: Some(Arc::new(DbHooks)),
-            client_headers: headers,
+            client_headers: headers.as_ref(),
             client_body: Some(&body),
             client_endpoint: endpoint,
             connection_id: Some(&connection_id),
@@ -771,66 +752,58 @@ async fn handle_single_model_chat_inner(
 }
 
 /// `handleFusionChat(...)`: run the panel non-streaming, then the judge.
-#[allow(clippy::too_many_arguments)]
+///
+/// With `defer_unsupported`, last resorts of nested panel members are returned
+/// in member order, whatever order the panel finished in.
 async fn run_fusion(
-    db: &Db,
+    route: Route,
     body: Value,
-    combo_models: Vec<String>,
-    settings: &Value,
-    combo_name: &str,
-    headers: &HashMap<String, String>,
-    endpoint: Option<&str>,
-    api_key: Option<String>,
-    chain: ComboChain,
-    config: Arc<router_db::config_cache::ConfigSnapshot>,
-) -> ChatResult {
-    let combo_strategies = settings.get("comboStrategies");
-    let judge_model = combo_strategies
-        .and_then(|c| c.get(combo_name))
+    panel: Vec<String>,
+    name: &str,
+    defer_unsupported: bool,
+) -> (ChatResult, Vec<Seat>) {
+    let combo_config = route
+        .config
+        .settings
+        .get("comboStrategies")
+        .and_then(|c| c.get(name));
+    let judge_model = combo_config
         .and_then(|c| c.get("judgeModel"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let tuning = combo_strategies
-        .and_then(|c| c.get(combo_name))
+        .and_then(Value::as_str);
+    let tuning = combo_config
         .and_then(|c| c.get("fusionTuning"))
         .and_then(parse_fusion_tuning);
 
-    let panel_body = body.clone();
-    let panel_headers = headers.clone();
-    let panel_api_key = api_key.clone();
-    // The fusion callback is spawned per panel model, so it must own its
-    // captures: `db` is `Arc`-backed and cheap to clone, the endpoint becomes a
-    // `String`.
-    let panel_db = db.clone();
-    let panel_endpoint = endpoint.map(str::to_string);
-    // The panel runs each member as its own task, so the chain has to be owned
-    // and cloned per callback rather than borrowed.
-    let panel_chain = chain.clone();
-    let panel_config = Arc::clone(&config);
+    let deferred: Arc<Mutex<HashMap<String, Vec<Seat>>>> = Arc::default();
+    let members: Arc<HashSet<String>> = Arc::new(panel.iter().cloned().collect());
+    let call = {
+        let route = route.clone();
+        let deferred = Arc::clone(&deferred);
+        move |body: Value, model: String| {
+            let route = route.clone();
+            let deferred = Arc::clone(&deferred);
+            let defer = defer_unsupported && members.contains(&model);
+            async move {
+                let (result, seats) = single_model(route, body, model.clone(), defer).await;
+                if !seats.is_empty() {
+                    let mut deferred = deferred.lock().unwrap_or_else(|e| e.into_inner());
+                    deferred.insert(model, seats);
+                }
+                result
+            }
+        }
+    };
+
+    let panel_call = call.clone();
     let outcome = handle_fusion_chat(
         &body,
-        &combo_models,
-        judge_model.as_deref(),
+        &panel,
+        judge_model,
         tuning,
-        move |panel_body: Value, model: String, _is_panel: bool| {
-            let headers = panel_headers.clone();
-            let api_key = panel_api_key.clone();
-            let db = panel_db.clone();
-            let endpoint = panel_endpoint.clone();
-            let chain = panel_chain.clone();
-            let config = Arc::clone(&panel_config);
+        move |body: Value, model: String, _is_panel: bool| {
+            let call = panel_call(body, model);
             async move {
-                let result = handle_single_model_chat(
-                    &db,
-                    panel_body,
-                    &model,
-                    &headers,
-                    endpoint.as_deref(),
-                    api_key,
-                    chain,
-                    config,
-                )
-                .await;
+                let result = call.await;
                 if !result.success() {
                     return Err(ComboAttempt::failed(
                         result.status,
@@ -847,19 +820,18 @@ async fn run_fusion(
     )
     .await;
 
-    match outcome {
-        FusionOutcome::Judge { body, model } => {
-            handle_single_model_chat(db, body, &model, headers, endpoint, api_key, chain, config)
-                .await
-        }
-        FusionOutcome::Direct { model } => {
-            handle_single_model_chat(
-                db, panel_body, &model, headers, endpoint, api_key, chain, config,
-            )
-            .await
-        }
+    let result = match outcome {
+        FusionOutcome::Judge { body, model } => call(body, model).await,
+        FusionOutcome::Direct { model } => call(body, model).await,
         FusionOutcome::Failed { status, message } => ChatResult::error(status, &message),
-    }
+    };
+    let mut deferred = deferred.lock().unwrap_or_else(|e| e.into_inner());
+    let deferred = panel
+        .iter()
+        .filter_map(|m| deferred.remove(m))
+        .flatten()
+        .collect();
+    (result, deferred)
 }
 
 fn parse_fusion_tuning(value: &Value) -> Option<FusionTuning> {
@@ -887,13 +859,6 @@ fn combo_strategy<'a>(settings: &'a Value, name: &str) -> &'a str {
         .and_then(Value::as_str)
         .or_else(|| settings.get("comboStrategy").and_then(Value::as_str))
         .unwrap_or("fallback")
-}
-
-fn lookup_combo(combos: &[Value], name: &str) -> Option<Value> {
-    combos
-        .iter()
-        .find(|c| c.get("name").and_then(Value::as_str) == Some(name))
-        .cloned()
 }
 
 /// `saveRequestUsage(entry)`. The callback is synchronous, so the write blocks
