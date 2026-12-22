@@ -5,6 +5,59 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-23
+
+Brings over the changes from 9router 0.6.5 that apply to the providers shipped here.
+
+### Security
+
+- The gateway now stores the reasoning that providers sign or encrypt, so a
+  conversation can continue when the client drops it. It is encrypted in the
+  database, kept for seven days and left out of backups. The key is a new file,
+  `auth/thinking-cache.key`, in the data directory.
+- The Cloudflare relay no longer forwards headers that identify the caller, such
+  as `x-forwarded-for` and `cf-connecting-ip`. Redeploy existing relays to get this.
+- A malformed upstream stream line is logged by its length only. The log used to
+  include up to 100 characters of it.
+
+### Added
+
+- Model lists come from each connected provider and refresh every six hours. If a
+  refresh fails, the last saved list stays. The provider page shows the last sync
+  and has a Refresh button.
+- `GET /api/usage/keys` reports usage for every API key, including unused ones.
+  It and `GET /api/usage/stats` accept `keyId`. See `docs/USAGE-BY-KEY.md`.
+- OpenRouter accounts show credits, budget and the free requests left today.
+- New models for Mistral, NVIDIA, OpenCode Go, CodeBuddy and BazaarLink, with
+  limits and prices. Prices and limits for Claude Opus and Sonnet 5.6.
+- Persistent reasoning effort for GPT-6.3 Astra in Codex.
+
+### Changed
+
+- The database gains a `thinkingCache` table (schema version 3), the same one
+  9router 0.6.5 adds. A backup is taken before the upgrade, as usual.
+- Providers that can serve a request now are listed first on the Providers page.
+- Console Log colours each line by its log level.
+- DeepSeek V4 Pro cost estimates use the current off-peak price.
+
+### Fixed
+
+- Combos look inside nested combos when a request carries an image, file, audio
+  or video, and try every member that accepts it before one that would drop it.
+- Trimming a long history no longer separates a tool call from its result.
+- Codex tool namespaces and custom tools work through providers that only accept
+  Chat Completions.
+- OpenCode replies use the tool names the client declared. They used to come back
+  renamed, so clients rejected the call. Tools that differ only by case both work.
+- Reasoning from one provider or account is no longer sent to another that
+  rejects it. Codex retries once without reasoning it refuses.
+- Codex model discovery sends the current client version. It was stuck on an old
+  one, which hid newer models.
+- Muse Ember 1.1 on OpenCode Go uses the Responses API and supports `max` effort.
+- Requests translated from Claude format respect the model's output limit.
+- CodeBuddy uses the limits its service reports.
+- NVIDIA Nemotron 3.5 Lightning no longer returns empty answers.
+
 ## [0.1.19] - 2026-12-21
 
 ### Changed
