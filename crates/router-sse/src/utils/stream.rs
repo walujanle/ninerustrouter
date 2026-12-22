@@ -19,7 +19,7 @@
 //!   target is Responses. The sentinel is skipped, and the flush null-chunk
 //!   translation still has to run.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
@@ -31,7 +31,9 @@ use serde_json::{Value, json};
 use crate::executors::executor::ByteStream;
 use crate::translator::concerns::primitives::js_truthy_opt;
 use crate::translator::formats;
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::{ResponseState, init_state, translate_response};
+use crate::utils::fingerprint::restore_tool_names;
 use crate::utils::responses_stream_helpers::{
     format_incomplete_openai_responses_stream_failure, get_openai_responses_event_name,
     is_openai_responses_terminal_event,
@@ -133,7 +135,7 @@ pub struct SseStreamOptions {
     /// delta is lifted before it is forwarded.
     pub reasoning_alias_fields: bool,
     pub tool_name_map: Option<HashMap<String, String>>,
-    pub custom_tool_names: Vec<String>,
+    pub responses_tools: ResponsesTools,
     pub model: Option<String>,
     pub connection_id: Option<String>,
     /// Input tokens, estimated once from the request body when the stream is
@@ -156,7 +158,7 @@ impl Default for SseStreamOptions {
             provider: None,
             reasoning_alias_fields: false,
             tool_name_map: None,
-            custom_tool_names: Vec::new(),
+            responses_tools: ResponsesTools::default(),
             model: None,
             connection_id: None,
             input_tokens: 0,
@@ -232,14 +234,13 @@ struct SseStream {
 impl SseStream {
     fn new(mut opts: SseStreamOptions) -> Self {
         let session_id = opts.session_id.take();
-        let tool_name_map = opts.tool_name_map.take();
-        let custom_tool_names = std::mem::take(&mut opts.custom_tool_names);
+        let responses_tools = std::mem::take(&mut opts.responses_tools);
 
         let state = (opts.mode == StreamMode::Translate).then(|| {
             let mut state = init_state(&opts.source_format);
             state.provider = opts.provider.clone();
-            state.tool_name_map = tool_name_map;
-            state.custom_tool_names = custom_tool_names.into_iter().collect::<HashSet<_>>();
+            state.tool_name_map = opts.tool_name_map.take();
+            state.responses_tools = responses_tools;
             state.model = opts.model.clone();
             state.session_id = session_id;
             state.target_format = opts.target_format.clone();
@@ -455,8 +456,13 @@ impl SseStream {
 
             let id_fixed = fix_invalid_id(&mut parsed);
 
+            // A tool sent under an alias must come back under the name the
+            // client declared, or it refuses the call as an unknown tool.
+            let map = self.opts.tool_name_map.as_ref();
+            restore_tool_names(&mut parsed, map);
+
             // Letta and friends require `object`/`created` on every chunk.
-            let mut fields_injected = false;
+            let mut fields_injected = map.is_some_and(|m| !m.is_empty());
             if parsed.get("choices").is_some() {
                 if !js_truthy_opt(parsed.get("object")) {
                     insert_field(&mut parsed, "object", json!("chat.completion.chunk"));
@@ -982,6 +988,18 @@ mod tests {
 ",
         ));
         assert!(out.contains("\"reasoning_content\":\"real\""), "{out}");
+    }
+
+    #[test]
+    fn a_passthrough_stream_restores_a_renamed_tool() {
+        let mut opts = SseStreamOptions::new(StreamMode::Passthrough, formats::OPENAI);
+        opts.tool_name_map = Some(HashMap::from([("read_client".into(), "Read".into())]));
+        let mut stream = SseStream::new(opts);
+        let out = text_of(stream.push(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"read_client\",\"arguments\":\"read_client\"}}]}}]}\n\n",
+        ));
+        assert!(out.contains("\"name\":\"Read\""), "{out}");
+        assert!(out.contains("\"arguments\":\"read_client\""), "{out}");
     }
 
     fn translate(target: &str, source: &str) -> SseStream {

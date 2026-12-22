@@ -634,6 +634,7 @@ impl Executor for CommandCodeExecutor {
                 proxy_options: req.proxy_options.clone(),
                 provider_session_id: req.provider_session_id,
                 client_tool: req.client_tool,
+                reasoning: req.reasoning,
             };
             let mut result = self.inner.execute(inner_req).await?;
 

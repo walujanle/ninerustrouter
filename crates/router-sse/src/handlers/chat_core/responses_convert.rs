@@ -5,29 +5,11 @@
 //! lives in one shared module both siblings depend on, so there is a single
 //! implementation rather than two byte-identical copies.
 
-use std::collections::HashSet;
-
 use serde_json::{Map, Value, json};
 
 use crate::translator::concerns::primitives::{js_number, js_string, js_truthy};
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::schema::{responses_item, role};
-
-/// `extractCustomToolInput(argumentsValue)`.
-pub(crate) fn extract_custom_tool_input(arguments_value: Option<&Value>) -> String {
-    let arguments_text = match arguments_value {
-        Some(Value::String(s)) => s.clone(),
-        Some(value) if js_truthy(value) => {
-            serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())
-        }
-        _ => "{}".to_string(),
-    };
-    if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(&arguments_text)
-        && let Some(input) = parsed.get("input").and_then(Value::as_str)
-    {
-        return input.to_string();
-    }
-    arguments_text
-}
 
 /// `resp_${id}`.replace(/^resp_chatcmpl-/, "resp_").
 pub(crate) fn responses_id(id: Option<&Value>) -> String {
@@ -51,7 +33,7 @@ pub(crate) fn responses_id(id: Option<&Value>) -> String {
 /// from `choices[0].finish_reason`".
 pub(crate) fn completion_to_responses(
     response_body: &Value,
-    custom_tool_names: Option<&HashSet<String>>,
+    tools: &ResponsesTools,
     status: Option<&str>,
 ) -> Value {
     let Some(choice) = response_body.get("choices").and_then(|c| c.get(0)) else {
@@ -84,42 +66,13 @@ pub(crate) fn completion_to_responses(
 
     if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
         for tool_call in tool_calls {
-            let function = tool_call.get("function").cloned().unwrap_or(json!({}));
-            let name = function.get("name").and_then(Value::as_str).unwrap_or("");
-            let custom = custom_tool_names.is_some_and(|names| names.contains(name));
+            let function = tool_call.get("function");
+            let name = function
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let id = tool_call.get("id").and_then(Value::as_str).unwrap_or("");
-
-            let mut item = Map::new();
-            item.insert(
-                "type".into(),
-                json!(if custom {
-                    responses_item::CUSTOM_TOOL_CALL
-                } else {
-                    responses_item::FUNCTION_CALL
-                }),
-            );
-            item.insert(
-                "id".into(),
-                json!(format!("{}_{id}", if custom { "ctc" } else { "fc" })),
-            );
-            item.insert("call_id".into(), json!(id));
-            item.insert("name".into(), json!(name));
-            if custom {
-                item.insert(
-                    "input".into(),
-                    json!(extract_custom_tool_input(function.get("arguments"))),
-                );
-            } else {
-                let arguments = match function.get("arguments") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(value) => {
-                        serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())
-                    }
-                    None => "{}".to_string(),
-                };
-                item.insert("arguments".into(), json!(arguments));
-            }
-            output.push(Value::Object(item));
+            output.push(tools.call_item(id, name, function.and_then(|f| f.get("arguments"))));
         }
     }
 

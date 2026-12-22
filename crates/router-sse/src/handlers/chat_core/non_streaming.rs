@@ -16,7 +16,6 @@
 //! DB-free: usage saving, log appending and pending-request tracking become
 //! [`ChatResult`] fields the server persists.
 
-use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -32,6 +31,7 @@ use crate::runtime_config::{STREAM_FIRST_CHUNK_TIMEOUT_MS, http_status};
 use crate::translator::concerns::finish_reason::from_openai_finish;
 use crate::translator::concerns::primitives::{js_number, js_string, js_truthy};
 use crate::translator::formats;
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::schema::role;
 use crate::utils::fingerprint::restore_tool_names;
 
@@ -157,9 +157,9 @@ pub fn open_ai_completion_to_claude_message(response_body: &Value) -> Value {
 /// converter derives that when the caller passes no explicit status.
 pub fn open_ai_completion_to_responses(
     response_body: &Value,
-    custom_tool_names: Option<&HashSet<String>>,
+    responses_tools: &ResponsesTools,
 ) -> Value {
-    super::responses_convert::completion_to_responses(response_body, custom_tool_names, None)
+    super::responses_convert::completion_to_responses(response_body, responses_tools, None)
 }
 
 /// `translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames)`.
@@ -172,13 +172,19 @@ pub fn translate_non_streaming_response(
     response_body: Value,
     target_format: &str,
     source_format: &str,
-    custom_tool_names: Option<&HashSet<String>>,
+    responses_tools: &ResponsesTools,
 ) -> Value {
     if target_format == source_format {
         return response_body;
     }
-    if target_format == formats::OPENAI && source_format == formats::OPENAI_RESPONSES {
-        return open_ai_completion_to_responses(&response_body, custom_tool_names);
+    if source_format == formats::OPENAI_RESPONSES {
+        let chat = translate_non_streaming_response(
+            response_body,
+            target_format,
+            formats::OPENAI,
+            responses_tools,
+        );
+        return open_ai_completion_to_responses(&chat, responses_tools);
     }
     if target_format == formats::OPENAI && source_format == formats::CLAUDE {
         return open_ai_completion_to_claude_message(&response_body);
@@ -475,6 +481,7 @@ pub async fn handle_non_streaming_response(
     // Unwrap before anything reads choices/usage, so usage tracking sees the
     // inner `data` object.
     response_body = unwrap_cline_envelope(response_body, ctx.provider);
+    restore_tool_names(&mut response_body, ctx.tool_name_map);
 
     let usage = extract_usage_from_response(&response_body);
     let latency = router_db::time::now_ms() - ctx.request_start_time_ms;
@@ -502,7 +509,7 @@ pub async fn handle_non_streaming_response(
             response_body,
             ctx.target_format,
             ctx.source_format,
-            ctx.custom_tool_names,
+            ctx.responses_tools,
         )
     } else {
         response_body
@@ -597,8 +604,6 @@ pub async fn handle_non_streaming_response(
         translated_response
     );
 
-    restore_tool_names(&mut translated_response, ctx.tool_name_map);
-
     let mut out_headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
         ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
@@ -649,7 +654,12 @@ mod tests {
             "stop_reason": "tool_use",
             "usage": {"input_tokens": 11, "output_tokens": 4},
         });
-        let out = translate_non_streaming_response(body, formats::CLAUDE, formats::OPENAI, None);
+        let out = translate_non_streaming_response(
+            body,
+            formats::CLAUDE,
+            formats::OPENAI,
+            &ResponsesTools::default(),
+        );
 
         assert_eq!(out["id"], json!("chatcmpl-msg_1"));
         assert_eq!(out["object"], json!("chat.completion"));
@@ -681,7 +691,12 @@ mod tests {
             "content": null,
             "stop_reason": "end_turn",
         });
-        let out = translate_non_streaming_response(body, formats::CLAUDE, formats::OPENAI, None);
+        let out = translate_non_streaming_response(
+            body,
+            formats::CLAUDE,
+            formats::OPENAI,
+            &ResponsesTools::default(),
+        );
         assert_eq!(out["choices"][0]["message"]["content"], json!(""));
         assert_eq!(out["choices"][0]["finish_reason"], json!("stop"));
     }
@@ -689,8 +704,12 @@ mod tests {
     #[test]
     fn claude_to_openai_passes_through_an_already_openai_body() {
         let body = json!({"choices": [{"message": {"content": "x"}}]});
-        let out =
-            translate_non_streaming_response(body.clone(), formats::CLAUDE, formats::OPENAI, None);
+        let out = translate_non_streaming_response(
+            body.clone(),
+            formats::CLAUDE,
+            formats::OPENAI,
+            &ResponsesTools::default(),
+        );
         assert_eq!(out, body);
 
         let scalar = json!({"content": "plain string"});
@@ -698,7 +717,7 @@ mod tests {
             scalar.clone(),
             formats::CLAUDE,
             formats::OPENAI,
-            None,
+            &ResponsesTools::default(),
         );
         assert_eq!(out, scalar);
     }
@@ -718,7 +737,7 @@ mod tests {
             }],
             "usage": {"prompt_tokens": 1, "completion_tokens": 2},
         });
-        let out = open_ai_completion_to_responses(&body, None);
+        let out = open_ai_completion_to_responses(&body, &ResponsesTools::default());
         assert_eq!(out["id"], json!("resp_zz"));
         assert_eq!(out["status"], json!("completed"));
         assert_eq!(out["created_at"], json!(42));
@@ -728,7 +747,7 @@ mod tests {
         // A `length` finish is surfaced verbatim, unlike the sse_to_json copy.
         let mut length_body = body.clone();
         length_body["choices"][0]["finish_reason"] = json!("length");
-        let out = open_ai_completion_to_responses(&length_body, None);
+        let out = open_ai_completion_to_responses(&length_body, &ResponsesTools::default());
         assert_eq!(out["status"], json!("length"));
     }
 
@@ -760,7 +779,12 @@ mod tests {
     fn same_format_is_the_identity() {
         let body = json!({"anything": true});
         assert_eq!(
-            translate_non_streaming_response(body.clone(), formats::OPENAI, formats::OPENAI, None),
+            translate_non_streaming_response(
+                body.clone(),
+                formats::OPENAI,
+                formats::OPENAI,
+                &ResponsesTools::default()
+            ),
             body
         );
     }

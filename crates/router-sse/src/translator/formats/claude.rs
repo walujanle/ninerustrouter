@@ -20,7 +20,9 @@ use serde_json::{Map, Value, json};
 
 use crate::catalog::get_capabilities_for_model;
 use crate::runtime_config::DEFAULT_MAX_TOKENS;
+use crate::services::thinking_replay::{ReasoningScope, replay_policy};
 use crate::session_manager::{SessionIdentityInput, resolve_session_id};
+use crate::translator::formats;
 use crate::translator::schema::{claude_block, role};
 use crate::utils::claude_cloaking::apply_cloaking;
 use crate::utils::claude_signature::is_valid_claude_signature;
@@ -36,21 +38,66 @@ static CLAUDE_SERVER_TOOL_USE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("^srvtoolu_[a-zA-Z0-9_]+$").unwrap());
 
 /// `handlesThinkingBlocks(provider)`.
-fn handles_thinking_blocks(provider: Option<&str>) -> bool {
-    provider.is_some_and(|p| p.starts_with("anthropic-compatible")) || provider == Some("deepseek")
+fn handles_thinking_blocks(provider: Option<&str>, text_only: bool) -> bool {
+    text_only || provider.is_some_and(|p| p.starts_with("anthropic-compatible"))
+}
+
+/// Whether this provider takes plain reasoning text back, without a signature.
+fn takes_plain_thinking(provider: Option<&str>, body: &Value) -> bool {
+    replay_policy(provider, formats::CLAUDE, body_model(body)).text_only
+}
+
+/// Whether a thinking block may stay. An issuer recorded for its signature
+/// decides; otherwise its shape does. Neither value is ever logged.
+fn is_keepable(block: &Value, scope: Option<&ReasoningScope>) -> bool {
+    let redacted = block["type"] == claude_block::REDACTED_THINKING;
+    let key = if redacted { "data" } else { "signature" };
+    let Some(value) = block[key].as_str().filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    scope
+        .and_then(|scope| scope.issued_here(value))
+        .unwrap_or_else(|| redacted || is_valid_claude_signature(Some(value)))
+}
+
+/// `addDefaultThinking(body, provider, policy)`: thinking mode wants a thinking
+/// block ahead of each tool call. Runs last, so a placeholder only stands in
+/// where neither the client nor the replay cache had the real one.
+pub fn add_default_thinking(body: &mut Value, provider: &str) {
+    let text_only = takes_plain_thinking(Some(provider), body);
+    let thinking = body["thinking"]["type"].as_str();
+    let enabled = thinking == Some("enabled") || (text_only && thinking == Some("adaptive"));
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    let Some(messages) = messages.filter(|m| m.last().is_some_and(|m| m["role"] == role::USER))
+    else {
+        return;
+    };
+    if !enabled || !handles_thinking_blocks(Some(provider), text_only) {
+        return;
+    }
+    for message in messages {
+        if message["role"] != role::ASSISTANT {
+            continue;
+        }
+        let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let has = |kinds: &[&str]| {
+            content
+                .iter()
+                .any(|b| b["type"].as_str().is_some_and(|t| kinds.contains(&t)))
+        };
+        if has(&[claude_block::TOOL_USE])
+            && !has(&[claude_block::THINKING, claude_block::REDACTED_THINKING])
+        {
+            content.insert(0, thinking_placeholder(text_only));
+        }
+    }
 }
 
 /// The request's `model`, stripped of a trailing `(level)` override.
 fn body_model(body: &Value) -> &str {
     body.get("model").and_then(Value::as_str).unwrap_or("")
-}
-
-/// `isDeepSeekModel(modelId)`: the bare id after any `provider/` prefix starts
-/// with `deepseek-`.
-fn is_deepseek_model_id(model: &str) -> bool {
-    let base = crate::thinking::strip_thinking_suffix(model);
-    let base = base.rsplit('/').next().unwrap_or(&base);
-    base.to_ascii_lowercase().starts_with("deepseek-")
 }
 
 /// `lastCacheableToolIndex(tools)`: the index of the last tool that is not
@@ -304,12 +351,9 @@ fn text_block(text: String) -> Value {
     Value::Object(block)
 }
 
-/// `buildThinkingPlaceholder(provider)`.
-fn build_thinking_placeholder(provider: Option<&str>) -> Value {
+fn thinking_placeholder(text_only: bool) -> Value {
     let mut block = json!({"type": claude_block::THINKING, "thinking": "."});
-    // DeepSeek's Anthropic-compatible endpoint needs the block but not the
-    // signed-thinking fallback.
-    if provider != Some("deepseek") {
+    if !text_only {
         block["signature"] = json!(DEFAULT_THINKING_CLAUDE_SIGNATURE);
     }
     block
@@ -332,8 +376,8 @@ fn value_to_string(v: &Value) -> String {
     }
 }
 
-/// `normalizeClaudePassthrough(body, model)`, in place.
-pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
+/// `normalizeClaudePassthrough(body, model, provider, binding)`, in place.
+pub fn normalize_claude_passthrough(body: &mut Value, model: &str, scope: Option<&ReasoningScope>) {
     if !body.is_object() {
         return;
     }
@@ -429,11 +473,6 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
     }
 
     // 5. Drop foreign thinking signatures and foreign server_tool_use ids.
-    let thinking_enabled = body
-        .get("thinking")
-        .and_then(|t| t.get("type"))
-        .and_then(Value::as_str)
-        == Some("enabled");
     let mut dropped_server_tool_use_ids: HashSet<String> = HashSet::new();
     if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
         for msg in messages.iter_mut() {
@@ -443,8 +482,6 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
             let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
-            let mut has_tool_use = false;
-            let mut has_kept_thinking = false;
             content.retain(|block| {
                 let block_type = block
                     .get("type")
@@ -453,11 +490,7 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
                 if block_type == claude_block::THINKING
                     || block_type == claude_block::REDACTED_THINKING
                 {
-                    if is_valid_claude_signature(block.get("signature").and_then(Value::as_str)) {
-                        has_kept_thinking = true;
-                        return true;
-                    }
-                    return false;
+                    return is_keepable(block, scope);
                 }
                 if has_foreign_server_tool_use_id(block) {
                     if let Some(id) = block.get("id")
@@ -467,14 +500,8 @@ pub fn normalize_claude_passthrough(body: &mut Value, model: &str) {
                     }
                     return false;
                 }
-                if block_type == claude_block::TOOL_USE {
-                    has_tool_use = true;
-                }
                 true
             });
-            if thinking_enabled && !has_kept_thinking && has_tool_use {
-                content.insert(0, build_thinking_placeholder(Some("claude")));
-            }
         }
     }
 
@@ -710,7 +737,7 @@ pub fn hoist_tool_result_images(body: &mut Value) {
 }
 
 /// The inputs `prepareClaudeRequest` needs beyond the body.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PrepareClaudeArgs<'a> {
     pub provider: Option<&'a str>,
     pub api_key: Option<&'a str>,
@@ -720,6 +747,9 @@ pub struct PrepareClaudeArgs<'a> {
     pub raw_headers: Option<&'a std::collections::HashMap<String, String>>,
     pub session_id: Option<&'a str>,
     pub preserve_cache_control: bool,
+    /// Set when the finished turn will be stored. The replay step then decides
+    /// about placeholders.
+    pub reasoning: Option<&'a ReasoningScope>,
 }
 
 /// `prepareClaudeRequest(body, provider, apiKey, connectionId, rawHeaders,
@@ -818,22 +848,20 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
             .and_then(|m| m.get("role"))
             .and_then(Value::as_str)
             == Some(role::USER);
-        // DeepSeek models also arrive behind OpenCode Go's `/messages`
-        // transport, and they carry the same thinking pass-back constraint as
-        // the official provider. The adaptive wire format sets
+        // DeepSeek models carry this constraint behind every provider that
+        // serves them. The adaptive wire format sets
         // `thinking: {type: "adaptive"}`, which is just as enabled.
-        let deep_seek_served = provider == Some("deepseek")
-            || (provider == Some("opencode-go") && is_deepseek_model_id(body_model(body)));
+        let text_only = takes_plain_thinking(provider, body);
         let thinking_type = body
             .get("thinking")
             .and_then(|t| t.get("type"))
             .and_then(Value::as_str);
         let thinking_enabled = last_is_user
             && (thinking_type == Some("enabled")
-                || (deep_seek_served && thinking_type == Some("adaptive")));
+                || (text_only && thinking_type == Some("adaptive")));
 
         let mut last_assistant_processed = false;
-        let handle_thinking = handles_thinking_blocks(provider) || deep_seek_served;
+        let handle_thinking = handles_thinking_blocks(provider, text_only);
         for msg in filtered.iter_mut().rev() {
             if msg.get("role").and_then(Value::as_str) != Some(role::ASSISTANT) {
                 continue;
@@ -864,7 +892,7 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
             if handle_thinking {
                 let mut has_tool_use = false;
                 let mut has_kept_thinking = false;
-                content.retain_mut(|block| {
+                content.retain(|block| {
                     let t = block
                         .get("type")
                         .and_then(Value::as_str)
@@ -872,19 +900,15 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                     let is_thinking =
                         t == claude_block::THINKING || t == claude_block::REDACTED_THINKING;
                     if is_thinking {
-                        // An empty thinking block is rejected outright by the
-                        // Messages API ("each thinking block must contain
-                        // non-whitespace thinking"), and a signature does not
-                        // save it.
-                        if block
+                        // An empty block is rejected ("each thinking block
+                        // must contain non-whitespace thinking") unless a
+                        // genuine signature explains the missing text.
+                        let empty = block
                             .get("thinking")
                             .and_then(Value::as_str)
-                            .is_none_or(|t| t.trim().is_empty())
-                        {
+                            .is_none_or(|t| t.trim().is_empty());
+                        if empty && (text_only || !is_keepable(block, args.reasoning)) {
                             return false;
-                        }
-                        if !deep_seek_served {
-                            block["signature"] = json!(DEFAULT_THINKING_CLAUDE_SIGNATURE);
                         }
                         has_kept_thinking = true;
                         return true;
@@ -894,8 +918,13 @@ pub fn prepare_claude_request(body: &mut Value, args: &PrepareClaudeArgs<'_>) {
                     }
                     true
                 });
-                if thinking_enabled && !has_kept_thinking && has_tool_use {
-                    content.insert(0, build_thinking_placeholder(provider));
+                if text_only
+                    && args.reasoning.is_none()
+                    && thinking_enabled
+                    && !has_kept_thinking
+                    && has_tool_use
+                {
+                    content.insert(0, thinking_placeholder(true));
                 }
             }
         }
@@ -1103,7 +1132,7 @@ mod tests {
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": "high", "other": 1},
         });
-        normalize_claude_passthrough(&mut body, "claude-haiku-4.5");
+        normalize_claude_passthrough(&mut body, "claude-haiku-4.5", None);
         assert_eq!(
             body["thinking"],
             json!({"type": "enabled", "budget_tokens": 10000})
@@ -1117,7 +1146,7 @@ mod tests {
 
         // An emptied output_config is removed entirely.
         let mut body = json!({"output_config": {"effort": "high"}});
-        normalize_claude_passthrough(&mut body, "haiku");
+        normalize_claude_passthrough(&mut body, "haiku", None);
         assert!(body.get("output_config").is_none());
     }
 
@@ -1129,7 +1158,7 @@ mod tests {
             {"role": "assistant", "content": "hi"},
             {"role": "system", "content": "  "},
         ]});
-        normalize_claude_passthrough(&mut body, "");
+        normalize_claude_passthrough(&mut body, "", None);
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2, "the blank system message is dropped");
         let user_content = messages[0]["content"].as_array().unwrap();
@@ -1149,16 +1178,9 @@ mod tests {
                 {"type": "tool_result", "tool_use_id": "call_abc", "content": "r"},
             ]}],
         });
-        normalize_claude_passthrough(&mut body, "");
+        normalize_claude_passthrough(&mut body, "", None);
         let assistant = body["messages"][0]["content"].as_array().unwrap();
-        // Foreign thinking dropped; a placeholder is prepended because thinking
-        // is enabled and a tool_use survives.
-        assert_eq!(assistant[0]["type"], json!("thinking"));
-        assert_eq!(
-            assistant[0]["signature"],
-            json!(DEFAULT_THINKING_CLAUDE_SIGNATURE)
-        );
-        assert_eq!(assistant[1]["type"], json!("tool_use"));
+        assert_eq!(assistant[0]["type"], json!("tool_use"));
         // The server_tool_use and its orphaned result are gone. The user turn
         // held nothing else, so the whole message is dropped rather than left
         // with an empty content array.
@@ -1171,12 +1193,41 @@ mod tests {
     }
 
     #[test]
+    fn a_placeholder_stands_in_only_where_no_thinking_is_left() {
+        let body = |thinking: &str, blocks: Value| {
+            json!({ "model": "m", "thinking": { "type": thinking }, "messages": [
+                { "role": "assistant", "content": blocks },
+                { "role": "user", "content": "next" },
+            ] })
+        };
+        let first = |mut body: Value, provider: &str| {
+            add_default_thinking(&mut body, provider);
+            body["messages"][0]["content"][0].clone()
+        };
+        let call = json!([{ "type": "tool_use", "id": "t1", "name": "x" }]);
+        let signed = json!({ "type": "thinking", "thinking": ".",
+                             "signature": DEFAULT_THINKING_CLAUDE_SIGNATURE });
+        let node = "anthropic-compatible-x";
+        assert_eq!(first(body("enabled", call.clone()), node), signed);
+        assert_eq!(first(body("adaptive", call.clone()), node), call[0]);
+        assert_eq!(first(body("disabled", call.clone()), node), call[0]);
+        let plain = json!({ "type": "thinking", "thinking": "." });
+        assert_eq!(first(body("adaptive", call.clone()), "deepseek"), plain);
+        assert_eq!(
+            first(body("enabled", call.clone()), "codebuddy-intl"),
+            call[0]
+        );
+        let kept = json!([{ "type": "redacted_thinking", "data": "d" }, call[0]]);
+        assert_eq!(first(body("enabled", kept.clone()), node), kept[0]);
+    }
+
+    #[test]
     fn normalize_passthrough_drops_empty_text_and_empty_messages() {
         let mut body = json!({"messages": [
             {"role": "user", "content": "hi"},
             {"role": "user", "content": [{"type": "text", "text": "   "}]},
         ]});
-        normalize_claude_passthrough(&mut body, "");
+        normalize_claude_passthrough(&mut body, "", None);
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
     }
 

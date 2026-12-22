@@ -35,6 +35,7 @@ use crate::handlers::chat_core::request_detail::{format_done_line, save_usage_st
 use crate::handlers::chat_core::sse_to_json::is_responses_provider;
 use crate::providers::registry::registry;
 use crate::runtime_config::{SSE_KEEPALIVE_INTERVAL_MS, STREAM_STALL_TIMEOUT_MS, http_status};
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::{formats, needs_translation};
 use crate::utils::responses_stream_helpers::build_aborted_responses_terminal_bytes;
 use crate::utils::sse::SSE_HEADERS_CORS;
@@ -66,7 +67,7 @@ pub fn build_transform_stream(
     target_format: &str,
     user_agent: Option<&str>,
     tool_name_map: Option<HashMap<String, String>>,
-    custom_tool_names: Vec<String>,
+    responses_tools: ResponsesTools,
     model: Option<&str>,
     connection_id: Option<&str>,
     input_tokens: i64,
@@ -107,7 +108,7 @@ pub fn build_transform_stream(
             .and_then(Value::as_bool)
             == Some(true),
         tool_name_map,
-        custom_tool_names,
+        responses_tools,
         model: model.map(str::to_string),
         connection_id: connection_id.map(str::to_string),
         input_tokens,
@@ -145,7 +146,7 @@ pub struct StreamingRequest<'a> {
     pub input_tokens: i64,
     pub connection_id: Option<&'a str>,
     pub tool_name_map: Option<HashMap<String, String>>,
-    pub custom_tool_names: Vec<String>,
+    pub responses_tools: ResponsesTools,
     pub req_tag: &'a str,
     pub log: Option<Arc<dyn ChatLog>>,
     pub session_id: Option<&'a str>,
@@ -235,7 +236,7 @@ pub async fn handle_streaming_response(
         request.target_format,
         request.user_agent,
         request.tool_name_map,
-        request.custom_tool_names,
+        request.responses_tools,
         Some(request.model),
         request.connection_id,
         request.input_tokens,
@@ -399,6 +400,7 @@ mod tests {
             body: UpstreamBody::Buffered(Bytes::from(body.to_string())),
             url: "https://upstream.test".into(),
             request_headers: HeaderMap::new(),
+            renamed_tools: HashMap::new(),
         }
     }
 
@@ -412,7 +414,7 @@ mod tests {
             input_tokens: 0,
             connection_id: None,
             tool_name_map: None,
-            custom_tool_names: Vec::new(),
+            responses_tools: ResponsesTools::default(),
             req_tag: "🟢",
             log: None,
             session_id: None,

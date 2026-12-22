@@ -33,7 +33,10 @@ pub fn claude_to_openai_request(ctx: &mut RequestContext<'_>, body: Value) -> Va
             "max_tokens".into(),
             json!(adjust_max_tokens(
                 &body,
-                crate::runtime_config::DEFAULT_MAX_TOKENS
+                match ctx.max_output {
+                    0 => crate::runtime_config::DEFAULT_MAX_TOKENS,
+                    ceiling => ceiling,
+                }
             )),
         );
     }
@@ -428,10 +431,15 @@ mod tests {
     use crate::translator::RequestMeta;
 
     fn run(body: Value) -> Value {
+        run_with_ceiling(body, 0)
+    }
+
+    fn run_with_ceiling(body: Value, max_output: i64) -> Value {
         let credentials = Credentials::default();
         let mut meta = RequestMeta::default();
         let mut ctx = RequestContext {
             model: "m",
+            max_output,
             stream: true,
             credentials: &credentials,
             meta: &mut meta,
@@ -558,6 +566,14 @@ mod tests {
         assert_eq!(out["tools"][0]["type"], json!("function"));
         assert_eq!(out["tools"][0]["function"]["name"], json!("f"));
         assert_eq!(out["reasoning_effort"], json!("high"));
+    }
+
+    #[test]
+    fn max_tokens_stops_at_the_models_own_ceiling() {
+        let body = || json!({ "max_tokens": 500_000, "messages": [] });
+        assert_eq!(run_with_ceiling(body(), 128_000)["max_tokens"], 128_000);
+        let fallback = crate::runtime_config::DEFAULT_MAX_TOKENS;
+        assert_eq!(run_with_ceiling(body(), 0)["max_tokens"], fallback);
     }
 
     #[test]

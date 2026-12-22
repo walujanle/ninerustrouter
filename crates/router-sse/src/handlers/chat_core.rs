@@ -22,9 +22,10 @@ pub mod sse_to_json;
 pub mod streaming;
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use router_db::repos::thinking::ThinkingStore;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -49,6 +50,9 @@ use crate::providers::registry::registry;
 use crate::providers::service::{detect_format, get_target_format, resolve_transport};
 use crate::rtk::{compress_messages, inject_caveman, inject_ponytail};
 use crate::runtime_config::{TOKEN_SAVER_HEADER, http_status};
+use crate::services::thinking_replay::{
+    self, Adapter, ReasoningScope, ScopeInput, clean_chat_message, isolate_thinking_blocks,
+};
 use crate::services::token_refresh::{apply_refresh_patch, refresh_with_retry};
 use crate::session_manager::{SessionIdentityInput, resolve_session_id};
 use crate::thinking::{apply_thinking, extract_thinking, strip_thinking_suffix};
@@ -58,7 +62,10 @@ use crate::translator::concerns::primitives::js_truthy;
 use crate::translator::concerns::tool_call::{
     default_claude_tool_type, should_default_claude_tool_type,
 };
-use crate::translator::formats::claude::{anchor_claude_cache, normalize_claude_passthrough};
+use crate::translator::formats::claude::{
+    add_default_thinking, anchor_claude_cache, normalize_claude_passthrough,
+};
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::{TranslateRequestArgs, formats, translate_request};
 use crate::utils::bypass_handler::handle_bypass_request;
 use crate::utils::chat_log::{fmt_think, tag_for_session};
@@ -96,8 +103,8 @@ pub struct ChatContext<'a> {
     pub client_endpoint: Option<&'a str>,
     /// `_toolNameMap`: sent name → caller's original name.
     pub tool_name_map: Option<&'a ToolNameMap>,
-    /// `_customToolNames` (OpenAI Responses only).
-    pub custom_tool_names: Option<&'a HashSet<String>>,
+    /// What a Responses client declared, to rebuild its call items.
+    pub responses_tools: &'a ResponsesTools,
     pub req_tag: &'a str,
 }
 
@@ -236,6 +243,10 @@ pub struct ChatCoreRequest<'a> {
     pub ponytail_level: Option<&'a str>,
     pub custom_prompt_enabled: bool,
     pub custom_prompt: Option<&'a str>,
+    /// Where finished turns keep their provider reasoning.
+    pub thinking_store: Option<Arc<ThinkingStore>>,
+    /// An earlier account of this provider already failed this request.
+    pub account_changed: bool,
     /// `detectFormatByEndpoint` result, when the caller resolved one.
     pub source_format_override: Option<&'a str>,
     pub provider_thinking: Option<&'a Value>,
@@ -243,20 +254,6 @@ pub struct ChatCoreRequest<'a> {
     pub cancel: Option<CancellationToken>,
     pub on_credentials_refreshed: Option<CredentialsRefreshedFn>,
     pub save_usage: SaveUsageFn,
-}
-
-/// `stripContinuityFields(body)`: drop the translator-internal stash before the
-/// body reaches an upstream that would reject the unknown assistant field.
-fn strip_continuity_fields(body: &mut Value) {
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for msg in messages {
-        if let Some(obj) = msg.as_object_mut() {
-            obj.shift_remove("encrypted_content");
-            obj.shift_remove("reasoning_encrypted_content");
-        }
-    }
 }
 
 /// `v?.length || 0` for the arrays the `▶` line counts.
@@ -293,6 +290,8 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         ponytail_level,
         custom_prompt_enabled,
         custom_prompt,
+        thinking_store,
+        account_changed,
         source_format_override,
         provider_thinking,
         proxy_options,
@@ -466,9 +465,23 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     };
     let original_messages = array_len(body.get("messages")).max(array_len(body.get("input")));
     let original_tools = array_len(body.get("tools"));
+    let mut reasoning = ReasoningScope::new(ScopeInput {
+        store: thinking_store,
+        provider,
+        model: &strip_thinking_suffix(&upstream_model),
+        connection_id,
+        credentials,
+        headers: client_headers,
+        body: &body,
+        api_key,
+        source_format,
+        target_format: &target_format,
+        account_changed,
+    });
+    isolate_thinking_blocks(&mut body, &reasoning);
     let mut translated_body: Value;
     let mut tool_name_map: Option<ToolNameMap> = None;
-    let mut custom_tool_names: Vec<String> = Vec::new();
+    let mut responses_tools = ResponsesTools::default();
     if passthrough {
         if let Some(log) = &log {
             log.debug(
@@ -517,7 +530,11 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            normalize_claude_passthrough(&mut translated_body, &model_for_normalize);
+            normalize_claude_passthrough(
+                &mut translated_body,
+                &model_for_normalize,
+                reasoning.claude_binding(),
+            );
         }
     } else {
         let translated = translate_request(
@@ -529,20 +546,33 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 provider: Some(provider),
                 strip_list: &strip_list,
                 connection_id,
+                reasoning: reasoning.claude_binding(),
             },
             body,
             credentials,
         );
+        if translated.body.is_null() {
+            return ChatResult::error(
+                http_status::BAD_REQUEST,
+                &format!("Failed to translate request for {source_format} → {target_format}"),
+            );
+        }
         translated_body = translated.body;
         tool_name_map = translated.tool_name_map;
-        custom_tool_names = translated.custom_tool_names;
+        responses_tools = translated.responses_tools;
         if let Some(obj) = translated_body.as_object_mut() {
             obj.insert(
                 "model".into(),
                 json!(strip_thinking_suffix(&upstream_model)),
             );
         }
-        strip_continuity_fields(&mut translated_body);
+    }
+    // The Responses translator keeps `encrypted_content` on assistant messages
+    // for a later trip back. Chat providers reject the unknown field.
+    if (reasoning.native || source_format == formats::OPENAI_RESPONSES)
+        && let Some(messages) = translated_body["messages"].as_array_mut()
+    {
+        messages.iter_mut().for_each(clean_chat_message);
     }
 
     // Dedupe built-in tools shadowed by equivalent MCP tools (Claude clients).
@@ -693,6 +723,23 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         anchor_claude_cache(&mut translated_body);
     }
 
+    // Last, so that a history changed by anything above cannot match an old turn.
+    match reasoning.policy.adapter {
+        Some(Adapter::Responses) if !reasoning.policy.in_executor => {
+            thinking_replay::responses::prepare(&mut translated_body, &mut reasoning);
+        }
+        Some(Adapter::Claude) => {
+            thinking_replay::claude::prepare(&mut translated_body, &mut reasoning);
+        }
+        Some(Adapter::Chat) => {
+            thinking_replay::chat::prepare(&mut translated_body, &mut reasoning);
+        }
+        _ => {}
+    }
+    if target_format == formats::CLAUDE {
+        add_default_thinking(&mut translated_body, provider);
+    }
+
     let executor = get_executor(provider);
     let mut pending = hooks
         .clone()
@@ -720,6 +767,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             proxy_options: proxy_options.clone(),
             provider_session_id: Some(session_seed.as_str()),
             client_tool,
+            reasoning: Some(&reasoning),
         })
         .await
     {
@@ -814,6 +862,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                         proxy_options: proxy_options.clone(),
                         provider_session_id: Some(session_seed.as_str()),
                         client_tool,
+                        reasoning: Some(&reasoning),
                     })
                     .await
                     && retry.status < 400
@@ -877,12 +926,25 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         );
     }
 
-    let custom_set: HashSet<String> =
-        if !stream || (!client_requested_streaming && provider_requires_streaming) {
-            custom_tool_names.iter().cloned().collect()
-        } else {
-            HashSet::new()
+    if !reasoning.policy.in_executor {
+        provider_response = match reasoning.policy.adapter {
+            Some(Adapter::Responses) => {
+                thinking_replay::responses::capture(provider_response, &reasoning)
+            }
+            Some(Adapter::Claude) => {
+                thinking_replay::claude::capture(provider_response, &reasoning)
+            }
+            Some(Adapter::Chat) => thinking_replay::chat::capture(provider_response, &reasoning),
+            None => provider_response,
         };
+    }
+
+    if !provider_response.renamed_tools.is_empty() {
+        tool_name_map
+            .get_or_insert_default()
+            .extend(std::mem::take(&mut provider_response.renamed_tools));
+    }
+
     let ctx = ChatContext {
         provider,
         model,
@@ -893,7 +955,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         api_key,
         client_endpoint,
         tool_name_map: tool_name_map.as_ref(),
-        custom_tool_names: Some(&custom_set),
+        responses_tools: &responses_tools,
         req_tag,
     };
 
@@ -936,7 +998,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             input_tokens,
             connection_id,
             tool_name_map,
-            custom_tool_names,
+            responses_tools,
             req_tag,
             log,
             session_id: credentials.client_session_id.as_deref(),

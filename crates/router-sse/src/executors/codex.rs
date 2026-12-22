@@ -26,7 +26,7 @@
 //! URL, the session and account headers, and the whole body transform.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -51,7 +51,9 @@ use crate::executors::retry::RetryConfig;
 use crate::providers::lookup::model_upstream_id;
 use crate::providers::model::Transport;
 use crate::runtime_config::http_status;
+use crate::services::thinking_replay::{ReasoningScope, responses};
 use crate::session_manager::{SessionIdentityInput, now_ms, resolve_prompt_cache_session_id};
+use crate::thinking::{CODEX_PERSISTENT, CODEX_PERSISTENT_WIRE};
 use crate::translator::concerns::image::fetch_image_as_base64;
 use crate::translator::concerns::primitives::js_truthy;
 use crate::translator::formats::responses_api::normalize_responses_input;
@@ -66,6 +68,25 @@ const CODEX_SSE_BOOTSTRAP_MAX_WAIT: Duration = Duration::from_secs(240);
 const CODEX_SSE_BOOTSTRAP_MAX_EVENTS: usize = 16;
 const CODEX_MODEL_CAPACITY_MESSAGE: &str =
     "Selected model is at capacity. Please try a different model.";
+
+const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
+/// Codex refuses encrypted reasoning another account or key produced.
+const INVALID_REASONING: &str = "invalid_encrypted_content";
+static REJECTED_REASONING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)encrypted[ _]content.{0,200}(?:could not be (?:verified|decrypted)|was not issued to this caller)")
+        .expect("static pattern")
+});
+
+/// Whether an `error` value, or the string some proxies send instead, refuses
+/// the reasoning in the request.
+fn rejects_reasoning(error: &Value) -> bool {
+    let message = error["message"].as_str().or(error.as_str());
+    error["code"] == INVALID_REASONING
+        || message.is_some_and(|text| {
+            let head: String = text.chars().take(2000).collect();
+            REJECTED_REASONING.is_match(&head)
+        })
+}
 
 /// Server-generated item id prefixes that Codex `/responses` cannot resolve
 /// when `store=false`.
@@ -107,6 +128,18 @@ const RESPONSES_API_ALLOWLIST: [&str; 13] = [
     "client_metadata",
     "text",
 ];
+
+/// Turn a string or empty `input` into an item list.
+fn normalize_input(body: &mut Value) {
+    if !body
+        .get("input")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+        && let Some(normalized) = normalize_responses_input(body.get("input"))
+    {
+        body["input"] = Value::Array(normalized);
+    }
+}
 
 /// The effort levels a model-name suffix may carry, in match order.
 const EFFORT_LEVELS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
@@ -430,23 +463,41 @@ fn resolve_cache_session_id(body: &Value, credentials: &Credentials) -> String {
 
 /// Clamp the requested level to the one the model actually supports, folding the
 /// virtual `ultra`/`max` levels onto what Codex accepts.
-fn normalize_reasoning_effort(model: &str, value: &str) -> String {
+///
+/// `None` means "send no effort": `persistent` on a model without that level has
+/// nothing to fold onto, so Codex applies its own default.
+fn normalize_reasoning_effort(model: &str, value: &str) -> Option<String> {
     let supported = get_thinking_levels(Some("codex"), model);
     let supports = |level: &str| {
         supported
             .as_ref()
             .is_some_and(|levels| levels.iter().any(|l| l == level))
     };
-    if supports(value) {
-        return value.to_string();
+    if value == CODEX_PERSISTENT {
+        return supports(value).then(|| CODEX_PERSISTENT_WIRE.to_string());
     }
-    if value == "ultra" && supports("max") {
-        return "max".to_string();
-    }
-    if value == "max" || value == "ultra" {
-        return "xhigh".to_string();
-    }
-    value.to_string()
+    let level = if supports(value) {
+        value
+    } else if matches!(value, "none" | "minimal") && is_responses_lite(model) {
+        "low"
+    } else if value == "ultra" && supports("max") {
+        "max"
+    } else if matches!(value, "max" | "ultra") {
+        "xhigh"
+    } else {
+        value
+    };
+    Some(level.to_string())
+}
+
+/// `responsesLite` off the registry row: these models always reason, so the
+/// lowest effort they take is `low`.
+fn is_responses_lite(model: &str) -> bool {
+    crate::providers::registry::registry()
+        .get("codex")
+        .and_then(|entry| entry.models.as_ref())
+        .and_then(|models| models.iter().find(|entry| entry.id == model))
+        .is_some_and(|entry| entry.extra.get("responsesLite") == Some(&json!(true)))
 }
 
 // ─── SSE peek ────────────────────────────────────────────────────────────
@@ -648,6 +699,19 @@ fn classify_bootstrap_frame(frame: &[u8]) -> BootstrapFrame {
         | "codex.rate_limits"
         | "codex.response.metadata" => BootstrapFrame::Handshake,
         "error" | "response.failed" | "response.incomplete" => {
+            let nested = &value["response"]["error"];
+            if rejects_reasoning(if nested.is_null() {
+                &value["error"]
+            } else {
+                nested
+            }) || rejects_reasoning(&value)
+            {
+                return BootstrapFrame::Overload {
+                    matched: INVALID_REASONING,
+                    message: INVALID_REASONING.to_owned(),
+                    account_fallback: false,
+                };
+            }
             let lower = payload.to_ascii_lowercase();
             let rotate = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS
                 .into_iter()
@@ -685,7 +749,11 @@ fn codex_sse_error_response(
         "error": {
             "message": message,
             "type": if status >= 500 { "server_error" } else { "invalid_request_error" },
-            "code": if status == http_status::SERVICE_UNAVAILABLE { "service_unavailable" } else { "upstream_error" },
+            "code": match status {
+                _ if message == INVALID_REASONING => INVALID_REASONING,
+                http_status::SERVICE_UNAVAILABLE => "service_unavailable",
+                _ => "upstream_error",
+            },
         }
     });
     let mut headers = HeaderMap::new();
@@ -947,14 +1015,7 @@ impl Executor for CodexExecutor {
             body["prompt_cache_key"] = Value::String(session);
         }
 
-        if !body
-            .get("input")
-            .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
-            && let Some(normalized) = normalize_responses_input(body.get("input"))
-        {
-            body["input"] = Value::Array(normalized);
-        }
+        normalize_input(&mut body);
 
         // The Codex API rejects an empty input.
         let input_empty = match body.get("input") {
@@ -1025,17 +1086,29 @@ impl Executor for CodexExecutor {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or(model_effort);
+        if let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut) {
+            for key in ["encrypted_content", "signature", "thoughtSignature"] {
+                reasoning.shift_remove(key);
+            }
+        }
         let reasoning_is_truthy = body.get("reasoning").is_some_and(js_truthy);
         if !reasoning_is_truthy {
             let effort = normalize_reasoning_effort(
                 &resolved_model,
                 requested_effort.as_deref().unwrap_or("low"),
             );
-            body["reasoning"] = json!({"effort": effort, "summary": "auto"});
+            let mut reasoning = Map::new();
+            if let Some(effort) = effort {
+                reasoning.insert("effort".into(), json!(effort));
+            }
+            reasoning.insert("summary".into(), json!("auto"));
+            body["reasoning"] = Value::Object(reasoning);
         } else if let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut) {
             if let Some(Value::String(existing)) = reasoning.get("effort").cloned() {
-                let effort = normalize_reasoning_effort(&resolved_model, &existing);
-                reasoning.insert("effort".into(), json!(effort));
+                match normalize_reasoning_effort(&resolved_model, &existing) {
+                    Some(effort) => reasoning.insert("effort".into(), json!(effort)),
+                    None => reasoning.shift_remove("effort"),
+                };
             }
             if !reasoning.get("summary").is_some_and(js_truthy) {
                 reasoning.insert("summary".into(), json!("auto"));
@@ -1052,7 +1125,11 @@ impl Executor for CodexExecutor {
             .and_then(|r| r.get("effort"))
             .is_some_and(|e| js_truthy(e) && e.as_str() != Some("none"));
         if wants_encrypted {
-            body["include"] = json!(["reasoning.encrypted_content"]);
+            let mut include = body["include"].as_array().cloned().unwrap_or_default();
+            if !include.iter().any(|v| v == ENCRYPTED_REASONING) {
+                include.push(json!(ENCRYPTED_REASONING));
+            }
+            body["include"] = Value::Array(include);
         }
 
         if let Some(obj) = body.as_object_mut() {
@@ -1122,6 +1199,7 @@ impl Executor for CodexExecutor {
             proxy_options,
             provider_session_id,
             client_tool,
+            reasoning,
         } = req;
 
         let image_count = count_image_parts(&body);
@@ -1130,9 +1208,13 @@ impl Executor for CodexExecutor {
             .and_then(Value::as_array)
             .map(Vec::len)
             .unwrap_or(0);
-        let base_loop = BaseLoop {
+        let mut base_loop = BaseLoop {
             outer: self,
             compact: body.get("_compact").is_some_and(js_truthy),
+            replay: Mutex::new(reasoning.cloned().map(|scope| Replay {
+                scope,
+                sent: Vec::new(),
+            })),
         };
         tracing::debug!(
             target: "router_sse::executor",
@@ -1157,6 +1239,7 @@ impl Executor for CodexExecutor {
         let entry = retry_config.entry(http_status::SERVICE_UNAVAILABLE);
         let (attempts, delay_ms) = (entry.attempts, entry.delay_ms);
         let mut attempt = 0u32;
+        let mut recovered = false;
 
         loop {
             let attempt_req = ExecuteRequest {
@@ -1169,8 +1252,16 @@ impl Executor for CodexExecutor {
                 proxy_options: proxy_options.clone(),
                 provider_session_id,
                 client_tool,
+                reasoning,
             };
             let mut result = base_loop.execute(attempt_req).await?;
+
+            let mut rejected = false;
+            if result.status == http_status::BAD_REQUEST {
+                let (refused, same) = read_rejection(result).await;
+                result = same;
+                rejected = refused;
+            }
 
             let Ok(peek) = peek_sse_transient_error(result.take_body(), stream).await else {
                 return Ok(codex_sse_error_response(
@@ -1179,9 +1270,39 @@ impl Executor for CodexExecutor {
                     "Codex stream stalled before producing a response",
                 ));
             };
+            if rejected || peek.matched.as_deref() == Some(INVALID_REASONING) {
+                let replay = base_loop.replay.get_mut();
+                let replay = replay.unwrap_or_else(|e| e.into_inner());
+                if let Some(replay) = replay
+                    && !recovered
+                    && replay.scope.policy.retry
+                    && !base_loop.compact
+                    && !replay.sent.is_empty()
+                {
+                    recovered = true;
+                    responses::reject(&replay.sent, &replay.scope);
+                    replay.scope = replay.scope.without_history();
+                    if let Some(log) = log {
+                        log.debug(
+                            "CODEX",
+                            "retrying once without the rejected encrypted reasoning",
+                        );
+                    }
+                    continue;
+                }
+                return Ok(codex_sse_error_response(
+                    result,
+                    http_status::BAD_REQUEST,
+                    INVALID_REASONING,
+                ));
+            }
             let Some(matched) = peek.matched.clone() else {
                 result.body = peek.body;
-                return Ok(result);
+                let replay = base_loop.replay.into_inner();
+                return Ok(match replay.unwrap_or_else(|e| e.into_inner()) {
+                    Some(replay) => responses::capture(result, &replay.scope),
+                    None => result,
+                });
             };
 
             if peek.account_fallback {
@@ -1246,6 +1367,40 @@ impl Executor for CodexExecutor {
 struct BaseLoop<'a> {
     outer: &'a CodexExecutor,
     compact: bool,
+    /// The transform hook takes `&self`, and filtering the input there also
+    /// fixes the history digest the answer is stored under.
+    replay: Mutex<Option<Replay>>,
+}
+
+struct Replay {
+    scope: ReasoningScope,
+    /// Digests of the encrypted reasoning in the last request.
+    sent: Vec<String>,
+}
+
+/// Whether a `400` refuses the request's reasoning. The body is handed back so
+/// any other error still reaches the caller whole.
+async fn read_rejection(mut result: UpstreamResponse) -> (bool, UpstreamResponse) {
+    let (status, headers, url) = (result.status, result.headers.clone(), result.url.clone());
+    let request_headers = result.request_headers.clone();
+    let renamed_tools = std::mem::take(&mut result.renamed_tools);
+    let text = result.diagnostic_text().await.unwrap_or_default();
+    let body: Value = serde_json::from_str(&text).unwrap_or_default();
+    let error = if js_truthy(&body["error"]) {
+        &body["error"]
+    } else {
+        &body
+    };
+    let refused = rejects_reasoning(error);
+    let result = UpstreamResponse {
+        status,
+        headers,
+        body: UpstreamBody::Buffered(Bytes::from(text)),
+        url,
+        request_headers,
+        renamed_tools,
+    };
+    (refused, result)
 }
 
 impl Executor for BaseLoop<'_> {
@@ -1288,10 +1443,19 @@ impl Executor for BaseLoop<'_> {
     fn transform_request(
         &self,
         model: &str,
-        body: Value,
+        mut body: Value,
         stream: bool,
         credentials: &Credentials,
     ) -> Value {
+        let mut replay = self.replay.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(replay) = replay.as_mut()
+            && body.is_object()
+        {
+            normalize_input(&mut body);
+            responses::prepare(&mut body, &mut replay.scope);
+            replay.sent = responses::sent_reasoning(&body);
+        }
+        drop(replay);
         self.outer
             .transform_request(model, body, stream, credentials)
     }
@@ -1312,10 +1476,12 @@ mod tests {
         let normal = BaseLoop {
             outer: &executor,
             compact: false,
+            replay: Mutex::default(),
         };
         let compact = BaseLoop {
             outer: &executor,
             compact: true,
+            replay: Mutex::default(),
         };
         let first = normal.transform_request(
             "gpt-5.4",
@@ -1597,15 +1763,29 @@ mod tests {
     #[test]
     fn reasoning_effort_folds_the_virtual_levels() {
         // sol/terra list `ultra` themselves, so it survives unchanged.
-        assert_eq!(normalize_reasoning_effort("gpt-5.6-sol", "ultra"), "ultra");
+        let effort = |model: &str, value: &str| normalize_reasoning_effort(model, value);
+        assert_eq!(effort("gpt-5.6-sol", "ultra").as_deref(), Some("ultra"));
         // gpt-6* stops at `max`, so `ultra` folds onto it.
-        assert_eq!(normalize_reasoning_effort("gpt-6-astra", "ultra"), "max");
-        assert_eq!(normalize_reasoning_effort("gpt-5.3-codex", "max"), "xhigh");
-        assert_eq!(normalize_reasoning_effort("gpt-5.3-codex", "high"), "high");
+        assert_eq!(effort("gpt-6-astra", "ultra").as_deref(), Some("max"));
+        assert_eq!(effort("gpt-5.3-codex", "max").as_deref(), Some("xhigh"));
+        assert_eq!(effort("gpt-5.3-codex", "high").as_deref(), Some("high"));
         assert_eq!(
-            normalize_reasoning_effort("gpt-5.3-codex", "nonsense"),
-            "nonsense"
+            effort("gpt-5.3-codex", "nonsense").as_deref(),
+            Some("nonsense")
         );
+        // A Responses Lite model cannot stop reasoning.
+        assert_eq!(effort("gpt-6-sol", "none").as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn persistent_is_a_wire_disabled_effort_only_where_listed() {
+        for model in ["gpt-6.3-astra", "gpt-6.3-astra[1m]"] {
+            assert_eq!(
+                normalize_reasoning_effort(model, "persistent").as_deref(),
+                Some("disabled")
+            );
+        }
+        assert_eq!(normalize_reasoning_effort("gpt-6-sol", "persistent"), None);
     }
 
     #[test]

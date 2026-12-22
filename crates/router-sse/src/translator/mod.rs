@@ -13,7 +13,7 @@
 //! scratch fields are not part of the contract and typing them here would mean
 //! editing this file for every translator.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
@@ -25,6 +25,7 @@ use crate::translator::concerns::primitives::safe_parse_json;
 use crate::translator::concerns::tool_call::{ensure_tool_call_ids, fix_missing_tool_responses};
 use crate::translator::formats::claude::{PrepareClaudeArgs, prepare_claude_request};
 use crate::translator::formats::openai::{OpenAiFilterOptions, filter_to_openai_format};
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::schema::{openai_block, role};
 use crate::utils::fingerprint::restore_tool_names;
 
@@ -32,6 +33,7 @@ pub mod concerns;
 pub mod formats;
 pub mod request;
 pub mod response;
+pub mod responses_tools;
 pub mod schema;
 
 /// `requestFn(model, body, stream, credentials)` plus the side channel a
@@ -39,6 +41,8 @@ pub mod schema;
 /// (`_toolNameMap`, `_customToolNames`).
 pub struct RequestContext<'a> {
     pub model: &'a str,
+    /// This provider's real output ceiling for the model; 0 when unknown.
+    pub max_output: i64,
     pub stream: bool,
     pub credentials: &'a Credentials,
     pub meta: &'a mut RequestMeta,
@@ -51,8 +55,8 @@ pub struct RequestContext<'a> {
 pub struct RequestMeta {
     /// `_toolNameMap`: sent name → caller's original name.
     pub tool_name_map: Option<HashMap<String, String>>,
-    /// `_customToolNames` (OpenAI Responses only).
-    pub custom_tool_names: Vec<String>,
+    /// `_customToolNames` and the namespace map (OpenAI Responses only).
+    pub responses_tools: ResponsesTools,
 }
 
 /// A request translator.
@@ -190,6 +194,8 @@ pub struct TranslateRequestArgs<'a> {
     /// `stripList` from the `PROVIDER_MODELS` entry.
     pub strip_list: &'a [String],
     pub connection_id: Option<&'a str>,
+    /// `claudeBinding`: set when this Claude turn will be stored.
+    pub reasoning: Option<&'a crate::services::thinking_replay::ReasoningScope>,
 }
 
 /// The result of `translateRequest`.
@@ -198,8 +204,8 @@ pub struct TranslatedRequest {
     pub body: Value,
     /// `_toolNameMap`, surfaced rather than smuggled through the body.
     pub tool_name_map: Option<HashMap<String, String>>,
-    /// `_customToolNames`, likewise.
-    pub custom_tool_names: Vec<String>,
+    /// `_customToolNames` and the namespace map, likewise.
+    pub responses_tools: ResponsesTools,
 }
 
 /// `translateRequest(sourceFormat, targetFormat, model, body, stream,
@@ -236,6 +242,8 @@ pub fn translate_request(
     credentials.client_session_id = Some(client_session_id.clone());
 
     let mut meta = RequestMeta::default();
+    let max_output =
+        crate::catalog::catalog::get_capabilities_for_model(args.provider, args.model).max_output;
 
     if args.source_format != args.target_format {
         let direct = registry().request_fn(args.source_format, args.target_format);
@@ -243,6 +251,7 @@ pub fn translate_request(
             body = direct(
                 &mut RequestContext {
                     model: args.model,
+                    max_output,
                     stream: args.stream,
                     credentials,
                     meta: &mut meta,
@@ -250,12 +259,15 @@ pub fn translate_request(
                 body,
             );
         } else {
+            // A translator rejects an untranslatable request with `null`; the
+            // next hop would turn that into an empty request instead.
             if args.source_format != formats::OPENAI
                 && let Some(to_openai) = registry().request_fn(args.source_format, formats::OPENAI)
             {
                 body = to_openai(
                     &mut RequestContext {
                         model: args.model,
+                        max_output,
                         stream: args.stream,
                         credentials,
                         meta: &mut meta,
@@ -263,13 +275,15 @@ pub fn translate_request(
                     body,
                 );
             }
-            if args.target_format != formats::OPENAI
+            if !body.is_null()
+                && args.target_format != formats::OPENAI
                 && let Some(from_openai) =
                     registry().request_fn(formats::OPENAI, args.target_format)
             {
                 body = from_openai(
                     &mut RequestContext {
                         model: args.model,
+                        max_output,
                         stream: args.stream,
                         credentials,
                         meta: &mut meta,
@@ -278,6 +292,14 @@ pub fn translate_request(
                 );
             }
         }
+    }
+
+    if body.is_null() {
+        return TranslatedRequest {
+            body,
+            tool_name_map: None,
+            responses_tools: ResponsesTools::default(),
+        };
     }
 
     crate::thinking::apply_thinking(
@@ -314,6 +336,7 @@ pub fn translate_request(
                 raw_headers: Some(&credentials.raw_headers),
                 session_id: Some(&client_session_id),
                 preserve_cache_control,
+                reasoning: args.reasoning,
             },
         );
     }
@@ -321,7 +344,7 @@ pub fn translate_request(
     TranslatedRequest {
         body,
         tool_name_map: meta.tool_name_map,
-        custom_tool_names: meta.custom_tool_names,
+        responses_tools: meta.responses_tools,
     }
 }
 
@@ -349,11 +372,16 @@ pub fn translate_response(
         };
     }
 
+    // Client names come back first: custom-tool detection and argument repair
+    // both key on them.
+    let mut chunk = std::borrow::Cow::Borrowed(chunk);
+    if state.tool_name_map.as_ref().is_some_and(|m| !m.is_empty()) {
+        restore_tool_names(chunk.to_mut(), state.tool_name_map.as_ref());
+    }
+    let chunk = chunk.as_ref();
+
     if let Some(direct) = registry().response_fn(target_format, source_format) {
-        let mut results = direct(chunk, state);
-        for r in results.iter_mut() {
-            restore_tool_names(r, state.tool_name_map.as_ref());
-        }
+        let results = direct(chunk, state);
         return TranslatedResponse {
             chunks: results,
             openai_intermediate: None,
@@ -378,10 +406,6 @@ pub fn translate_response(
             final_results.extend(from_openai(r, state));
         }
         results = final_results;
-    }
-
-    for r in results.iter_mut() {
-        restore_tool_names(r, state.tool_name_map.as_ref());
     }
 
     // The intermediate is only meaningful when both ends are non-OpenAI.
@@ -528,7 +552,7 @@ pub struct ResponseState {
     pub func_item_added: Map<String, Value>,
     pub func_args_done: Map<String, Value>,
     pub func_item_done: Map<String, Value>,
-    pub custom_tool_names: HashSet<String>,
+    pub responses_tools: ResponsesTools,
     pub completed_sent: bool,
 
     // ── wired by the stream handler, read by translators ───────────────────
@@ -576,7 +600,7 @@ impl Default for ResponseState {
             func_item_added: Map::new(),
             func_args_done: Map::new(),
             func_item_done: Map::new(),
-            custom_tool_names: HashSet::new(),
+            responses_tools: ResponsesTools::default(),
             completed_sent: false,
             provider: None,
             target_format: None,
@@ -596,7 +620,7 @@ impl ResponseState {
 
     /// `isCustomTool(state, name)`.
     pub fn is_custom_tool(&self, name: &str) -> bool {
-        !name.is_empty() && self.custom_tool_names.contains(name)
+        self.responses_tools.is_custom(name)
     }
 
     /// Read a scratch value, `null` when absent.
@@ -775,7 +799,7 @@ mod tests {
     #[test]
     fn custom_tool_names_lookup_rejects_empty() {
         let mut state = ResponseState::default();
-        state.custom_tool_names.insert("apply_patch".into());
+        state.responses_tools.custom.insert("apply_patch".into());
         assert!(state.is_custom_tool("apply_patch"));
         assert!(!state.is_custom_tool(""));
         assert!(!state.is_custom_tool("other"));

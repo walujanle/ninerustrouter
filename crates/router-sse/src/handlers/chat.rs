@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use router_db::Db;
+use router_db::repos::thinking::ThinkingStore;
 
 use crate::catalog::catalog::{
     Capabilities, apply_declared_model_caps, get_capabilities_for_model,
@@ -566,6 +567,7 @@ async fn call_provider(route: &Route, body: Value, info: ModelInfo) -> ChatResul
     let capabilities = configured_capabilities(config, &provider, &model);
     let user_agent = headers.get("user-agent").map(String::as_str).unwrap_or("");
 
+    let thinking_store = Arc::new(ThinkingStore::new(db.clone()));
     let mut exclude: HashSet<String> = HashSet::new();
     let mut last_error: Option<String> = None;
     let mut last_status: Option<u16> = None;
@@ -706,6 +708,8 @@ async fn call_provider(route: &Route, body: Value, info: ModelInfo) -> ChatResul
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             custom_prompt: settings.get("customPrompt").and_then(Value::as_str),
+            thinking_store: Some(Arc::clone(&thinking_store)),
+            account_changed: !exclude.is_empty(),
             source_format_override,
             provider_thinking: provider_thinking.as_ref(),
             proxy_options: proxy_options.clone(),

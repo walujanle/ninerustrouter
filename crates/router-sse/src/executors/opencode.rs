@@ -385,6 +385,7 @@ async fn classify_rejection(response: UpstreamResponse) -> (Rejection, UpstreamR
     let headers = response.headers.clone();
     let url = response.url.clone();
     let request_headers = response.request_headers.clone();
+    let renamed_tools = response.renamed_tools.clone();
     let text = response.text().await.unwrap_or_default();
     let overload = text.to_ascii_lowercase().contains("overloaded");
     let rebuilt = UpstreamResponse {
@@ -392,6 +393,7 @@ async fn classify_rejection(response: UpstreamResponse) -> (Rejection, UpstreamR
         headers,
         url,
         request_headers,
+        renamed_tools,
         body: UpstreamBody::Buffered(Bytes::from(text)),
     };
     let kind = if overload {
@@ -1068,6 +1070,7 @@ impl Executor for OpenCodeExecutor {
                     proxy_options: req.proxy_options.clone(),
                     provider_session_id: req.provider_session_id,
                     client_tool: req.client_tool,
+                    reasoning: req.reasoning,
                 })
                 .await?;
             let (rejection, result) = classify_rejection(result).await;
@@ -1177,6 +1180,7 @@ mod tests {
             body: UpstreamBody::Buffered(Bytes::from(body.to_string())),
             url: String::new(),
             request_headers: HeaderMap::new(),
+            renamed_tools: Default::default(),
         };
         let (kind, kept) = classify_rejection(make(
             429,

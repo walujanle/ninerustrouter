@@ -492,6 +492,7 @@ mod tests {
         let mut meta = RequestMeta::default();
         let mut ctx = RequestContext {
             model: "cmc-1",
+            max_output: 0,
             stream: true,
             credentials: &credentials,
             meta: &mut meta,

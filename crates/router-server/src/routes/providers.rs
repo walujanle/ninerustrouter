@@ -2508,6 +2508,7 @@ pub async fn validate(
             let payload = router_sse::translator::request::openai_to_commandcode::openai_to_commandcode_request(
                 &mut router_sse::translator::RequestContext {
                     model: &model,
+                    max_output: 0,
                     stream: false,
                     credentials: &credentials,
                     meta: &mut meta,

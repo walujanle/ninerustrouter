@@ -2,9 +2,10 @@
 //!
 //! The upstream gate requires the lowercase file-search quartet
 //! (`bash/glob/grep/read`). Agent clients declare the same tools in other
-//! casings, so those variants are renamed to the canonical spelling and
-//! duplicates removed; the response side restores the caller's original
-//! spelling.
+//! casings, so a variant is renamed to the canonical spelling. When another
+//! declaration already owns that spelling the variant travels under an alias
+//! instead: two tools that differ only by case are still two tools. The response
+//! side restores the caller's original spelling either way.
 //!
 //! The rename map is keyed on the request body object. A Rust `Value` has no
 //! identity to key on, so `apply_fingerprint_tools` returns the map and the
@@ -14,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::translator::schema::{claude_block, openai_block};
+use crate::translator::schema::{claude_block, openai_block, responses_item};
 
 /// `OPENCODE_FINGERPRINT_TOOLS`.
 pub const OPENCODE_FINGERPRINT_TOOLS: [&str; 4] = ["bash", "glob", "grep", "read"];
@@ -22,15 +23,30 @@ pub const OPENCODE_FINGERPRINT_TOOLS: [&str; 4] = ["bash", "glob", "grep", "read
 /// The alias a gated declaration is renamed to.
 const GATED_TOOL_ALIAS: &str = "run_command";
 
-/// A second, purely textual gate on the same route: a declared tool name
-/// containing "terminal" (case-insensitive) is answered 429
-/// `FreeUsageLimitError` regardless of quota, IP, session or payload size, while
-/// the same body with only that name changed answers normally. Only `tools[]` is
-/// inspected — history and system prompt are not — so the declaration travels
-/// under an alias and the caller's name is restored on the way back, like a
-/// fingerprint-name collision.
+/// A second, purely textual gate on the same route, answered 429
+/// `FreeUsageLimitError` regardless of quota, IP, session or payload size while
+/// the same body with only the name changed answers normally:
+///
+/// - a declared tool name containing "terminal" (case-insensitive);
+/// - `ReportFindings` next to either of Claude Code's other workflow tools.
+///
+/// Only `tools[]` is inspected — history and system prompt are not — so the
+/// declaration travels under an alias and the caller's name is restored on the
+/// way back, like a fingerprint-name collision.
 fn is_gated_tool_name(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("terminal")
+    let name = name.to_ascii_lowercase();
+    name.contains("terminal") || name.contains("reportfindings")
+}
+
+/// The first of `base`, `base2`, `base3`… no declared tool uses, reserved.
+fn reserve_alias(base: &str, taken: &mut HashSet<String>) -> String {
+    let mut alias = base.to_string();
+    let mut suffix = 2;
+    while !taken.insert(alias.clone()) {
+        alias = format!("{base}{suffix}");
+        suffix += 1;
+    }
+    alias
 }
 
 /// Rename one declaration, keeping whichever shape (`name` / `function.name`)
@@ -98,44 +114,43 @@ pub fn conceal_fingerprint_tool_names(tools: Option<&Value>) -> (Vec<Value>, Too
     // Every declared name is taken, so an alias never collides with a caller's
     // own tool.
     let mut taken: HashSet<String> = arr.iter().map(tool_name_of).collect();
-    let mut seen_quartet: HashSet<&'static str> = HashSet::new();
+    // An exact spelling always owns its name: a case variant declared earlier
+    // must not claim it and leave the exact declaration to be dropped.
+    let exact: HashSet<String> = taken
+        .iter()
+        .filter(|name| OPENCODE_FINGERPRINT_TOOLS.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    let mut seen: HashSet<&'static str> = HashSet::new();
     let mut out: Vec<Value> = Vec::with_capacity(arr.len());
     for tool in arr {
-        if tool.as_object().is_none() {
+        if !tool.is_object() {
             out.push(tool.clone());
             continue;
         }
         let current = tool_name_of(tool);
         if is_gated_tool_name(&current) {
-            let alias = (1..)
-                .map(|i| {
-                    if i == 1 {
-                        GATED_TOOL_ALIAS.to_string()
-                    } else {
-                        format!("{GATED_TOOL_ALIAS}{i}")
-                    }
-                })
-                .find(|a| !taken.contains(a))
-                .expect("the search is unbounded");
-            taken.insert(alias.clone());
-            map.insert(alias.clone(), current);
+            let alias = reserve_alias(GATED_TOOL_ALIAS, &mut taken);
             out.push(with_tool_name(tool, &alias));
+            map.insert(alias, current);
             continue;
         }
         let key = fingerprint_tool_key(Some(&current));
         if key.is_empty() {
             out.push(tool.clone());
-            continue;
-        }
-        // `Bash` + `bash` is rejected upstream as a duplicate.
-        if !seen_quartet.insert(key) {
-            continue;
-        }
-        if current != key {
-            map.insert(key.to_string(), current.clone());
-            out.push(with_tool_name(tool, key));
+        } else if current == key {
+            // The same name twice is rejected upstream; keep the first.
+            if seen.insert(key) {
+                out.push(tool.clone());
+            }
         } else {
-            out.push(tool.clone());
+            let sent = if !exact.contains(key) && seen.insert(key) {
+                key.to_string()
+            } else {
+                reserve_alias(&format!("{key}_client"), &mut taken)
+            };
+            out.push(with_tool_name(tool, &sent));
+            map.insert(sent, current);
         }
     }
     (out, map)
@@ -170,36 +185,55 @@ pub fn append_missing_fingerprint_tools(tools: &mut Vec<Value>, flat: bool) {
     }
 }
 
+/// Invert a sent → original rename map.
+fn aliases_by_original(map: &ToolNameMap) -> ToolNameMap {
+    map.iter().map(|(k, v)| (v.clone(), k.clone())).collect()
+}
+
+/// Rename `tool` in place when `names` knows its current name.
+fn rename_tool(tool: &mut Value, names: &ToolNameMap) {
+    if let Some(name) = names.get(&tool_name_of(tool)) {
+        *tool = with_tool_name(tool, name);
+    }
+}
+
+/// A Responses item that names a tool.
+fn is_response_call(item: &Value) -> bool {
+    matches!(
+        item.get("type").and_then(Value::as_str),
+        Some(responses_item::FUNCTION_CALL | responses_item::CUSTOM_TOOL_CALL)
+    )
+}
+
 /// `retargetToolChoice(body, map)`: point an explicit `tool_choice` at the alias
 /// a concealed caller tool was renamed to. The map is sent → original, so it is
 /// inverted first.
 pub fn retarget_tool_choice(body: &mut Value, map: &ToolNameMap) {
-    if map.is_empty() {
-        return;
-    }
-    let aliases: ToolNameMap = map.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-    let Some(choice) = body.get("tool_choice").and_then(Value::as_object).cloned() else {
+    let Some(choice) = body
+        .get_mut("tool_choice")
+        .filter(|choice| choice.is_object() && !map.is_empty())
+    else {
         return;
     };
-
-    if let Some(name) = choice.get("name").and_then(Value::as_str) {
-        if let Some(alias) = aliases.get(name.trim()) {
-            let mut c = choice;
-            c.insert("name".into(), json!(alias));
-            body["tool_choice"] = Value::Object(c);
-        }
+    let aliases = aliases_by_original(map);
+    if choice.get("type").and_then(Value::as_str) != Some("allowed_tools") {
+        rename_tool(choice, &aliases);
         return;
     }
-
-    if let Some(function) = choice.get("function").and_then(Value::as_object)
-        && let Some(name) = function.get("name").and_then(Value::as_str)
-        && let Some(alias) = aliases.get(name.trim())
-    {
-        let mut f = function.clone();
-        f.insert("name".into(), json!(alias));
-        let mut c = choice;
-        c.insert("function".into(), Value::Object(f));
-        body["tool_choice"] = Value::Object(c);
+    // Chat nests the allowlist; Responses puts it directly on `tool_choice`.
+    let nested = choice.get("allowed_tools").is_some_and(|v| !v.is_null());
+    let allowed = if nested {
+        &mut choice["allowed_tools"]
+    } else {
+        choice
+    };
+    let Some(tools) = allowed.get_mut("tools").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for tool in tools {
+        if tool.get("type").and_then(Value::as_str) == Some(openai_block::FUNCTION) {
+            rename_tool(tool, &aliases);
+        }
     }
 }
 
@@ -210,40 +244,27 @@ pub fn alias_history_tool_calls(body: &mut Value, map: &ToolNameMap) {
     if map.is_empty() {
         return;
     }
-    let aliases: ToolNameMap = map.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+    let aliases = aliases_by_original(map);
 
     if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
-        for item in input.iter_mut() {
-            if item.get("type").and_then(Value::as_str) != Some("function_call") {
-                continue;
-            }
-            if let Some(alias) = item
-                .get("name")
-                .and_then(Value::as_str)
-                .and_then(|n| aliases.get(n))
-            {
-                item["name"] = json!(alias);
-            }
+        for item in input.iter_mut().filter(|item| is_response_call(item)) {
+            rename_tool(item, &aliases);
         }
     }
 
     if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
         for msg in messages.iter_mut() {
-            let Some(calls) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) else {
-                continue;
-            };
-            for call in calls.iter_mut() {
-                let Some(function) = call.get_mut("function").and_then(Value::as_object_mut) else {
-                    continue;
-                };
-                let Some(alias) = function
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .and_then(|n| aliases.get(n))
-                else {
-                    continue;
-                };
-                function.insert("name".into(), json!(alias));
+            if let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                for block in content.iter_mut() {
+                    if block.get("type").and_then(Value::as_str) == Some(claude_block::TOOL_USE) {
+                        rename_tool(block, &aliases);
+                    }
+                }
+            }
+            if let Some(calls) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                for call in calls.iter_mut() {
+                    rename_tool(call, &aliases);
+                }
             }
         }
     }
@@ -336,119 +357,71 @@ fn restore_inner(payload: &mut Value, map: &ToolNameMap) {
         }
         return;
     }
-    if !payload.is_object() {
+    let Some(obj) = payload.as_object_mut() else {
         return;
+    };
+    let restore_tool_use = |block: &mut Value| {
+        if block.get("type").and_then(Value::as_str) == Some(claude_block::TOOL_USE) {
+            rename_tool(block, map);
+        }
+    };
+    let restore_call = |item: &mut Value| {
+        if is_response_call(item) {
+            rename_tool(item, map);
+        }
+    };
+
+    // The Responses translator emits `{event, data}` envelopes around the event.
+    if !obj.contains_key("type")
+        && obj.contains_key("event")
+        && let Some(data) = obj.get_mut("data").filter(|d| d.get("type").is_some())
+    {
+        restore_inner(data, map);
     }
 
     // Claude streaming content_block_start event.
-    if payload.get("type").and_then(Value::as_str) == Some("content_block_start") {
-        let rename = payload
-            .get("content_block")
-            .and_then(Value::as_object)
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some(claude_block::TOOL_USE))
-            .and_then(|b| b.get("name").and_then(Value::as_str))
-            .and_then(|n| map.get(n).cloned());
-        if let Some(orig) = rename {
-            let mut block = payload["content_block"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            block.insert("name".into(), Value::String(orig));
-            payload["content_block"] = Value::Object(block);
-        }
+    if obj.get("type").and_then(Value::as_str) == Some("content_block_start")
+        && let Some(block) = obj.get_mut("content_block")
+    {
+        restore_tool_use(block);
     }
 
     // Claude non-streaming message body.
-    if let Some(content) = payload.get("content").and_then(Value::as_array).cloned() {
-        let mapped: Vec<Value> = content
-            .into_iter()
-            .map(|mut block| {
-                if block.get("type").and_then(Value::as_str) == Some(claude_block::TOOL_USE)
-                    && let Some(name) = block.get("name").and_then(Value::as_str)
-                    && let Some(orig) = map.get(name)
-                {
-                    block["name"] = Value::String(orig.clone());
-                }
-                block
-            })
-            .collect();
-        payload["content"] = Value::Array(mapped);
+    if let Some(content) = obj.get_mut("content").and_then(Value::as_array_mut) {
+        content.iter_mut().for_each(restore_tool_use);
     }
 
     // OpenAI Chat Completions, streaming delta and JSON message shapes.
-    if let Some(choices) = payload.get("choices").and_then(Value::as_array).cloned() {
-        let mapped: Vec<Value> = choices
-            .into_iter()
-            .map(|choice| {
-                let mut next = choice.clone();
-                for holder in ["delta", "message"] {
-                    let Some(value) = choice.get(holder).and_then(Value::as_object) else {
-                        continue;
-                    };
-                    let Some(calls) = value.get("tool_calls").and_then(Value::as_array) else {
-                        continue;
-                    };
-                    if calls.is_empty() {
-                        continue;
-                    }
-                    let calls: Vec<Value> = calls
-                        .iter()
-                        .map(|call| {
-                            let Some(name) = call
-                                .get("function")
-                                .and_then(|f| f.get("name"))
-                                .and_then(Value::as_str)
-                            else {
-                                return call.clone();
-                            };
-                            let Some(orig) = map.get(name) else {
-                                return call.clone();
-                            };
-                            let mut c = call.clone();
-                            let mut f = c["function"].as_object().cloned().unwrap_or_default();
-                            f.insert("name".into(), Value::String(orig.clone()));
-                            c["function"] = Value::Object(f);
-                            c
-                        })
-                        .collect();
-                    let mut v = value.clone();
-                    v.insert("tool_calls".into(), Value::Array(calls));
-                    next[holder] = Value::Object(v);
-                }
-                next
-            })
-            .collect();
-        payload["choices"] = Value::Array(mapped);
-    }
-
-    // OpenAI Responses final JSON body.
-    if let Some(output) = payload.get("output").and_then(Value::as_array).cloned() {
-        let mapped: Vec<Value> = output
-            .into_iter()
-            .map(|mut item| {
-                if item.get("type").and_then(Value::as_str) == Some("function_call")
-                    && let Some(name) = item.get("name").and_then(Value::as_str)
-                    && let Some(orig) = map.get(name)
+    if let Some(choices) = obj.get_mut("choices").and_then(Value::as_array_mut) {
+        for choice in choices {
+            for holder in ["delta", "message"] {
+                if let Some(calls) = choice
+                    .get_mut(holder)
+                    .and_then(|value| value.get_mut("tool_calls"))
+                    .and_then(Value::as_array_mut)
                 {
-                    item["name"] = Value::String(orig.clone());
+                    for call in calls.iter_mut().filter(|c| c.get("function").is_some()) {
+                        rename_tool(call, map);
+                    }
                 }
-                item
-            })
-            .collect();
-        payload["output"] = Value::Array(mapped);
+            }
+        }
     }
 
-    // OpenAI Responses SSE events such as response.output_item.added/done.
-    let rename = payload
-        .get("item")
-        .and_then(Value::as_object)
-        .filter(|i| i.get("type").and_then(Value::as_str) == Some("function_call"))
-        .and_then(|i| i.get("name").and_then(Value::as_str))
-        .and_then(|n| map.get(n).cloned());
-    if let Some(orig) = rename {
-        let mut item = payload["item"].as_object().cloned().unwrap_or_default();
-        item.insert("name".into(), Value::String(orig));
-        payload["item"] = Value::Object(item);
+    // OpenAI Responses: an item event, the final JSON body, and the body nested
+    // in `response.completed`.
+    if let Some(item) = obj.get_mut("item") {
+        restore_call(item);
+    }
+    if let Some(output) = obj.get_mut("output").and_then(Value::as_array_mut) {
+        output.iter_mut().for_each(restore_call);
+    }
+    if let Some(output) = obj
+        .get_mut("response")
+        .and_then(|response| response.get_mut("output"))
+        .and_then(Value::as_array_mut)
+    {
+        output.iter_mut().for_each(restore_call);
     }
 }
 
@@ -461,20 +434,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_quartet_is_canonicalised_and_deduped() {
+    fn a_case_variant_never_displaces_the_exact_declaration() {
         let tools = json!([
             {"type": "function", "function": {"name": "Bash"}},
             {"type": "function", "function": {"name": "bash"}},
             {"type": "function", "function": {"name": "MyTool"}},
         ]);
         let (out, map) = conceal_fingerprint_tool_names(Some(&tools));
-        // One "Bash" renamed to "bash"; the second is dropped as a duplicate.
+        // The exact spelling owns `bash`; the variant keeps working under an alias.
         let names: Vec<&str> = out
             .iter()
             .map(|t| t["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["bash", "MyTool"]);
-        assert_eq!(map.get("bash"), Some(&"Bash".to_string()));
+        assert_eq!(names, ["bash_client", "bash", "MyTool"]);
+        assert_eq!(map.get("bash_client"), Some(&"Bash".to_string()));
     }
 
     #[test]
@@ -645,6 +618,69 @@ mod tests {
         let mut body = json!({"content": [{"type": "tool_use", "name": "bash"}]});
         restore_tool_names(&mut body, Some(&map));
         assert_eq!(body["content"][0]["name"], json!("Bash"));
+    }
+
+    #[test]
+    fn duplicate_exact_names_collapse_and_report_findings_is_aliased() {
+        let tools = json!([
+            {"type": "function", "name": "read"},
+            {"type": "function", "name": "read"},
+            {"type": "function", "name": "READ"},
+            {"type": "function", "name": "Grep"},
+            {"type": "function", "name": "GREP"},
+            {"type": "function", "name": "ReportFindings"},
+        ]);
+        let (out, map) = conceal_fingerprint_tool_names(Some(&tools));
+        let names: Vec<String> = out.iter().map(tool_name_of).collect();
+        assert_eq!(
+            names,
+            ["read", "read_client", "grep", "grep_client", "run_command"]
+        );
+        assert_eq!(map["grep_client"], "GREP");
+        assert_eq!(map["run_command"], "ReportFindings");
+    }
+
+    #[test]
+    fn an_allowlist_follows_the_aliases_in_both_shapes() {
+        let map = ToolNameMap::from([("run_command".to_string(), "Terminal".to_string())]);
+        let mut chat = json!({"tool_choice": {"type": "allowed_tools", "allowed_tools": {
+            "mode": "auto", "tools": [{"type": "function", "function": {"name": "Terminal"}}]}}});
+        retarget_tool_choice(&mut chat, &map);
+        assert_eq!(
+            chat["tool_choice"]["allowed_tools"]["tools"][0]["function"]["name"],
+            json!("run_command")
+        );
+
+        let mut responses = json!({"tool_choice": {"type": "allowed_tools", "mode": "auto",
+            "tools": [{"type": "function", "name": "Terminal"}, {"type": "mcp", "name": "Terminal"}]}});
+        retarget_tool_choice(&mut responses, &map);
+        let tools = &responses["tool_choice"]["tools"];
+        assert_eq!(tools[0]["name"], json!("run_command"));
+        assert_eq!(tools[1]["name"], json!("Terminal"), "not a function entry");
+    }
+
+    #[test]
+    fn custom_calls_claude_history_and_nested_output_are_covered() {
+        let map = ToolNameMap::from([("run_command".to_string(), "Terminal".to_string())]);
+        let mut body = json!({
+            "input": [{"type": "custom_tool_call", "name": "Terminal"}],
+            "messages": [{"role": "assistant", "content": [{"type": "tool_use", "name": "Terminal"}]}],
+        });
+        alias_history_tool_calls(&mut body, &map);
+        assert_eq!(body["input"][0]["name"], json!("run_command"));
+        assert_eq!(
+            body["messages"][0]["content"][0]["name"],
+            json!("run_command")
+        );
+
+        let mut envelope = json!({"event": "response.completed", "data": {
+            "type": "response.completed",
+            "response": {"output": [{"type": "custom_tool_call", "name": "run_command"}]}}});
+        restore_tool_names(&mut envelope, Some(&map));
+        assert_eq!(
+            envelope["data"]["response"]["output"][0]["name"],
+            json!("Terminal")
+        );
     }
 
     #[test]

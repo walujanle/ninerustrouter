@@ -20,22 +20,28 @@ Order is load-bearing. Every step below assumes the previous one ran.
    `accept` header decide.
 4. `detect_client_tool`.
 5. Native passthrough check (`is_native_passthrough`).
-6. `strip_unsupported_modalities`.
+6. `strip_unsupported_modalities`, then `isolate_thinking_blocks`: reasoning the target did not
+   issue leaves the body here. See [Reasoning replay](#reasoning-replay).
 7. `prefetch_remote_images`.
-8. `translate_request` — see the translator registry below for what it runs.
-9. `strip_continuity_fields` (`encrypted_content`, `reasoning_encrypted_content`).
+8. `translate_request` — see the translator registry below for what it runs. A request it cannot
+   express answers 400.
+9. `clean_chat_message`: the translator keeps `encrypted_content` on assistant messages for a later
+   trip back to Responses, and Chat providers reject the unknown field.
 
-11. `strip_unsupported_params` (`translator/concerns/param_support.rs`) — a rule table, not scattered
+10. `strip_unsupported_params` (`translator/concerns/param_support.rs`) — a rule table, not scattered
    deletes. A rule may `drop` top-level params, `drop_message_fields` from assistant turns, or
    `rename_message_fields` on them (applied before the drops, and never overwriting a value the
    client already sent). The nvidia rule renames `reasoning` to `reasoning_content`, because NIM
    treats the two names as one field and rejects a message carrying both.
 11. Token savers: RTK, Caveman, Ponytail.
-12. `anchor_claude_cache`.
-13. `executor.execute`.
-14. On 401/403: `refresh_with_retry`, then retry once, mutating rotated refresh tokens **in place**.
-15. `parse_upstream_error` on failure.
-16. Dispatch: forced-SSE-to-JSON / non-streaming / streaming.
+12. Reasoning replay `prepare`, then `add_default_thinking` for Claude targets. It runs after
+    everything that can rewrite history, so a changed history cannot match a stored turn.
+13. `anchor_claude_cache`.
+14. `executor.execute`.
+15. On 401/403: `refresh_with_retry`, then retry once, mutating rotated refresh tokens **in place**.
+16. `parse_upstream_error` on failure.
+17. Reasoning replay `capture` wraps the upstream body.
+18. Dispatch: forced-SSE-to-JSON / non-streaming / streaming.
 
 ## Translator registry
 
@@ -69,6 +75,13 @@ arm disables reasoning with `enable_thinking: false`, because Z.ai ignores `thin
 sends `reasoning_effort` only when the model's capability row reports the effort is supported. The
 Gemini arms raise `maxOutputTokens` to a floor keyed to the budget or level, capped by the model's
 max output, so the thinking budget fits.
+
+**Responses tools survive the trip through Chat Completions.** Chat knows only flat function tools. A
+Responses client can also declare *custom* (freeform) tools and *namespaced* ones, which is how
+Codex groups its own. `translator/responses_tools.rs` flattens both to names within the 64
+characters providers accept and records how to rebuild each call. The record travels beside the
+body as `ResponsesTools`, never on the wire. Two declarations that collide, or a `tool_choice` that
+names an undeclared tool, answer 400 instead of calling the wrong tool.
 
 `translate_response` has a **null-chunk flush contract**: a translator may return an empty `Vec` (or
 a `Value::Null` item) to mean "nothing to emit yet", and the stream must not treat that as
@@ -132,6 +145,48 @@ built directly would take reqwest's default verifier, which panics on Termux (se
 The same applies to credential-refresh and OAuth calls: those are bounded (a 30 s budget for OAuth,
 the streaming first-chunk budget for a non-streaming body read) so a stalled upstream surfaces a
 gateway timeout instead of holding the task open forever.
+
+**OpenCode tool names are renamed on the way out and restored on the way back.**
+`utils/fingerprint.rs` spells the tools OpenCode checks the way it expects. When two tools differ
+only by case, the exact spelling keeps its name and the variant travels under an alias. The rename
+map leaves the executor as `renamed_tools` and is applied to streams, whole JSON bodies, history and
+`tool_choice` allowlists. A client therefore only ever sees names it declared.
+
+## Reasoning replay
+
+Some providers sign or encrypt their reasoning and expect it back on the next turn. Many clients
+drop it, and a combo can hand one provider's opaque data to another, which rejects the request.
+`services/thinking_replay.rs` handles both cases. It has one submodule per wire format: `chat`,
+`claude` and `responses`.
+
+- **Isolate.** `isolate_thinking_blocks` drops signed reasoning that belongs to another provider,
+  account or conversation. Plain text reasoning stays where the target accepts it.
+- **Capture.** When a turn finishes, its reasoning is stored under a digest chain over the owner, the
+  prompt, the tools and every visible message. A turn that was cut off is not stored.
+- **Prepare.** The next request of that conversation walks the same chain and restores each match.
+  An edited or reordered history matches nothing.
+
+Replay needs a conversation the client names itself, through a session header or body field. A
+guessed session would mix unrelated conversations, so those requests are not stored. Requests that
+continue with `previous_response_id` or `conversation` are not stored either.
+
+`transport.thinkingReplay` in `registry.json` holds the provider rules. Endpoint settings win over
+the provider's:
+
+| Key | Meaning |
+|---|---|
+| `scope: "session"` | The provider accepts its reasoning back on another of the user's accounts |
+| `recovery: "retry"` | Resend once without the reasoning when the provider refuses it |
+| `protocol: "codex"`, `captureInExecutor` | Codex rules, applied inside its executor |
+| `textOnly`, `textOnlyModels` | Reasoning is plain text here and nothing is signed |
+| `preserveDetails` | Keep OpenRouter's `reasoning_details` |
+
+**Codex recovery.** `invalid_encrypted_content`, as a status or inside the stream's first events,
+marks the refused items as rejected and resends once without them. The account is not cooled for it.
+
+`repos/thinking.rs` in `router-db` owns the storage: encrypted rows, a seven-day lifetime and a size
+cap. Only reasoning is stored, not message text or tool arguments. Every storage failure is a miss,
+and the request goes out as it would without the cache. See [`DB-PARITY.md`](DB-PARITY.md).
 
 ## Streaming
 
@@ -284,7 +339,7 @@ changing a translator:
 | Limitation | Owner |
 |---|---|
 | A Claude image converts only when `source.type` is `base64`; a `url` source is skipped | `translator/request/claude_to_openai.rs` |
-| A Claude `thinking` / `redacted_thinking` block has no conversion arm | `translator/request/claude_to_openai.rs` |
+| A Claude `thinking` / `redacted_thinking` block has no conversion arm; replay restores what the target issued | `translator/request/claude_to_openai.rs` |
 | `is_error` on a `tool_result` block is not carried into the OpenAI tool message | `translator/request/claude_to_openai.rs` |
 | A `tool_result` image is moved to the following user turn — the OpenAI tool role is text-only | `translator/request/claude_to_openai.rs` |
 | OpenAI→Claude always injects the "You are Claude Code" system prompt | `translator/request/openai_to_claude.rs`, `constants.rs` |

@@ -555,24 +555,60 @@ fn close_message(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Value
     );
 }
 
-/// `isCustomTool(state, name)`.
-fn is_custom_tool(state: &ResponseState, name: &str) -> bool {
-    state.is_custom_tool(name)
-}
-
-/// `extractCustomToolInput(argumentsText)`: unwrap `{"input": "..."}`, else the
-/// raw text. A non-string is `""`.
-fn extract_custom_tool_input(arguments_text: &Value) -> String {
-    let Some(text) = arguments_text.as_str() else {
-        return String::new();
+/// `startToolCall(state, emit, idx)`: announce the call once both its id and its
+/// name are known. Announced late, a function call also replays the arguments
+/// buffered so far.
+fn start_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Value) {
+    let key = key_of(idx);
+    let (Some(call_id), Some(name)) = (
+        state.func_call_ids.get(&key).filter(|v| js_truthy(v)),
+        state.func_names.get(&key).filter(|v| js_truthy(v)),
+    ) else {
+        return;
     };
-    if let Ok(parsed) = serde_json::from_str::<Value>(text)
-        && parsed.is_object()
-        && let Some(input) = parsed.get("input").and_then(Value::as_str)
-    {
-        return input.to_string();
+    if state.func_item_added.contains_key(&key) {
+        return;
     }
-    text.to_string()
+    let name = name.as_str().unwrap_or("");
+    let item = state
+        .responses_tools
+        .call_item(&js_string(call_id), name, Some(&json!("")));
+    let item_id = item["id"].clone();
+    let is_function = item["type"] == json!(responses_item::FUNCTION_CALL);
+    state
+        .func_item_added
+        .insert(key.clone(), item["type"].clone());
+    let output_index = js_parse_int(idx);
+
+    emit(
+        state,
+        events,
+        "response.output_item.added",
+        json!({
+            "type": "response.output_item.added",
+            "output_index": output_index,
+            "item": item,
+        }),
+    );
+    if let Some(buffered) = state
+        .func_args_buf
+        .get(&key)
+        .filter(|v| js_truthy(v))
+        .cloned()
+        && is_function
+    {
+        emit(
+            state,
+            events,
+            "response.function_call_arguments.delta",
+            json!({
+                "type": "response.function_call_arguments.delta",
+                "item_id": item_id,
+                "output_index": output_index,
+                "delta": buffered,
+            }),
+        );
+    }
 }
 
 fn emit_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, tc: &Value) {
@@ -585,106 +621,60 @@ fn emit_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, tc: &Value
     let new_call_id = tc.get("id").cloned().unwrap_or(Value::Null);
     let func_name = tc.pointer("/function/name").cloned().unwrap_or(Value::Null);
 
-    if js_truthy(&func_name) {
-        state.func_names.insert(key.clone(), func_name.clone());
+    // Once announced, the name is fixed. Namespace aliases are long enough that
+    // some providers stream them in pieces, so those are joined and the call is
+    // held back until its arguments start.
+    let grouped = !state.responses_tools.namespaces.is_empty();
+    if js_truthy(&func_name) && !state.func_item_added.contains_key(&key) {
+        let name = match state.func_names.get(&key).and_then(Value::as_str) {
+            Some(previous) if grouped => json!(format!("{previous}{}", js_string(&func_name))),
+            _ => func_name,
+        };
+        state.func_names.insert(key.clone(), name);
     }
     if js_truthy(&new_call_id) {
-        state.func_call_ids.insert(key.clone(), new_call_id.clone());
+        state.func_call_ids.insert(key.clone(), new_call_id);
     }
 
-    // Some providers split the call id and function name across chunks; wait for
-    // both before announcing, or an `exec` call can be irreversibly announced as
-    // a function_call.
-    let call_id = state
-        .func_call_ids
-        .get(&key)
-        .cloned()
-        .unwrap_or(Value::Null);
-    let name = state.func_names.get(&key).cloned().unwrap_or(Value::Null);
-    if !js_truthy_opt(state.func_item_added.get(&key)) && js_truthy(&call_id) && js_truthy(&name) {
-        state.func_item_added.insert(key.clone(), json!(true));
-        let custom = is_custom_tool(state, name.as_str().unwrap_or(""));
-
-        let mut item = Map::new();
-        item.insert(
-            "id".into(),
-            json!(format!(
-                "{}_{}",
-                if custom { "ctc" } else { "fc" },
-                js_string(&call_id)
-            )),
-        );
-        item.insert(
-            "type".into(),
-            json!(if custom {
-                responses_item::CUSTOM_TOOL_CALL
-            } else {
-                responses_item::FUNCTION_CALL
-            }),
-        );
-        if custom {
-            item.insert("input".into(), json!(""));
-        } else {
-            item.insert("arguments".into(), json!(""));
-        }
-        item.insert("call_id".into(), call_id.clone());
-        item.insert("name".into(), json!(name.as_str().unwrap_or("")));
-
-        emit(
-            state,
-            events,
-            "response.output_item.added",
-            json!({
-                "type": "response.output_item.added",
-                "output_index": tc_idx,
-                "item": Value::Object(item),
-            }),
-        );
-    }
-
-    let existing = state
+    let arguments = tc
+        .pointer("/function/arguments")
+        .filter(|v| js_truthy(v))
+        .cloned();
+    let buffered = state
         .func_args_buf
         .get(&key)
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    state.func_args_buf.insert(key.clone(), json!(existing));
-
-    if let Some(arguments) = tc.pointer("/function/arguments").filter(|v| js_truthy(v)) {
-        let ref_call_id = state
-            .func_call_ids
-            .get(&key)
-            .filter(|v| js_truthy(v))
-            .cloned()
-            .unwrap_or(new_call_id);
-        if js_truthy_opt(state.func_item_added.get(&key))
-            && js_truthy(&ref_call_id)
-            && !is_custom_tool(state, name.as_str().unwrap_or(""))
-        {
-            emit(
-                state,
-                events,
-                "response.function_call_arguments.delta",
-                json!({
-                    "type": "response.function_call_arguments.delta",
-                    "item_id": format!("fc_{}", js_string(&ref_call_id)),
-                    "output_index": tc_idx,
-                    "delta": arguments,
-                }),
-            );
-        }
-        // Custom input is emitted once at close, after the Chat JSON wrapper can
-        // be parsed and unwrapped.
-        let buffered = state
-            .func_args_buf
-            .get(&key)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        state
-            .func_args_buf
-            .insert(key, json!(format!("{buffered}{}", js_string(arguments))));
+    if !grouped || arguments.is_some() || !buffered.is_empty() {
+        start_tool_call(state, events, &tc_idx);
     }
+
+    let Some(arguments) = arguments else {
+        state.func_args_buf.insert(key, json!(buffered));
+        return;
+    };
+    // Custom input is emitted once at close, after the Chat JSON wrapper can be
+    // parsed and unwrapped.
+    if state.func_item_added.get(&key).and_then(Value::as_str)
+        == Some(responses_item::FUNCTION_CALL)
+        && let Some(call_id) = state.func_call_ids.get(&key).cloned()
+    {
+        emit(
+            state,
+            events,
+            "response.function_call_arguments.delta",
+            json!({
+                "type": "response.function_call_arguments.delta",
+                "item_id": format!("fc_{}", js_string(&call_id)),
+                "output_index": tc_idx,
+                "delta": arguments,
+            }),
+        );
+    }
+    state
+        .func_args_buf
+        .insert(key, json!(format!("{buffered}{}", js_string(&arguments))));
 }
 
 fn close_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Value) {
@@ -697,6 +687,7 @@ fn close_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Val
     if !js_truthy(&call_id) || js_truthy_opt(state.func_item_done.get(&key)) {
         return;
     }
+    start_tool_call(state, events, idx);
 
     // `state.funcArgsBuf[idx] || "{}"`: an empty buffer (set by emitToolCall when
     // the call carried no arguments) falls back to an empty object, exactly as
@@ -711,11 +702,12 @@ fn close_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Val
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let custom = is_custom_tool(state, &name);
+    let item = state
+        .responses_tools
+        .call_item(&js_string(&call_id), &name, Some(&json!(args)));
     let parsed_index = js_parse_int(idx);
 
-    if custom {
-        let input = extract_custom_tool_input(&Value::String(args.clone()));
+    if let Some(input) = item.get("input") {
         emit(
             state,
             events,
@@ -752,34 +744,6 @@ fn close_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Val
         );
     }
 
-    let mut item = Map::new();
-    item.insert(
-        "id".into(),
-        json!(format!(
-            "{}_{}",
-            if custom { "ctc" } else { "fc" },
-            js_string(&call_id)
-        )),
-    );
-    item.insert(
-        "type".into(),
-        json!(if custom {
-            responses_item::CUSTOM_TOOL_CALL
-        } else {
-            responses_item::FUNCTION_CALL
-        }),
-    );
-    if custom {
-        item.insert(
-            "input".into(),
-            json!(extract_custom_tool_input(&Value::String(args.clone()))),
-        );
-    } else {
-        item.insert("arguments".into(), json!(args));
-    }
-    item.insert("call_id".into(), call_id);
-    item.insert("name".into(), json!(name));
-
     emit(
         state,
         events,
@@ -787,7 +751,7 @@ fn close_tool_call(state: &mut ResponseState, events: &mut Vec<Value>, idx: &Val
         json!({
             "type": "response.output_item.done",
             "output_index": parsed_index,
-            "item": Value::Object(item),
+            "item": item,
         }),
     );
 
@@ -1372,7 +1336,7 @@ mod tests {
     #[test]
     fn a_custom_tool_unwraps_its_chat_json_wrapper_at_close() {
         let mut s = state();
-        s.custom_tool_names.insert("exec".into());
+        s.responses_tools.custom.insert("exec".into());
         openai_to_openai_responses_response(
             &json!({"choices": [{"index": 0, "delta": {"tool_calls": [
                 {"index": 0, "id": "c1", "function": {"name": "exec"}},

@@ -6,9 +6,11 @@
 //! - A `pendingToolResults` buffer would be flushed in three places but never
 //!   pushed into — `function_call_output` goes straight to `messages`. It is
 //!   dead state, so it is not carried over.
-//! - Custom-tool names are translator-only metadata. They would otherwise hang
-//!   on the returned body as `_customToolNames` and be stripped by the caller;
-//!   here they go to `ctx.meta.custom_tool_names` and never reach the wire.
+//! - Custom and namespaced tools are translator-only metadata. They go to
+//!   `ctx.meta.responses_tools` and never reach the wire; a client that sends
+//!   the internal keys itself has them removed.
+//! - Tools are collected before the first message, because history and
+//!   `tool_choice` may name a tool a later `additional_tools` item declares.
 //! - `max_output_tokens` is renamed to `max_tokens` only when `max_tokens` is
 //!   absent, and `reasoning.effort` is lifted to `reasoning_effort` before the
 //!   `reasoning` object is dropped.
@@ -33,6 +35,7 @@ use crate::translator::formats::responses_api::{
     clamp_responses_call_id, coerce_responses_arguments, coerce_responses_output,
     normalize_responses_input,
 };
+use crate::translator::responses_tools::PreparedTools;
 use crate::translator::schema::{openai_block, responses_item, role};
 
 /// `MAX_TOOL_NAME_LEN`: strict upstreams reject longer tool names (#444).
@@ -66,13 +69,15 @@ fn text_part(type_: &str, text: Option<&Value>) -> Value {
 
 /// `openaiResponsesToOpenAIRequest(model, body, stream, credentials)`.
 pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Value) -> Value {
-    // `if (!body.input) return body` — a missing, `null` or empty-string input
-    // short-circuits; an empty `input[]` is truthy in JS and does not.
-    if !body.get("input").is_some_and(js_truthy) {
-        return body;
-    }
-
     let mut result = body.clone();
+    if let Some(obj) = result.as_object_mut() {
+        for key in ["_toolNameMap", "_customToolNames", "_namespaceToolMap"] {
+            obj.shift_remove(key);
+        }
+    }
+    let Some(input_items) = normalize_responses_input(body.get("input")) else {
+        return result;
+    };
     if let Some(obj) = result.as_object_mut() {
         obj.insert("messages".into(), json!([]));
     }
@@ -87,12 +92,23 @@ pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Va
     let mut current_assistant_msg: Option<Value> = None;
     let mut pending_reasoning = String::new();
     let mut pending_reasoning_encrypted = String::new();
-    let mut additional_tools: Vec<Value> = Vec::new();
-    // Insertion-ordered set; `[...customToolNames]` keeps first-seen order.
-    let mut custom_tool_names: Vec<String> = Vec::new();
 
-    let Some(input_items) = normalize_responses_input(body.get("input")) else {
-        return body;
+    let response_tools: Vec<Value> = std::iter::once(body.get("tools"))
+        .chain(
+            input_items
+                .iter()
+                .filter(|item| {
+                    item.get("type").and_then(Value::as_str)
+                        == Some(responses_item::ADDITIONAL_TOOLS)
+                })
+                .map(|item| item.get("tools")),
+        )
+        .filter_map(|tools| tools?.as_array())
+        .flatten()
+        .cloned()
+        .collect();
+    let Some(mut prepared) = PreparedTools::new(&response_tools, body.get("tool_choice")) else {
+        return Value::Null;
     };
 
     for item in &input_items {
@@ -196,11 +212,7 @@ pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Va
                 continue;
             }
 
-            if item_type == Some(responses_item::CUSTOM_TOOL_CALL)
-                && !custom_tool_names.iter().any(|n| n == name)
-            {
-                custom_tool_names.push(name.to_string());
-            }
+            let name = prepared.flatten_name(item.get("namespace").and_then(Value::as_str), name);
 
             // A custom call wraps its freeform `input` in an `{input}` object;
             // a function call uses `arguments` as-is. Both single-stringify.
@@ -260,10 +272,6 @@ pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Va
                 msg.insert("content".into(), output);
             }
             push_message(&mut result, Value::Object(msg));
-        } else if item_type == Some(responses_item::ADDITIONAL_TOOLS) {
-            if let Some(tools) = item.get("tools").and_then(Value::as_array) {
-                additional_tools.extend(tools.iter().cloned());
-            }
         } else if item_type == Some(responses_item::REASONING) {
             // Buffer reasoning text; attached to the next assistant
             // message/function_call. `encrypted_content` is stashed so a later
@@ -292,17 +300,19 @@ pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Va
     // Hosted tools (e.g. `{type: "request_user_input"}`) carry no `name` and
     // cannot be declared as Chat Completions functions; they are dropped so
     // Gemini-style strict upstreams do not see a nameless declaration.
-    let mut response_tools: Vec<Value> = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    response_tools.extend(additional_tools);
-
     if !response_tools.is_empty() {
-        let mapped: Vec<Value> = response_tools
+        let custom_tools = &mut ctx.meta.responses_tools.custom;
+        let mapped: Vec<Value> = prepared
+            .tools
             .iter()
             .filter_map(|tool| {
+                let hosted = tool
+                    .get("type")
+                    .filter(|v| js_truthy(v))
+                    .is_some_and(|t| !matches!(t.as_str(), Some("function") | Some("custom")));
+                if hosted {
+                    return None;
+                }
                 if tool.get("function").is_some_and(js_truthy) {
                     return Some(tool.clone());
                 }
@@ -311,9 +321,7 @@ pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Va
                     return None;
                 }
                 if tool.get("type").and_then(Value::as_str) == Some("custom") {
-                    if !custom_tool_names.iter().any(|n| n == name) {
-                        custom_tool_names.push(name.to_string());
-                    }
+                    custom_tools.insert(name.to_string());
                     let format_hint = [
                         tool.get("format")
                             .and_then(|f| f.get("syntax"))
@@ -380,8 +388,11 @@ pub fn openai_responses_to_openai_request(ctx: &mut RequestContext<'_>, body: Va
         }
     }
 
-    if !custom_tool_names.is_empty() {
-        ctx.meta.custom_tool_names = custom_tool_names;
+    ctx.meta.responses_tools.namespaces = std::mem::take(&mut prepared.namespaces);
+    if let Some(choice) = prepared.tool_choice.take()
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert("tool_choice".into(), choice);
     }
 
     // Cleanup Responses-only fields.
@@ -855,6 +866,7 @@ mod tests {
         let mut meta = RequestMeta::default();
         let mut ctx = RequestContext {
             model: "m",
+            max_output: 0,
             stream: true,
             credentials: &credentials,
             meta: &mut meta,
@@ -868,6 +880,7 @@ mod tests {
         let mut meta = RequestMeta::default();
         let mut ctx = RequestContext {
             model: "m",
+            max_output: 0,
             stream: true,
             credentials: &credentials,
             meta: &mut meta,
@@ -891,7 +904,7 @@ mod tests {
         let body = json!({"messages": [{"role": "user", "content": "x"}]});
         let (out, meta) = run(body.clone());
         assert_eq!(out, body);
-        assert!(meta.custom_tool_names.is_empty());
+        assert!(meta.responses_tools.custom.is_empty());
     }
 
     #[test]
@@ -940,15 +953,12 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_tool_call_wraps_its_input_and_records_the_name() {
+    fn a_custom_tool_call_wraps_its_input_without_declaring_the_tool() {
         let (out, meta) = run(json!({"input": [
             {"type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": {"patch": "x"}},
             {"type": "custom_tool_call", "call_id": "c2", "name": "shell"},
         ]}));
-        assert_eq!(
-            meta.custom_tool_names,
-            vec!["apply_patch".to_string(), "shell".to_string()]
-        );
+        assert!(meta.responses_tools.custom.is_empty());
         let calls = out["messages"][0]["tool_calls"].as_array().unwrap();
         assert_eq!(
             calls[0]["function"]["arguments"],
@@ -1004,7 +1014,7 @@ mod tests {
             tools[1]["function"].get("strict").is_none(),
             "an absent strict is not written"
         );
-        assert!(meta.custom_tool_names.contains(&"apply_patch".to_string()));
+        assert!(meta.responses_tools.is_custom("apply_patch"));
     }
 
     #[test]

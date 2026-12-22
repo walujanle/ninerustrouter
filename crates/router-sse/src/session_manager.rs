@@ -188,11 +188,19 @@ fn extract_client_session_id(headers: &HashMap<String, String>, body: &Value) ->
     client_session_id(headers, body, true)
 }
 
-fn client_session_id(
-    headers: &HashMap<String, String>,
-    body: &Value,
-    use_request_id: bool,
-) -> Option<String> {
+/// The conversation the client names, or `None`. Unlike a cache session this
+/// never falls back to a cache key, a request id or a plain user id: several
+/// conversations can share those.
+pub fn conversation_session_id(headers: &HashMap<String, String>, body: &Value) -> Option<String> {
+    named_session(headers, body).or_else(|| {
+        ["session_id", "conversation_id"]
+            .iter()
+            .find_map(|k| normalize_session_id(body.get(*k)?.as_str()?))
+    })
+}
+
+/// A session id from the client's own headers or Claude Code's metadata.
+fn named_session(headers: &HashMap<String, String>, body: &Value) -> Option<String> {
     let claude = extract_claude_code_session(
         body.get("metadata")
             .and_then(|m| m.get("user_id"))
@@ -202,10 +210,18 @@ fn client_session_id(
     if let Some(claude) = claude {
         return Some(format!("claude:{claude}"));
     }
-    for key in SESSION_HEADER_KEYS {
-        if let Some(v) = header_value(headers, key) {
-            return Some(v);
-        }
+    SESSION_HEADER_KEYS
+        .iter()
+        .find_map(|key| header_value(headers, key))
+}
+
+fn client_session_id(
+    headers: &HashMap<String, String>,
+    body: &Value,
+    use_request_id: bool,
+) -> Option<String> {
+    if let Some(named) = named_session(headers, body) {
+        return Some(named);
     }
     if use_request_id && let Some(v) = header_value(headers, "x-client-request-id") {
         return Some(v);

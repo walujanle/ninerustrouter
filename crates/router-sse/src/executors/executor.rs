@@ -29,6 +29,7 @@ use crate::executors::oauth::should_refresh_credentials;
 use crate::executors::retry::RetryConfig;
 use crate::providers::model::Transport;
 use crate::runtime_config::{FETCH_CONNECT_TIMEOUT_MS, http_status};
+use crate::utils::fingerprint::{ToolNameMap, take_renamed_tool_names};
 
 /// Logging hooks an executor can report through.
 pub trait ExecutorLog: Send + Sync {
@@ -52,6 +53,9 @@ pub struct ExecuteRequest<'a> {
     pub provider_session_id: Option<&'a str>,
     /// The detected downstream client, part of the opencode session digest.
     pub client_tool: Option<&'a str>,
+    /// Whose reasoning the request may carry, for an executor that handles
+    /// replay itself.
+    pub reasoning: Option<&'a crate::services::thinking_replay::ReasoningScope>,
 }
 
 impl<'a> ExecuteRequest<'a> {
@@ -73,6 +77,7 @@ impl<'a> ExecuteRequest<'a> {
             proxy_options,
             provider_session_id: None,
             client_tool: None,
+            reasoning: None,
         }
     }
 
@@ -93,6 +98,7 @@ impl<'a> ExecuteRequest<'a> {
             proxy_options: self.proxy_options,
             provider_session_id: self.provider_session_id,
             client_tool: self.client_tool,
+            reasoning: self.reasoning,
         }
     }
 }
@@ -117,6 +123,8 @@ pub struct UpstreamResponse {
     pub body: UpstreamBody,
     pub url: String,
     pub request_headers: HeaderMap,
+    /// Tools the executor sent under another name: sent → the client's name.
+    pub renamed_tools: ToolNameMap,
 }
 
 impl UpstreamResponse {
@@ -452,7 +460,7 @@ pub trait Executor: Send + Sync {
                 return Err(ExecError::Cancelled);
             }
             let url = self.build_url(req.model, req.stream, url_index, req.credentials)?;
-            let (headers, body_bytes) = {
+            let (headers, body_bytes, renamed_tools) = {
                 let mut transformed = self.transform_request(
                     req.model,
                     req.body.as_ref().clone(),
@@ -460,9 +468,7 @@ pub trait Executor: Send + Sync {
                     req.credentials,
                 );
                 // The rename map is for the orchestrator, so it stays off the wire.
-                if let Some(obj) = transformed.as_object_mut() {
-                    obj.remove(crate::utils::fingerprint::RENAMED_TOOL_NAMES_FIELD);
-                }
+                let renamed_tools = take_renamed_tool_names(&mut transformed);
                 let mut headers = self.build_headers(
                     req.credentials,
                     req.stream,
@@ -474,7 +480,7 @@ pub trait Executor: Send + Sync {
                 let body_bytes = serde_json::to_vec(&transformed)
                     .map_err(|e| ExecError::Build(e.to_string()))?;
                 // Free the transformed JSON ahead of the network wait.
-                (headers, body_bytes)
+                (headers, body_bytes, renamed_tools)
             };
 
             let target = prepare_send(&url, &req.proxy_options).await?;
@@ -529,6 +535,7 @@ pub trait Executor: Send + Sync {
                         body: UpstreamBody::Stream(response),
                         url,
                         request_headers: headers,
+                        renamed_tools,
                     });
                 }
                 Ok(Err(error)) => {
@@ -683,6 +690,7 @@ mod tests {
             request_headers: HeaderMap::new(),
             url: String::new(),
             body: UpstreamBody::Synthesized(Box::pin(chunks)),
+            renamed_tools: ToolNameMap::new(),
         };
         assert!(matches!(
             response.read_text(4).await,
@@ -698,6 +706,7 @@ mod tests {
             body: UpstreamBody::Buffered(Bytes::from_static(b"{}")),
             url: "https://x".into(),
             request_headers: HeaderMap::new(),
+            renamed_tools: ToolNameMap::new(),
         };
         assert!(matches!(
             response.into_stream(),

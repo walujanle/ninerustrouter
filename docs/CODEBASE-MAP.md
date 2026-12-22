@@ -80,7 +80,7 @@ module per table group. This crate is the shared-schema boundary: it must stay b
 | `src/paths.rs` | Data-directory resolution and the fixed filesystem layout shared with 9router. | `APP_NAME`, `resolve_data_dir`, `Paths`, `ensure_dirs` |
 | `src/time.rs` | Timestamp and date-key helpers matching JavaScript byte-for-byte. | `now_iso`, `to_iso`, `parse_iso`, `local_date_key`, `timestamp_slug`, `local_midnight` |
 | `src/json_col.rs` | JSON-in-TEXT helpers enforcing `JSON.stringify(v ?? null)`. | `parse_json`, `stringify_json`, `is_falsy`, `falsy_to_null` |
-| `src/kv_store.rs` | Scoped key/value access over the single `kv` table (composite PK). | `SCOPE_MODEL_ALIASES`, `SCOPE_CUSTOM_MODELS`, `SCOPE_PRICING`, `get`, `set`, `remove` |
+| `src/kv_store.rs` | Scoped key/value access over the single `kv` table (composite PK). | `SCOPE_MODEL_ALIASES`, `SCOPE_CUSTOM_MODELS`, `SCOPE_PRICING`, `SCOPE_PROVIDER_MODELS`, `get`, `set`, `remove` |
 | `src/meta_store.rs` | Key/value access over the `_meta` table. | `get_meta`, `get_meta_i64`, `set_meta` |
 | `src/identity.rs` | Machine identity and API-key derivation reproduced exactly so existing keys stay valid. Byte-critical: a wrong byte changes every client's key. | `consistent_machine_id`, `jwt_secret`, `generate_api_key_with_machine`, `parse_api_key`, `verify_api_key_crc`, `ApiKeyParts` |
 | `src/backup.rs` | Lite safety backups taken before a schema change, plus mtime-based pruning. | `KEEP_BACKUPS`, `BACKUP_EXCLUDE_TABLES`, `backup_db_lite`, `prune_old_backups` |
@@ -88,25 +88,28 @@ module per table group. This crate is the shared-schema boundary: it must stay b
 | `src/stats.rs` | Process-global live-request state (pending counts, error marker, connection cache) behind one `OnceLock`. | `UsageState`, `state`, `track_pending_request`, `active_requests`, `split_model_key` |
 | `src/config_cache.rs` | One `Arc<ConfigSnapshot>` per process for the chat hot path's read-mostly tables (`settings`, `combos`, `modelAliases`, `providerNodes`, `disabledModels`). Dropped by the SQLite update hook and by a 2 s TTL. | `ConfigSnapshot`, `snapshot`, `invalidate_all`, `TTL` |
 | `src/error.rs` | Error type for the persistence layer. | `DbError`, `DbResult`, `is_busy`, `ProviderNameConflict`, `Busy` |
-| `src/repos/mod.rs` | Lists the repository modules, one per table group. | `pub mod aliases/api_keys/combos/connections/nodes/pricing/proxy_pools/quota_tracker/settings/usage` |
+| `src/repos/mod.rs` | Lists the repository modules, one per table group. | `pub mod aliases/api_keys/combos/connections/nodes/pricing/provider_catalogs/proxy_pools/quota_tracker/settings/thinking/usage` |
 | `src/repos/settings.rs` | The `settings` singleton; `DEFAULT_SETTINGS` declares every stored key and its order. | `default_settings`, `merge_with_defaults`, `get_settings`, `update_settings`, `export_settings` |
+| `src/repos/thinking.rs` | The `thinkingCache` table: encrypted provider reasoning with a seven-day lifetime and a size cap. Every failure is a miss. | `ThinkingStore`, `ThinkingChange` |
 | `src/repos/aliases.rs` | Model aliases, custom models and disabled models over `kv` scopes. | `get_model_aliases`, `set_model_alias`, `get_custom_models`, `disable_models`, `enable_models` |
 | `src/repos/api_keys.rs` | The `apiKeys` table: CRUD plus validity check. | `get_api_keys`, `create_api_key`, `update_api_key`, `delete_api_key`, `validate_api_key` |
 | `src/repos/combos.rs` | The `combos` table; `models` is JSON-in-TEXT on every path. | `get_combos`, `get_combo_by_name`, `create_combo`, `update_combo`, `delete_combo` |
 | `src/repos/connections.rs` | The `providerConnections` table: fixed columns plus a free-form `data` blob, with create-time dedup. | `row_to_conn`, `conn_to_row`, `upsert`, `reset_health_state_on_activation`, `create_provider_connection`, `reorder_in_tx`, `cleanup_provider_connections` |
 | `src/repos/nodes.rs` | The `providerNodes` table. | `row_to_node`, `node_to_row`, `get_provider_nodes`, `create_provider_node`, `delete_provider_node` |
 | `src/repos/pricing.rs` | User pricing overrides in the `pricing` kv scope; built-in catalog injected as `&Value`. | `get_user_pricing`, `get_pricing_for_model`, `update_pricing`, `reset_pricing` |
+| `src/repos/provider_catalogs.rs` | Saved provider model lists in the `providerModels` kv scope, dropped when the account behind one changes. | `read_provider_catalogs`, `list_catalog_providers`, `save_provider_catalog` |
 | `src/repos/proxy_pools.rs` | The `proxyPools` table. | `row_to_pool`, `pool_to_row`, `get_proxy_pools`, `create_proxy_pool`, `delete_proxy_pool` |
 | `src/repos/quota_tracker.rs` | ninerustrouter-only auto quota tracker: pure decision logic plus its own auto-disable marker. | `is_quota_exhausted`, `plan_quota_action`, `apply_to_connection`, `was_auto_disabled`, `persist` |
-| `src/repos/usage.rs` | Usage tracking: the hot save path (dedup + history + daily aggregate + lifetime counter) and all stats/chart/log reads. | `save_request_usage`, `aggregate_entry_to_day`, `get_usage_history`, `get_usage_stats`, `get_chart_data`, `get_recent_logs` |
+| `src/repos/usage.rs` | Usage tracking: the hot save path (dedup + history + daily aggregate + lifetime counter) and all stats/chart/log reads. | `save_request_usage`, `aggregate_entry_to_day`, `get_usage_history`, `get_usage_stats`, `get_key_usage`, `get_chart_data`, `get_recent_logs` |
 
 **Tables and their owners.** `_meta` → `meta_store.rs` (also stamped by `migrations.rs`, written by
 `repos/usage.rs`); `settings` → `repos/settings.rs`; `providerConnections` → `repos/connections.rs`
 (plus `repos/quota_tracker.rs`, `export.rs`, `stats.rs`); `providerNodes` → `repos/nodes.rs`;
 `proxyPools` → `repos/proxy_pools.rs`; `apiKeys` → `repos/api_keys.rs`; `combos` → `repos/combos.rs`;
-`kv` → `kv_store.rs` with scopes owned by `repos/aliases.rs` and `repos/pricing.rs`;
-`usageHistory` / `usageDaily` / `requestDetails` → `repos/usage.rs`. `requestDetails` is excluded
-from lite backups by `backup.rs::BACKUP_EXCLUDE_TABLES`.
+`kv` → `kv_store.rs` with scopes owned by `repos/aliases.rs`, `repos/pricing.rs` and
+`repos/provider_catalogs.rs`; `thinkingCache` → `repos/thinking.rs`;
+`usageHistory` / `usageDaily` / `requestDetails` → `repos/usage.rs`. `requestDetails` and
+`thinkingCache` are excluded from lite backups by `backup.rs::BACKUP_EXCLUDE_TABLES`.
 
 **Row mappers** (`row_to_conn`, `row_to_node`, `row_to_pool`, `export_db`) spread the `data` blob
 first, then overlay the fixed columns — a fixed column wins a name clash but keeps the blob key's
@@ -177,10 +180,11 @@ handled outside the registry, in `utils/gemini_bridge.rs` and `rtk/system_inject
 | `src/translator/mod.rs` | Registry + the three public entry points and the shared streaming `ResponseState` bag. | `translate_request`, `translate_response`, `init_state`, `needs_translation`, `register_all`, `RequestFn`, `ResponseFn`, `ResponseState` |
 | `src/translator/schema.rs` | Pure-data string constants for every format's roles, block types, finish reasons. | `role`, `openai_block`, `claude_block`, `responses_item`, `openai_finish`, `claude_stop` |
 | `src/translator/formats.rs` | Wire-format id constants (the registry keys) and endpoint→format detection. | `OPENAI`, `OPENAI_RESPONSES`, `CLAUDE`, `GEMINI`, `COMMANDCODE`, `detect_format_by_endpoint` |
-| `src/translator/formats/claude.rs` | Claude request prep: cache-control anchoring, empty-message filtering, tool_use/tool_result ordering, thinking placeholders, image hoisting, OAuth cloaking. | `prepare_claude_request`, `anchor_claude_cache`, `fix_tool_use_ordering`, `hoist_tool_result_images` |
+| `src/translator/formats/claude.rs` | Claude request prep: cache-control anchoring, empty-message filtering, tool_use/tool_result ordering, thinking blocks and placeholders, image hoisting, OAuth cloaking. | `prepare_claude_request`, `normalize_claude_passthrough`, `add_default_thinking`, `anchor_claude_cache`, `fix_tool_use_ordering`, `hoist_tool_result_images` |
 | `src/translator/formats/gemini.rs` | One Gemini text helper used by combo text strategy and the OpenAI→Claude system builder. | `extract_text_content` |
 | `src/translator/formats/max_tokens.rs` | `max_tokens` defaulting/auto-raise/clamping against a ceiling. | `adjust_max_tokens` |
 | `src/translator/formats/openai.rs` | Final pass before an OpenAI request leaves: fold developer→system, drop thinking blocks, normalize tools. | `filter_to_openai_format`, `OpenAiFilterOptions` |
+| `src/translator/responses_tools.rs` | Flattens the custom and namespaced tools of a Responses request and rebuilds their call items on the way back. | `ResponsesTools`, `ToolIdentity`, `PreparedTools` |
 | `src/translator/formats/responses_api.rs` | Flatten the Responses shape (`input[]` + `instructions`) into chat `messages[]`. | `convert_responses_api_format`, `normalize_responses_input`, `coerce_responses_arguments` |
 | `src/translator/request/claude_to_openai.rs` | claude→openai request: system folding, block conversion, tool mapping, missing-tool-response backfill. | `claude_to_openai_request` |
 | `src/translator/request/openai_to_claude.rs` | openai→claude request: system extraction, turn assembly, tool_choice sanitizing, `max_tokens` vs model `maxOutput`. | `openai_to_claude_request` |
@@ -251,13 +255,19 @@ cores (embeddings, web-search, web-fetch, systemone) plus the SSRF guard they ro
 | `src/services/oauth_flow.rs` | OAuth flows for the providers with a registry `providerOauth` entry (codex, kilocode, codebuddy-intl). | `generate_auth_data`, `exchange_tokens`, `poll_for_token`, `request_device_code`, `flow_type`, `decode_jwt_payload` |
 | `src/services/single_flight.rs` | Generic single-flight map shared by token refresh, OAuth refresh locks and usage caches. | `single_flight`, `Slots`, `Slot` |
 | `src/services/model.rs` | Model-string resolution over `providers::lookup`: splits provider/model, resolves aliases, signals a combo via an empty provider. | `get_model_info`, `ModelInfo`, `get_combo_models`, `reserved_provider_prefixes` |
-| `src/services/combo.rs` | Combo strategies (fallback + sticky round-robin) plus the fusion/panel pass. | `handle_combo_chat`, `handle_fusion_chat`, `reorder_by_capabilities`, `detect_required_capabilities`, `collect_panel` |
+| `src/services/combo.rs` | Combo strategies (fallback + sticky round-robin) plus the fusion/panel pass. Seats a nested combo defers go back to its parent. | `handle_combo_chat`, `ComboQueue`, `run_combo_queue`, `handle_fusion_chat`, `reorder_by_capabilities`, `detect_required_capabilities`, `collect_panel` |
 | `src/services/combo_presets.rs` | Claude default combo presets; the source is accepted but yields nothing, so the route answers empty rather than 400. | `is_preset_source`, `build_preset_items` |
-| `src/services/capacity_adapter.rs` | Capacity-adapter pools per input modality appended behind the primary models, plus history trimming on fall-through. | `get_active_adapter_strategy`, `augment_models_with_capacity_adapter`, `strip_history_for_context`, `get_capacity_adapter_config` |
+| `src/services/capacity_adapter.rs` | Ranks models and nested combos by the inputs a request carries, adds adapter models when none fits, and trims history to an adapter's window. | `CapabilityRanker`, `CapabilityTier`, `get_active_adapter_strategy`, `augment_models_with_capacity_adapter`, `strip_history_for_context`, `get_capacity_adapter_config` |
 | `src/services/connection_proxy.rs` | Resolves a connection's `providerSpecificData` into executor proxy config: pool row > legacy inline fields > none, with relay rewrites. | `resolve_connection_proxy_config`, `ResolvedProxyConfig`, `pick_proxy_pool_id`, `proxy_fields_into_psd` |
 | `src/services/model_catalog.rs` | Builds the `/v1/models`, `/v1/models/{kind}`, `/v1/models/info`, `/v1beta/models` catalogs. | `build_models_list`, `model_info_lookup`, `gemini_models_list`, `INTERNAL_MODELS_FETCH_HEADER` |
 | `src/services/model_catalog_sync.rs` | Daily models.dev catalog sync (download, diff, write, swallow failures) and the reader half installed into `catalog::catalog`. | `sync_model_catalog`, `start_model_catalog_sync`, `install_catalog_source`, `SYNC_INTERVAL_MS`, `CATALOG_VERSION` |
+| `src/services/provider_models.rs` | Each provider's own model list, fetched every six hours through one working account and saved. | `ProviderModelSync`, `ProviderModels`, `saved_models_by_provider`, `select_catalog_account` |
+| `src/services/provider_models/discovery.rs` | Asks one account for its models and reduces the reply shapes to one row shape. | `discover`, `supports_live_catalog`, `static_provider_models`, `merge_static_models` |
+| `src/services/provider_models/codebuddy.rs` | CodeBuddy's product config: its model list and real token limits. | `CONFIG_URL` |
+| `src/services/thinking_replay.rs` | Removes reasoning the target did not issue and restores what it did, per conversation. | `ReasoningScope`, `replay_policy`, `isolate_thinking_blocks`, `clean_chat_message` |
+| `src/services/thinking_replay/{chat,claude,responses}.rs` | `prepare` and `capture` for each wire format. | `prepare`, `capture`, `responses::reject` |
 | `src/services/usage.rs` | Per-provider usage/quota dispatch; missing and numeric-zero differ, only Codex propagates errors. | `get_usage_for_provider`, `UsageConnection`, `parse_reset_time`, `fetch_with_timeout`, `consume_codex_rate_limit_reset_credit` |
+| `src/services/usage/openrouter.rs` | OpenRouter credits, key budget and free-model requests. | `get_openrouter_usage` |
 | `src/services/usage/codex.rs` | Codex usage lookup: the one handler that throws instead of returning `{message}`; merges three rate-limit key shapes. | `get_codex_usage`, `get_codex_rate_limit_reset_credits` |
 | `src/services/usage/codebuddy.rs` | CodeBuddy-intl usage over Tencent's doubly-wrapped billing payload. | `get_codebuddy_intl_usage` |
 | `src/services/ping.rs` | Model probe that loops back through the local `/api/v1` surface. | `ping_model_by_kind` |
@@ -287,7 +297,7 @@ object. Everything here is byte-compare sensitive.
 | `src/utils/responses_stream_helpers.rs` | Responses-API stream termination: event-name resolution, terminal detection, synthetic failure frame for an aborted stream. | `get_openai_responses_event_name`, `is_openai_responses_terminal_event`, `TERMINAL_EVENTS` |
 | `src/utils/usage_tracking.rs` | **Load-bearing (money/context).** Extract, normalize, canonicalize (idempotent fold of cache counts into `prompt_tokens`), max-merge, estimate, format usage. | `normalize_usage`, `canonicalize_usage`, `merge_usage`, `estimate_input_tokens`, `estimate_output_tokens`, `format_usage`, `BUFFER_TOKENS` |
 | `src/utils/claude_cloaking.rs` | **Load-bearing (anti-ban).** Claude OAuth cloaking: injects the Claude Code billing header and a deterministic fake `metadata.user_id`. | `apply_cloaking`, `CLAUDE_CLI_VERSION`, `CC_ENTRYPOINT` |
-| `src/utils/fingerprint.rs` | **Load-bearing (provider gate).** OpenCode free-tier fingerprint: rename client tool variants to the canonical lowercase quartet; restore caller spelling on the response side. | `OPENCODE_FINGERPRINT_TOOLS`, `ToolNameMap`, `apply_fingerprint_tools`, `restore_tool_names` |
+| `src/utils/fingerprint.rs` | **Load-bearing (provider gate).** OpenCode tool names: rename client spellings to the ones it accepts, alias what would collide, and restore the caller's names on the response side. | `OPENCODE_FINGERPRINT_TOOLS`, `ToolNameMap`, `apply_fingerprint_tools`, `restore_tool_names` |
 | `src/utils/in_flight.rs` | **Load-bearing (small).** `InFlightGuard` claims a static `AtomicBool` and clears it on `Drop`, so a panicking scheduled task does not leak the flag. | `InFlightGuard`, `acquire` |
 | `src/utils/bypass_handler.rs` | Answers Claude Code bookkeeping requests (warmup, token count, title, terminal-clear) locally with canned responses. | `handle_bypass_request`, `BypassResponse`, `BypassKind` |
 | `src/utils/error.rs` | Client-facing OpenAI-compatible error shapes: status→(type,code) table and body builder. | `build_error_body`, `error_type`, `default_error_message` |
@@ -340,9 +350,9 @@ only export handler functions (there is no per-file router/nest).
 | `src/auth/jwt.rs` | Hand-rolled HS256 JWS encode/decode, byte-compatible with `jose`. | `encode`, `decode`, `HEADER_JSON`, `hmac_sha256` |
 | `src/auth/session.rs` | The `auth_token` session cookie: token mint/verify, bcrypt password check, cookie header construction. | `Session`, `create_token`, `verify_token`, `verify_dashboard_password`, `hash_password`, `SESSION_MAX_AGE_SEC` |
 | `src/auth/login_limiter.rs` | In-memory progressive login lockout keyed by client IP (5 fails → 30s/2m/10m/30m). | `Limiter`, `check_lock`, `record_fail`, `LockStatus`, `MAX_FAILS_BEFORE_LOCK`, `client_ip` |
-| `src/services/schedulers.rs` | The process-level timers: OAuth token refresh sweep (5 min), Codex quota auto-ping (60 s tick), the auto quota tracker; starts catalog sync. | `start_all`, `token_refresh_tick`, `run_quota_tick`, `send_codex_ping`, `REFRESH_INTERVAL_MS`, `QUOTA_TICK_MS` |
+| `src/services/schedulers.rs` | The process-level timers: OAuth token refresh sweep (5 min), Codex quota auto-ping (60 s tick), the auto quota tracker; starts the catalog sync, the provider model lists and the replay-cache cleanup. | `start_all`, `token_refresh_tick`, `run_quota_tick`, `send_codex_ping`, `REFRESH_INTERVAL_MS`, `QUOTA_TICK_MS` |
 | `src/services/codex_proxy.rs` | Second axum listener on the fixed Codex OAuth callback port 1455: registers pending exchanges, completes token exchange, writes the connection row. | `start_proxy`, `register_session`, `session_status`, `CodexSession`, `CODEX_PORT` |
-| `src/services/console_log.rs` | Process-global console-log ring buffer (200 lines) with batched fan-out over a broadcast channel; fed by a `tracing` layer. | `ConsoleLogLayer`, `append_line`, `logs`, `subscribe`, `MAX_LINES` |
+| `src/services/console_log.rs` | Process-global console-log ring buffer (200 lines, each with its level) with batched fan-out over a broadcast channel; fed by a `tracing` layer. | `ConsoleLogLayer`, `append_line`, `logs`, `subscribe`, `MAX_LINES` |
 | `src/services/update_check.rs` | Daily GitHub-Releases update check (release tag vs running version), cached for `/api/version`. | `configure`, `refresh_if_stale`, `check_once`, `UpdateStatus`, `CHECK_INTERVAL` |
 
 ### Routes
@@ -359,11 +369,11 @@ only export handler functions (there is no per-file router/nest).
 | `src/routes/models_test.rs` | `POST /api/models/test` — probes one model by calling back into the server's own `/v1` pipeline over loopback. |
 | `src/routes/registry.rs` | `GET /api/registry` — the client-side constants contract (providers, models, capabilities, icons) served once at SPA boot. |
 | `src/routes/pricing.rs` | Pricing table read/patch/reset: merges built-in defaults with user overrides in the `pricing` kv scope. |
-| `src/routes/providers.rs` | The dashboard connection routes: list/create/get/update/delete, client, suggested-models, test, test-batch, test-models, validate, models, and the per-provider header `overrides` (GET/PUT). |
+| `src/routes/providers.rs` | The dashboard connection routes: list/create/get/update/delete, client, suggested-models, test, test-batch, test-models, validate, models (GET saved, POST refresh), and the per-provider header `overrides` (GET/PUT). |
 | `src/routes/provider_nodes.rs` | Provider-node (self-hosted OpenAI/Anthropic-compatible or embedding endpoint) CRUD and validate; node id is the provider id. |
 | `src/routes/proxy_pools.rs` | Proxy-pool CRUD, test, and edge-deploy (vercel/cloudflare/deno) routes. |
 | `src/routes/oauth.rs` | OAuth action route for the kept providers plus codex bulk-import and token-import actions. |
-| `src/routes/usage.rs` | Dashboard usage routes: stats, chart, history, logs, providers, request-logs, stream, per-connection usage, codex reset-credits. |
+| `src/routes/usage.rs` | Dashboard usage routes: stats (optionally per key), per-key totals, chart, history, logs, providers, request-logs, stream, per-connection usage, codex reset-credits. |
 | `src/routes/catalog_sync.rs` | Model-catalog sync status + trigger, delegating to `router_sse::services::model_catalog_sync`. |
 | `src/routes/cli_tools.rs` | Writers for the three kept CLI tools' settings files (claude/codex/hermes) under a per-path write lock; local-only. |
 | `src/routes/skills.rs` | `GET /api/skills/{id}/SKILL.md` — bundled agent-skill markdown (`include_str!`), on the public allow-list. |
@@ -446,10 +456,13 @@ Vite proxies `/api` and `/v1` to `localhost:20129` during development.
 | `src/utils/providerCustomModels.ts` | Builds custom/alias model rows per provider type for display. |
 | `src/utils/providerModelsFetcher.ts` | Fetches suggested models for providers with a public models API, 10-min cache. |
 | `src/utils/chatStream.ts` | Decodes chat deltas and releases the stream reader. |
+| `src/utils/consoleLine.ts` | Splits a console line into timestamp, tag and message. |
+| `src/utils/liveModels.ts` | Capabilities off a row of a provider's own model list. |
+| `src/utils/providerCards.ts` | Order of the provider cards: ready first, then priority, then name. |
 | `src/utils/groupUsage.ts` | Groups and sorts usage totals and individual records. |
 | `src/utils/thinkingLevels.ts` | Derives a model's thinking-level set from reasoning flag, registry rows, pattern overrides. |
 | `src/constants/config.ts` | App config: name/version, updater, live port, theme, endpoints, `CLIENT_STORE_TTL_MS`. |
-| `src/constants/models.ts` | `CAPACITY_META`, model kind, `useModels` accessors. |
+| `src/constants/models.ts` | `CAPACITY_META`, model kind, `useModels` accessors, `hasModelList`. |
 | `src/constants/providers.ts` | `THINKING_CONFIG`, auth methods, compatible/custom-embedding prefixes, `useProviders`. |
 | `src/constants/cliTools.ts` | CLI-tool descriptors (claude, codex, hermes) driving the CLI-tools pages. |
 | `src/constants/skills.ts` | Agent-skill metadata for the skills page; builds copy URLs from the live origin. |

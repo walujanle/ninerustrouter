@@ -19,7 +19,7 @@
 //! `services/token_refresh.rs` returns a patch instead of writing.
 
 use crate::utils::sse::{BufferedSse, MAX_SSE_RECORD_BYTES};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io;
 
 use serde_json::{Map, Value, json};
@@ -31,6 +31,7 @@ use crate::handlers::chat_core::{ChatContext, ChatResult};
 use crate::runtime_config::http_status;
 use crate::translator::concerns::primitives::{js_number, js_string, js_truthy};
 use crate::translator::formats;
+use crate::translator::responses_tools::ResponsesTools;
 use crate::translator::schema::{responses_item, role};
 use crate::utils::fingerprint::restore_tool_names;
 
@@ -108,11 +109,11 @@ pub fn pick_assistant_message_for_chat_completion(
 /// Always reports `status: "completed"`, unlike the non-streaming copy.
 pub fn chat_completion_to_responses(
     response_body: &Value,
-    custom_tool_names: Option<&HashSet<String>>,
+    responses_tools: &ResponsesTools,
 ) -> Value {
     super::responses_convert::completion_to_responses(
         response_body,
-        custom_tool_names,
+        responses_tools,
         Some("completed"),
     )
 }
@@ -384,7 +385,7 @@ async fn handle_codex_responses_sse(
     ctx: &ChatContext<'_>,
 ) -> ChatResult {
     let stream = provider_response.into_byte_stream();
-    let json_response =
+    let mut json_response =
         match crate::transformer::stream_to_json::convert_responses_stream_to_json(stream).await {
             Ok(response) => response,
             Err(error) => {
@@ -403,6 +404,8 @@ async fn handle_codex_responses_sse(
                 return ChatResult::error(status, message);
             }
         };
+
+    restore_tool_names(&mut json_response, ctx.tool_name_map);
 
     let latency = router_db::time::now_ms() - ctx.request_start_time_ms;
     let usage = json_response.get("usage").cloned().unwrap_or(json!({}));
@@ -429,9 +432,7 @@ async fn handle_codex_responses_sse(
 
     // A Responses client gets the decoded body as-is.
     if ctx.source_format == formats::OPENAI_RESPONSES {
-        let mut body = json_response;
-        restore_tool_names(&mut body, ctx.tool_name_map);
-        let mut result = ChatResult::json(200, &body);
+        let mut result = ChatResult::json(200, &json_response);
         result.usage_stats = usage_stats;
         return result;
     }
@@ -584,7 +585,6 @@ async fn handle_codex_responses_sse(
         // Claude client must get an Anthropic `Message`, not `chat.completion`.
         body = open_ai_completion_to_claude_message(&body);
     }
-    restore_tool_names(&mut body, ctx.tool_name_map);
     let mut result = ChatResult::json(200, &body);
     result.usage_stats = usage_stats;
     result
@@ -669,8 +669,8 @@ async fn handle_standard_sse(
         }
     }
 
-    let mut final_body = shape_forced_sse_body(parsed, ctx.source_format, ctx.custom_tool_names);
-    restore_tool_names(&mut final_body, ctx.tool_name_map);
+    restore_tool_names(&mut parsed, ctx.tool_name_map);
+    let final_body = shape_forced_sse_body(parsed, ctx.source_format, ctx.responses_tools);
 
     let mut result = ChatResult::json(200, &final_body);
     result.usage_stats = usage_stats;
@@ -685,10 +685,10 @@ async fn handle_standard_sse(
 fn shape_forced_sse_body(
     parsed: Value,
     source_format: &str,
-    custom_tool_names: Option<&HashSet<String>>,
+    responses_tools: &ResponsesTools,
 ) -> Value {
     if source_format == formats::OPENAI_RESPONSES {
-        chat_completion_to_responses(&parsed, custom_tool_names)
+        chat_completion_to_responses(&parsed, responses_tools)
     } else if source_format == formats::CLAUDE {
         open_ai_completion_to_claude_message(&parsed)
     } else {
@@ -863,8 +863,9 @@ mod tests {
             }],
             "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
         });
-        let custom: HashSet<String> = ["patch".to_string()].into_iter().collect();
-        let out = chat_completion_to_responses(&body, Some(&custom));
+        let mut tools = ResponsesTools::default();
+        tools.custom.insert("patch".to_string());
+        let out = chat_completion_to_responses(&body, &tools);
 
         assert_eq!(out["id"], json!("resp_abc"));
         assert_eq!(out["object"], json!("response"));
@@ -886,7 +887,10 @@ mod tests {
     #[test]
     fn chat_completion_to_responses_passes_a_choice_less_body_through() {
         let body = json!({"error": "nope"});
-        assert_eq!(chat_completion_to_responses(&body, None), body);
+        assert_eq!(
+            chat_completion_to_responses(&body, &ResponsesTools::default()),
+            body
+        );
     }
 
     #[test]
@@ -900,7 +904,7 @@ mod tests {
             }],
             "usage": {"prompt_tokens": 3, "completion_tokens": 4},
         });
-        let out = shape_forced_sse_body(parsed, formats::CLAUDE, None);
+        let out = shape_forced_sse_body(parsed, formats::CLAUDE, &ResponsesTools::default());
         assert_eq!(out["type"], json!("message"));
         assert_eq!(out["role"], json!("assistant"));
         assert_eq!(out["id"], json!("abc"), "chatcmpl- prefix is stripped");
@@ -913,7 +917,8 @@ mod tests {
     #[test]
     fn an_openai_client_keeps_the_chat_completion_body() {
         let parsed = json!({"choices": [{"message": {"content": "hi"}}]});
-        let out = shape_forced_sse_body(parsed.clone(), formats::OPENAI, None);
+        let out =
+            shape_forced_sse_body(parsed.clone(), formats::OPENAI, &ResponsesTools::default());
         assert_eq!(out, parsed);
     }
 }

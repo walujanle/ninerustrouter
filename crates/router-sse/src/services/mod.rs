@@ -24,5 +24,6 @@ pub mod provider_models;
 pub mod proxy_test;
 pub mod single_flight;
 pub mod stats_emitter;
+pub mod thinking_replay;
 pub mod token_refresh;
 pub mod usage;
