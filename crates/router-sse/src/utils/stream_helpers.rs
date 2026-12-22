@@ -53,12 +53,8 @@ pub fn parse_sse_line(line: &str, _format: Option<&str>) -> Option<Value> {
         Ok(_) => None,
         Err(_) => {
             if !data.is_empty() && data.chars().count() < 1000 {
-                let head: String = data.chars().take(100).collect();
-                tracing::warn!(
-                    "Failed to parse SSE line ({} chars): {}...",
-                    data.chars().count(),
-                    head
-                );
+                // The length only: the line can hold a user's conversation.
+                tracing::warn!("Failed to parse SSE line ({} chars)", data.chars().count());
             }
             None
         }

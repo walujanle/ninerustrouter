@@ -27,18 +27,25 @@ const MAX_BATCH_LINES: usize = 50;
 static ANSI_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("valid ANSI pattern"));
 
+/// A log line and the level it was logged at, which the page colours by.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConsoleLine {
+    pub line: String,
+    pub level: &'static str,
+}
+
 /// What the buffer fans out. Nothing emits a single line today, but the stream
 /// route still listens for it, so the variant is kept for that contract.
 #[derive(Debug, Clone)]
 pub enum ConsoleEvent {
-    Line(String),
-    Lines(Vec<String>),
+    Line(ConsoleLine),
+    Lines(Vec<ConsoleLine>),
     Clear,
 }
 
 struct Buf {
-    logs: Vec<String>,
-    pending: Vec<String>,
+    logs: Vec<ConsoleLine>,
+    pending: Vec<ConsoleLine>,
     flusher_started: bool,
 }
 
@@ -63,7 +70,7 @@ impl ConsoleLogBuffer {
 
     /// Appends a line, trimming the buffer and flushing when a full batch has
     /// accumulated.
-    fn append(self: &std::sync::Arc<Self>, line: String) {
+    fn append(self: &std::sync::Arc<Self>, line: ConsoleLine) {
         let flush_now = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.logs.push(line.clone());
@@ -142,15 +149,16 @@ pub fn format_arg(value: &Value) -> String {
     }
 }
 
-/// Appends a line with its ANSI codes stripped. `level` is not part of the line,
-/// so it is not prefixed here.
-pub fn append_line(level: &str, message: &str) {
-    let _ = level;
-    buffer().append(strip_ansi(message));
+/// Appends a line with its ANSI codes stripped.
+pub fn append_line(level: &'static str, message: &str) {
+    buffer().append(ConsoleLine {
+        line: strip_ansi(message),
+        level,
+    });
 }
 
 /// A snapshot of the buffered lines.
-pub fn logs() -> Vec<String> {
+pub fn logs() -> Vec<ConsoleLine> {
     buffer()
         .state
         .lock()
@@ -207,7 +215,13 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleLogLayer {
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
         if !visitor.message.is_empty() {
-            append_line("log", &visitor.message);
+            let level = match *event.metadata().level() {
+                tracing::Level::ERROR => "error",
+                tracing::Level::WARN => "warn",
+                tracing::Level::INFO => "info",
+                _ => "debug",
+            };
+            append_line(level, &visitor.message);
         }
     }
 }
@@ -238,9 +252,16 @@ mod tests {
         let subscriber = tracing_subscriber::registry().with(ConsoleLogLayer);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(target: "router_sse::chat", "🟢 ▶ POST deepseek/x");
+            tracing::warn!("refresh failed");
         });
-        let captured = logs();
-        assert_eq!(captured, vec!["🟢 ▶ POST deepseek/x".to_string()]);
+        let expected = [("🟢 ▶ POST deepseek/x", "info"), ("refresh failed", "warn")];
+        assert_eq!(
+            logs(),
+            expected.map(|(line, level)| ConsoleLine {
+                line: line.to_string(),
+                level,
+            })
+        );
         clear();
     }
 
@@ -279,7 +300,7 @@ mod tests {
         assert!(
             captured
                 .iter()
-                .any(|l| l.contains("[ProxyFetch] proxy -> https://api.openai.com:443 via http://127.0.0.1:1 (connection)")),
+                .any(|l| l.line.contains("[ProxyFetch] proxy -> https://api.openai.com:443 via http://127.0.0.1:1 (connection)")),
             "proxy line missing from buffer: {captured:?}"
         );
         clear();

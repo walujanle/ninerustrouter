@@ -1,25 +1,28 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { CONSOLE_LOG_CONFIG } from "@/constants/config";
 import { usePageVisible } from "@/hooks/usePageVisible";
+import { type ConsoleEntry, splitConsoleLine } from "@/utils/consoleLine";
 
-const LOG_LEVEL_COLORS: Record<string, string> = {
-	LOG: "text-green-400",
-	INFO: "text-blue-400",
-	WARN: "text-yellow-400",
-	ERROR: "text-red-400",
-	DEBUG: "text-purple-400",
+const LEVEL_COLORS: Record<string, string> = {
+	log: "text-[#23D18B]",
+	info: "text-[#23D18B]",
+	warn: "text-[#E5E510]",
+	error: "text-[#F87171]",
+	debug: "text-[#D9A9EC]",
 };
+const NAMED_LEVELS = ["warn", "error"];
 
-function lineColor(line: string): string {
-	const match = line.match(/\[(\w+)\]/g);
-	const levelTag = match ? match[1]?.replace(/\[|\]/g, "") : null;
-	return LOG_LEVEL_COLORS[levelTag ?? ""] || "text-green-400";
-}
-
-const logs = shallowRef<string[]>([]);
+const logs = shallowRef<ConsoleEntry[]>([]);
+const rows = computed(() =>
+	logs.value.map(({ line, level }) => ({
+		...splitConsoleLine(line),
+		color: LEVEL_COLORS[level] || LEVEL_COLORS.log,
+		level: NAMED_LEVELS.includes(level) ? level : "",
+	})),
+);
 const connected = ref(false);
 const logRef = ref<HTMLElement | null>(null);
 const visible = usePageVisible();
@@ -89,15 +92,18 @@ watch(logs, () => {
       </div>
       <div
         ref="logRef"
-        class="bg-black rounded-b-lg p-4 text-xs font-mono wrap-anywhere h-[max(10rem,calc(100dvh-14rem))] overflow-y-auto"
+        class="bg-[#38383A] rounded-b-lg p-4 text-xs font-mono wrap-anywhere h-[max(10rem,calc(100dvh-14rem))] overflow-y-auto"
       >
         <span v-if="logs.length === 0 && connected" class="text-gray-300">No console logs yet.</span>
         <span v-else-if="logs.length === 0" class="text-red-400">
           Log stream disconnected. Reload the page to reconnect.
         </span>
         <div v-else class="space-y-0.5">
-          <div v-for="(line, i) in logs" :key="i">
-            <span :class="lineColor(line)">{{ line }}</span>
+          <div v-for="(row, i) in rows" :key="i" class="whitespace-pre-wrap" :class="row.color">
+            <!-- Colour alone would hide the level from a screen reader. -->
+            <span v-if="row.level" class="sr-only">{{ row.level }}: </span>
+            <span class="text-[#9CA3AF]">{{ row.time }}</span>{{ row.symbol
+            }}<span class="text-[#7FB4CA]">{{ row.context }}</span>{{ row.message }}
           </div>
         </div>
       </div>

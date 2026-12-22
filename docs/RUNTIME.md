@@ -31,7 +31,9 @@ each event's `message` field into the in-memory ring the SSE route streams. It r
 `router_sse`) rather than derived from `RUST_LOG`, so the page is never blank when `RUST_LOG` is
 unset. The ticker that drains the pending batch (100 ms) is a plain detached OS thread, not
 `tokio::spawn`: the layer is installed before the runtime exists, so the first log line would
-otherwise panic on a spawn with no reactor.
+otherwise panic on a spawn with no reactor. Each entry is `{line, level}` with ANSI codes removed.
+The page colours by `level` and does not guess it from the text. A malformed upstream SSE line is
+logged by length only, because its text can hold a conversation.
 
 The database is shared with 9router and the schema is byte-identical. Tables, column order, types,
 defaults, indexes and the PRAGMA set match exactly, so a database file can move between the two
