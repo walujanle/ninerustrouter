@@ -363,6 +363,8 @@ mod tests {
             "ninerustrouter-app-test-{}-{label}",
             std::process::id()
         ));
+        // Windows reuses process ids, so an earlier run may have left this one.
+        let _ = std::fs::remove_dir_all(&dir);
         let paths = Paths::new(dir);
         paths.ensure_dirs().expect("create scratch data dir");
         paths
