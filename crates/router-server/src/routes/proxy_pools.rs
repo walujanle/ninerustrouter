@@ -425,6 +425,24 @@ export default async function handler(req) {
 "#;
 
 const CLOUDFLARE_RELAY_CODE: &str = r#"
+// Hop-by-hop headers, the relay's own, and what the edge adds about the caller.
+const DROP_HEADERS = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+  "x-relay-target",
+  "x-relay-path",
+  "x-real-ip",
+]);
+
 export default {
   async fetch(request, env, ctx) {
     const target = request.headers.get("x-relay-target");
@@ -438,9 +456,16 @@ export default {
     }
 
     const targetUrl = target.replace(/\/$/, "") + relayPath;
+    const requestHeaders = new Headers();
+    for (const [key, value] of request.headers) {
+      const name = key.toLowerCase();
+      if (DROP_HEADERS.has(name) || name.startsWith("cf-") || name.startsWith("x-forwarded-")) continue;
+      requestHeaders.set(key, value);
+    }
+
     const newRequestInit = {
       method: request.method,
-      headers: new Headers(request.headers),
+      headers: requestHeaders,
     };
 
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -448,9 +473,6 @@ export default {
       newRequestInit.duplex = "half";
     }
 
-    newRequestInit.headers.delete("x-relay-target");
-    newRequestInit.headers.delete("x-relay-path");
-    newRequestInit.headers.delete("host");
     // The relay only moves bytes, so ask the origin for the body as-is. A
     // compressed origin body is the one case where the copied framing headers
     // can disagree with the body `fetch` hands back, and a response the edge
@@ -1220,5 +1242,19 @@ mod tests {
             );
         }
         assert!(CLOUDFLARE_RELAY_CODE.contains("set(\"accept-encoding\", \"identity\")"));
+    }
+
+    /// The edge describes the caller in these; the upstream must not see them.
+    #[test]
+    fn cloudflare_relay_drops_caller_headers() {
+        for rule in [
+            "\"x-real-ip\"",
+            "\"cf-\"",
+            "\"x-forwarded-\"",
+            "\"content-length\"",
+        ] {
+            assert!(CLOUDFLARE_RELAY_CODE.contains(rule), "worker keeps {rule}");
+        }
+        assert!(!CLOUDFLARE_RELAY_CODE.contains("new Headers(request.headers)"));
     }
 }

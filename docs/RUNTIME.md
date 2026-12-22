@@ -376,6 +376,10 @@ returning a string body, because ESM syntax and stream returns both answer 502 o
 buffers the upstream response, so a stream arrives in one piece and the 60 s synchronous limit
 applies on both sides.
 
+The Cloudflare worker drops hop-by-hop headers, `x-real-ip` and everything under `cf-` and
+`x-forwarded-`, because Cloudflare describes the caller in them. A worker keeps the code it was
+deployed with, so an existing one needs a redeploy to pick this up.
+
 The relay workers only move bytes, so the Cloudflare worker asks the origin for
 `accept-encoding: identity` and deletes `content-encoding`, `content-length`, `transfer-encoding` and
 `connection` before rebuilding the response. `fetch` decodes the body while the copied framing
