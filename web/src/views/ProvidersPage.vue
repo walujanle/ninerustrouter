@@ -7,6 +7,7 @@ import { useProviders } from "@/constants/providers";
 import { useHeaderSearchStore } from "@/stores/headerSearch";
 import { useNotificationStore } from "@/stores/notification";
 import { getErrorCode, getRelativeTime } from "@/utils";
+import { sortProviderCards } from "@/utils/providerCards";
 import AddCompatibleModal from "./providers/components/AddCompatibleModal.vue";
 import ProviderCard from "./providers/components/ProviderCard.vue";
 
@@ -146,10 +147,12 @@ function getProviderStats(providerId: string, authType: string | string[]) {
 			: conn.testStatus;
 	};
 
-	const connected = providerConnections.filter((c) => {
+	const connectedAccounts = providerConnections.filter((c) => {
 		const status = getEffectiveStatus(c);
 		return status === "active" || status === "success";
-	}).length;
+	});
+	const connected = connectedAccounts.length;
+	const hasActiveConnection = connectedAccounts.some((c) => c.isActive !== false);
 
 	const errorConns = providerConnections.filter((c) => {
 		const status = getEffectiveStatus(c);
@@ -170,7 +173,7 @@ function getProviderStats(providerId: string, authType: string | string[]) {
 		? getRelativeTime(latestError.lastErrorAt)
 		: null;
 
-	return { connected, error, total, errorCode, errorTime, allDisabled };
+	return { connected, hasActiveConnection, error, total, errorCode, errorTime, allDisabled };
 }
 
 function matchStatus(
@@ -195,23 +198,6 @@ async function fetchData() {
 	} finally {
 		loading.value = false;
 	}
-}
-
-function sortByPriority(
-	entries: Array<[string, Record<string, any>]>,
-	authType: string | string[],
-): Array<[string, Record<string, any>]> {
-	return [...entries].sort(([ka, a], [kb, b]) => {
-		const pa = a.priority ?? 999;
-		const pb = b.priority ?? 999;
-		if (pa !== pb) return pa - pb;
-		const sa = getProviderStats(ka, authType);
-		const sb = getProviderStats(kb, authType);
-		const ca = sa.connected > 0 ? 1 : 0;
-		const cb = sb.connected > 0 ? 1 : 0;
-		if (ca !== cb) return cb - ca;
-		return (a.name || "").localeCompare(b.name || "");
-	});
 }
 
 // Toggle all connections for a provider on/off. authType may be a single
@@ -292,10 +278,7 @@ const compatibleProviders = computed(() =>
 			color: "#10A37F",
 			textIcon: "OC",
 			apiType: node.apiType,
-		}))
-		.filter(
-			(p) => matchSearch(p.name) && matchStatus(getProviderStats(p.id, "apikey")),
-		),
+		})),
 );
 
 const anthropicCompatibleProviders = computed(() =>
@@ -306,98 +289,88 @@ const anthropicCompatibleProviders = computed(() =>
 			name: node.name || "Anthropic Compatible",
 			color: "#D97757",
 			textIcon: "AC",
-		}))
-		.filter(
-			(p) => matchSearch(p.name) && matchStatus(getProviderStats(p.id, "apikey")),
-		),
+		})),
 );
 
-const oauthEntries = computed(() =>
-	sortByPriority(
-		Object.entries(OAUTH_PROVIDERS).filter(
-			([key, info]) =>
+interface ProviderCardData {
+	key: string;
+	info: Record<string, any>;
+	authTypes: string | string[];
+	stats: ReturnType<typeof getProviderStats>;
+	apiKey: boolean;
+}
+
+/** The cards of one provider table that match the search and status filters. */
+function getCards(
+	entries: Array<[string, Record<string, any>]>,
+	authTypesOf: (info: Record<string, any>, key: string) => string | string[],
+	{ apiKey = false, llmOnly = false } = {},
+): ProviderCardData[] {
+	return entries
+		.filter(
+			([, info]) =>
 				!info.hidden &&
 				matchSearch(info.name) &&
-				matchStatus(getProviderStats(key, dualAuthTypes(info, key)), info.noAuth),
+				(!llmOnly || (info.serviceKinds ?? ["llm"]).includes("llm")),
+		)
+		.map(([key, info]) => {
+			const authTypes = authTypesOf(info, key);
+			return { key, info, authTypes, apiKey, stats: getProviderStats(key, authTypes) };
+		})
+		.filter(({ info, stats }) => matchStatus(stats, info.noAuth));
+}
+
+const customCards = computed(() =>
+	sortProviderCards(
+		getCards(
+			[...compatibleProviders.value, ...anthropicCompatibleProviders.value].map(
+				(info) => [info.id, info],
+			),
+			() => "apikey",
+			{ apiKey: true },
 		),
-		"oauth",
 	),
 );
 
-const freeEntries = computed(() =>
-	Object.entries(FREE_PROVIDERS)
-		.filter(
-			([key, info]) =>
-				!info.hidden &&
-				matchSearch(info.name) &&
-				matchStatus(getProviderStats(key, dualAuthTypes(info, key)), info.noAuth),
-		)
-		.sort(([, a], [, b]) => (b.noAuth ? 1 : 0) - (a.noAuth ? 1 : 0)),
+const oauthCards = computed(() =>
+	sortProviderCards(getCards(Object.entries(OAUTH_PROVIDERS), dualAuthTypes)),
 );
 
-// Free Tier cards may be oauth-only (e.g. kimchi) or dual-auth, so count via
-// dualAuthTypes per provider instead of a fixed "apikey" — otherwise oauth
-// connections are invisible here (mismatch with the detail page).
-const freeTierEntries = computed(() =>
-	Object.entries(FREE_TIER_PROVIDERS)
-		.filter(
-			([key, info]) =>
-				!info.hidden &&
-				matchSearch(info.name) &&
-				(info.serviceKinds ?? ["llm"]).includes("llm") &&
-				matchStatus(getProviderStats(key, dualAuthTypes(info, key)), info.noAuth),
-		)
-		.sort(([ka, a], [kb, b]) => {
-			const pa = a.priority ?? 999;
-			const pb = b.priority ?? 999;
-			if (pa !== pb) return pa - pb;
-			const noAuthDiff = (b.noAuth ? 1 : 0) - (a.noAuth ? 1 : 0);
-			if (noAuthDiff !== 0) return noAuthDiff;
-			const ca = getProviderStats(ka, dualAuthTypes(a, ka)).connected > 0 ? 0 : 1;
-			const cb = getProviderStats(kb, dualAuthTypes(b, kb)).connected > 0 ? 0 : 1;
-			if (ca !== cb) return ca - cb;
-			return (a.name || "").localeCompare(b.name || "");
+const freeCards = computed(() =>
+	sortProviderCards([
+		...getCards(Object.entries(FREE_PROVIDERS), dualAuthTypes),
+		...getCards(Object.entries(FREE_TIER_PROVIDERS), dualAuthTypes, {
+			apiKey: true,
+			llmOnly: true,
 		}),
+	]),
 );
 
-// API Key: connected providers first, then alphabetical by name
-const apikeyEntries = computed(() =>
-	Object.entries(APIKEY_PROVIDERS)
-		.filter(
-			([key, info]) =>
-				!info.hidden &&
-				(info.serviceKinds ?? ["llm"]).includes("llm") &&
-				matchSearch(info.name) &&
-				matchStatus(getProviderStats(key, "apikey"), info.noAuth),
-		)
-		.sort(([ka, a], [kb, b]) => {
-			const ca = getProviderStats(ka, "apikey").total > 0 ? 0 : 1;
-			const cb = getProviderStats(kb, "apikey").total > 0 ? 0 : 1;
-			if (ca !== cb) return ca - cb;
-			return (a.name || "").localeCompare(b.name || "");
+const apikeyCards = computed(() =>
+	sortProviderCards(
+		getCards(Object.entries(APIKEY_PROVIDERS), dualAuthTypes, {
+			apiKey: true,
+			llmOnly: true,
 		}),
+	),
 );
 
 const isApikeySearching = computed(
 	() => !!searchQuery.value || statusFilter.value !== "all",
 );
-const visibleApikeyEntries = computed(() =>
+const visibleApikeyCards = computed(() =>
 	isApikeySearching.value || showAllApikey.value
-		? apikeyEntries.value
-		: apikeyEntries.value.slice(0, APIKEY_INITIAL_VISIBLE),
+		? apikeyCards.value
+		: apikeyCards.value.slice(0, APIKEY_INITIAL_VISIBLE),
 );
 const hiddenApikeyCount = computed(
-	() => apikeyEntries.value.length - APIKEY_INITIAL_VISIBLE,
+	() => apikeyCards.value.length - APIKEY_INITIAL_VISIBLE,
 );
 
-const hasAnyResult = computed(
-	() =>
-		oauthEntries.value.length > 0 ||
-		freeEntries.value.length > 0 ||
-		freeTierEntries.value.length > 0 ||
-		apikeyEntries.value.length > 0 ||
-		compatibleProviders.value.length > 0 ||
-		anthropicCompatibleProviders.value.length > 0,
+const hasAnyResult = computed(() =>
+	[oauthCards, freeCards, apikeyCards, customCards].some(
+		(cards) => cards.value.length > 0,
+	),
 );
 
 function onCompatibleCreated(node: Record<string, any>, variant: "openai" | "anthropic") {
@@ -453,26 +426,26 @@ const testModeLabel = computed(() => {
         </div>
       </div>
       <div
-        v-if="compatibleProviders.length === 0 && anthropicCompatibleProviders.length === 0"
+        v-if="customCards.length === 0"
         class="flex items-center justify-center gap-2 p-4 border border-dashed border-border rounded-xl text-text-muted text-sm"
       >
         <span>No custom endpoints configured.</span>
       </div>
       <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
-          v-for="info in [...compatibleProviders, ...anthropicCompatibleProviders]"
-          :key="info.id"
-          :provider-id="info.id"
+          v-for="{ key, info, stats, authTypes, apiKey } in customCards"
+          :key="key"
+          :provider-id="key"
           :provider="info"
-          :stats="getProviderStats(info.id, 'apikey')"
-          api-key
-          @toggle="(active: boolean) => handleToggleProvider(info.id, 'apikey', active)"
+          :stats="stats"
+          :api-key="apiKey"
+          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
         />
       </div>
     </div>
 
     <!-- OAuth Providers -->
-    <div v-if="oauthEntries.length > 0" class="flex flex-col gap-4">
+    <div v-if="oauthCards.length > 0" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
           OAuth Providers
@@ -497,18 +470,19 @@ const testModeLabel = computed(() => {
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
-          v-for="[key, info] in oauthEntries"
+          v-for="{ key, info, stats, authTypes, apiKey } in oauthCards"
           :key="key"
           :provider-id="key"
           :provider="info"
-          :stats="getProviderStats(key, dualAuthTypes(info, key))"
-          @toggle="(active: boolean) => handleToggleProvider(key, dualAuthTypes(info, key), active)"
+          :stats="stats"
+          :api-key="apiKey"
+          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
         />
       </div>
     </div>
 
     <!-- Free Tier Providers -->
-    <div v-if="freeEntries.length > 0 || freeTierEntries.length > 0" class="flex flex-col gap-4">
+    <div v-if="freeCards.length > 0" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
           Free Tier Providers
@@ -531,27 +505,19 @@ const testModeLabel = computed(() => {
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
-          v-for="[key, info] in freeEntries"
+          v-for="{ key, info, stats, authTypes, apiKey } in freeCards"
           :key="key"
           :provider-id="key"
           :provider="info"
-          :stats="getProviderStats(key, dualAuthTypes(info, key))"
-          @toggle="(active: boolean) => handleToggleProvider(key, dualAuthTypes(info, key), active)"
-        />
-        <ProviderCard
-          v-for="[key, info] in freeTierEntries"
-          :key="key"
-          :provider-id="key"
-          :provider="info"
-          :stats="getProviderStats(key, dualAuthTypes(info, key))"
-          api-key
-          @toggle="(active: boolean) => handleToggleProvider(key, dualAuthTypes(info, key), active)"
+          :stats="stats"
+          :api-key="apiKey"
+          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
         />
       </div>
     </div>
 
     <!-- API Key Providers — fixed list -->
-    <div v-if="apikeyEntries.length > 0" class="flex flex-col gap-4">
+    <div v-if="apikeyCards.length > 0" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
           API Key Providers{{ " " }}
@@ -574,13 +540,13 @@ const testModeLabel = computed(() => {
       </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
-          v-for="[key, info] in visibleApikeyEntries"
+          v-for="{ key, info, stats, authTypes, apiKey } in visibleApikeyCards"
           :key="key"
           :provider-id="key"
           :provider="info"
-          :stats="getProviderStats(key, 'apikey')"
-          api-key
-          @toggle="(active: boolean) => handleToggleProvider(key, 'apikey', active)"
+          :stats="stats"
+          :api-key="apiKey"
+          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
         />
       </div>
       <button
@@ -590,7 +556,7 @@ const testModeLabel = computed(() => {
         @click="showAllApikey = true"
       >
         <AppIcon name="expand_more" class="text-[16px]" />
-        Show all {{ apikeyEntries.length }} providers
+        Show all {{ apikeyCards.length }} providers
       </button>
     </div>
 
