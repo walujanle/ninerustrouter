@@ -5,9 +5,10 @@ import Button from "@/components/ui/UiButton.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import { useProviders } from "@/constants/providers";
 import { useHeaderSearchStore } from "@/stores/headerSearch";
-import { useNotificationStore } from "@/stores/notification";
-import { getErrorCode, getRelativeTime } from "@/utils";
-import { sortProviderCards } from "@/utils/providerCards";
+import { get, post, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { getErrorCode, sortProviderCards } from "@/utils/providerCards";
+import { getRelativeTime } from "@/utils/relativeTime";
 import AddCompatibleModal from "./providers/components/AddCompatibleModal.vue";
 import ProviderCard from "./providers/components/ProviderCard.vue";
 
@@ -50,21 +51,21 @@ const {
 const connections = ref<Array<Record<string, any>>>([]);
 const providerNodes = ref<Array<Record<string, any>>>([]);
 const loading = ref(true);
+const failed = ref(false);
 const showAllApikey = ref(false);
-const showAddCompatibleModal = ref(false);
-const showAddAnthropicCompatibleModal = ref(false);
+/** The kind of custom endpoint being added. */
+const adding = ref<"openai" | "anthropic" | null>(null);
 const testingMode = ref<string | null>(null);
 const testResults = ref<Record<string, any> | null>(null);
 const statusFilter = ref("all");
 
-const notify = useNotificationStore();
 const headerSearch = useHeaderSearchStore();
 
 const searchQuery = computed(() => headerSearch.query.trim().toLowerCase());
 const requests = new AbortController();
 
 onMounted(() => {
-	headerSearch.register("Search providers...");
+	headerSearch.register("Search providers");
 	fetchData();
 });
 
@@ -131,8 +132,7 @@ const byProvider = computed(() => {
 	return groups;
 });
 
-function getProviderStats(providerId: string, authType: string | string[]) {
-	const authTypes = Array.isArray(authType) ? authType : [authType];
+function getProviderStats(providerId: string, authTypes: string[]) {
 	const providerConnections = (byProvider.value.get(providerId) ?? []).filter(
 		(c) => authTypes.includes(c.authType),
 	);
@@ -184,89 +184,60 @@ function matchStatus(
 }
 
 async function fetchData() {
-	try {
-		const [connectionsRes, nodesRes] = await Promise.all([
-			fetch("/api/providers", { signal: requests.signal }),
-			fetch("/api/provider-nodes", { signal: requests.signal }),
-		]);
-		const connectionsData = await connectionsRes.json();
-		const nodesData = await nodesRes.json();
-		if (connectionsRes.ok) connections.value = connectionsData.connections || [];
-		if (nodesRes.ok) providerNodes.value = nodesData.nodes || [];
-	} catch {
-		if (!requests.signal.aborted) notify.error("Could not load provider connections.");
-	} finally {
-		loading.value = false;
-	}
+	failed.value = false;
+	const options = { signal: requests.signal };
+	const loaded = await attempt("Could not load the providers.", async () => {
+		const [accounts, nodes] = await Promise.all([
+			get("/api/providers", options),
+			get("/api/provider-nodes", options),
+		]) as Array<Record<string, any>>;
+		connections.value = accounts.connections || [];
+		providerNodes.value = nodes.nodes || [];
+	});
+	if (requests.signal.aborted) return;
+	failed.value = !loaded;
+	loading.value = false;
 }
 
-// Toggle all connections for a provider on/off. authType may be a single
-// string or an array.
-async function handleToggleProvider(
-	providerId: string,
-	authType: string | string[],
-	newActive: boolean,
-) {
-	const authTypes = Array.isArray(authType) ? authType : [authType];
-	const matches = (c: Record<string, any>) =>
-		c.provider === providerId && authTypes.includes(c.authType);
-	const providerConns = connections.value.filter(matches);
-	connections.value = connections.value.map((c) =>
-		matches(c) ? { ...c, isActive: newActive } : c,
+/** Switch every account of a provider on or off. */
+async function handleToggleProvider({ key, authTypes }: ProviderCardData, isActive: boolean) {
+	const accounts = connections.value.filter(
+		(c) => c.provider === key && authTypes.includes(c.authType),
 	);
-	await Promise.allSettled(
-		providerConns.map((c) =>
-			fetch(`/api/providers/${c.id}`, {
-				method: "PUT",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ isActive: newActive }),
+	await attempt("Could not change every account.", async () => {
+		const changes = await Promise.allSettled(
+			accounts.map(async (account) => {
+				await put(`/api/providers/${account.id}`, { isActive });
+				account.isActive = isActive;
 			}),
-		),
-	);
+		);
+		const refused = changes.find((change) => change.status === "rejected");
+		if (refused) throw refused.reason;
+	});
 }
 
-async function handleBatchTest(mode: string, providerId: string | null = null) {
-	if (testingMode.value) return;
-	testingMode.value = mode === "provider" ? providerId : mode;
+/** A test calls every provider in the group, so it may take minutes. */
+const TEST_TIMEOUT_MS = 10 * 60_000;
+
+async function handleBatchTest(mode: string) {
+	testingMode.value = mode;
 	testResults.value = null;
-	try {
-		const res = await fetch("/api/providers/test-batch", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ mode, providerId }),
-		});
-		const data = await res.json();
+	await attempt("Could not run the test.", async () => {
+		const data = await post("/api/providers/test-batch", { mode }, { timeoutMs: TEST_TIMEOUT_MS }) as Record<string, any>;
 		testResults.value = data;
-		if (data.summary) {
-			const { passed, failed, total } = data.summary;
-			if (failed === 0) notify.success(`All ${total} tests passed`);
-			else notify.warning(`${passed}/${total} passed, ${failed} failed`);
-		}
-	} catch {
-		testResults.value = { error: "Test request failed" };
-		notify.error("Provider test failed");
-	} finally {
-		testingMode.value = null;
-	}
+	});
+	testingMode.value = null;
 }
 
 // Dual-auth providers (oauth + apikey) store API keys as authType "apikey"
 // (and sometimes "api_key"). Card stats must count both so totals match detail.
-function dualAuthTypes(
-	info: Record<string, any> | undefined,
-	key: string,
-): string | string[] {
-	const modes = info?.authModes;
-	// Free-tier and API-key providers default to supporting apikey even when the
-	// registry entry omits authModes (e.g. deepseek, mistral, nvidia) — otherwise
-	// their apikey connections are invisible on the grid card.
-	if (!Array.isArray(modes)) {
-		return key in FREE_TIER_PROVIDERS || key in APIKEY_PROVIDERS
-			? ["oauth", "apikey", "api_key"]
-			: "oauth";
-	}
-	if (!modes.includes("apikey")) return "oauth";
-	return ["oauth", "apikey", "api_key"];
+function dualAuthTypes(info: Record<string, any>, key: string): string[] {
+	// Free-tier and API-key providers accept a key even when the registry entry
+	// has no `authModes`. Without this their accounts would not be counted.
+	const takesKey = Array.isArray(info.authModes)
+		? info.authModes.includes("apikey")
+		: key in FREE_TIER_PROVIDERS || key in APIKEY_PROVIDERS;
+	return takesKey ? ["oauth", "apikey", "api_key"] : ["oauth"];
 }
 
 const compatibleProviders = computed(() =>
@@ -295,7 +266,7 @@ const anthropicCompatibleProviders = computed(() =>
 interface ProviderCardData {
 	key: string;
 	info: Record<string, any>;
-	authTypes: string | string[];
+	authTypes: string[];
 	stats: ReturnType<typeof getProviderStats>;
 	apiKey: boolean;
 }
@@ -303,7 +274,7 @@ interface ProviderCardData {
 /** The cards of one provider table that match the search and status filters. */
 function getCards(
 	entries: Array<[string, Record<string, any>]>,
-	authTypesOf: (info: Record<string, any>, key: string) => string | string[],
+	authTypesOf: (info: Record<string, any>, key: string) => string[],
 	{ apiKey = false, llmOnly = false } = {},
 ): ProviderCardData[] {
 	return entries
@@ -326,7 +297,7 @@ const customCards = computed(() =>
 			[...compatibleProviders.value, ...anthropicCompatibleProviders.value].map(
 				(info) => [info.id, info],
 			),
-			() => "apikey",
+			() => ["apikey"],
 			{ apiKey: true },
 		),
 	),
@@ -367,29 +338,27 @@ const hiddenApikeyCount = computed(
 	() => apikeyCards.value.length - APIKEY_INITIAL_VISIBLE,
 );
 
-const hasAnyResult = computed(() =>
-	[oauthCards, freeCards, apikeyCards, customCards].some(
-		(cards) => cards.value.length > 0,
-	),
-);
-
-function onCompatibleCreated(node: Record<string, any>, variant: "openai" | "anthropic") {
-	providerNodes.value = [...providerNodes.value, node];
-	if (variant === "openai") showAddCompatibleModal.value = false;
-	else showAddAnthropicCompatibleModal.value = false;
+interface ProviderSection {
+	/** The test mode of the section, or `custom`. */
+	id: string;
+	title: string;
+	cards: ProviderCardData[];
 }
 
-const testModeLabel = computed(() => {
-	const mode = testResults.value?.mode;
-	const labels: Record<string, string> = {
-		oauth: "OAuth",
-		free: "Free",
-		apikey: "API Key",
-		provider: "Provider",
-		all: "All",
-	};
-	return labels[mode] || mode;
-});
+const sections = computed<ProviderSection[]>(() => [
+	{ id: "custom", title: "Custom providers", cards: customCards.value },
+	...[
+		{ id: "oauth", title: "OAuth providers", cards: oauthCards.value },
+		{ id: "free", title: "Free tier providers", cards: freeCards.value },
+		{ id: "apikey", title: "API key providers", cards: visibleApikeyCards.value },
+	].filter(({ cards }) => cards.length > 0),
+]);
+const hasAnyResult = computed(() => sections.value.some(({ cards }) => cards.length > 0));
+
+function onCompatibleCreated(node: Record<string, any>) {
+	providerNodes.value = [...providerNodes.value, node];
+	adding.value = null;
+}
 </script>
 
 <template>
@@ -398,11 +367,16 @@ const testModeLabel = computed(() => {
     <CardSkeleton />
   </div>
 
+  <div v-else-if="failed" role="alert" class="flex flex-wrap items-center gap-3 text-sm text-danger">
+    Could not load the providers.
+    <Button variant="outline" @click="fetchData">Retry</Button>
+  </div>
+
   <div v-else class="flex min-w-0 flex-col gap-6 px-1 sm:px-0">
     <div class="flex items-center justify-end">
       <select
         v-model="statusFilter"
-        class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
+        class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
         aria-label="Filter providers by connection status"
       >
         <option v-for="option in STATUS_FILTER_OPTIONS" :key="option.value" :value="option.value">
@@ -413,177 +387,67 @@ const testModeLabel = computed(() => {
 
     <div v-if="!hasAnyResult" class="text-center py-8 border border-dashed border-border rounded-xl">
       <AppIcon name="search_off" class="text-[32px] text-text-muted mb-2" />
-      <p class="text-text-muted text-sm">No providers match your search or filters</p>
+      <p class="text-text-muted text-sm">No provider matches.</p>
     </div>
 
-    <!-- Custom Providers (OpenAI/Anthropic Compatible) — dynamic -->
-    <div class="flex flex-col gap-4">
+    <section v-for="section in sections" :key="section.id" class="flex flex-col gap-4">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg font-semibold">Custom providers</h2>
-        <div class="grid gap-2 sm:flex sm:flex-wrap">
-          <Button icon="add" @click="showAddAnthropicCompatibleModal = true">Add Anthropic compatible</Button>
-          <Button variant="outline" icon="add" @click="showAddCompatibleModal = true">Add OpenAI compatible</Button>
+        <h2 class="text-lg font-semibold">{{ section.title }}</h2>
+        <div v-if="section.id === 'custom'" class="grid gap-2 sm:flex sm:flex-wrap">
+          <Button variant="outline" icon="add" @click="adding = 'anthropic'">Add Anthropic compatible</Button>
+          <Button variant="outline" icon="add" @click="adding = 'openai'">Add OpenAI compatible</Button>
         </div>
-      </div>
-      <div
-        v-if="customCards.length === 0"
-        class="flex items-center justify-center gap-2 p-4 border border-dashed border-border rounded-xl text-text-muted text-sm"
-      >
-        <span>No custom endpoints configured.</span>
-      </div>
-      <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        <ProviderCard
-          v-for="{ key, info, stats, authTypes, apiKey } in customCards"
-          :key="key"
-          :provider-id="key"
-          :provider="info"
-          :stats="stats"
-          :api-key="apiKey"
-          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
-        />
-      </div>
-    </div>
-
-    <!-- OAuth Providers -->
-    <div v-if="oauthCards.length > 0" class="flex flex-col gap-4">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
-          OAuth Providers
-        </h2>
-        <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-          <button
-            type="button"
-            :disabled="!!testingMode"
-            :class="`flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors sm:w-auto sm:py-1.5 ${
-              testingMode === 'oauth'
-                ? 'bg-primary/20 border-primary/40 text-primary animate-pulse'
-                : 'bg-bg border-border text-text-muted hover:text-text-main hover:border-primary/40'
-            }`"
-            title="Test all OAuth connections"
-            aria-label="Test all OAuth connections"
-            @click="handleBatchTest('oauth')"
-          >
-            <AppIcon name="play_arrow" :class="`text-[14px]${testingMode === 'oauth' ? ' animate-spin' : ''}`" />
-            {{ testingMode === "oauth" ? "Testing..." : "Test All" }}
-          </button>
-        </div>
-      </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        <ProviderCard
-          v-for="{ key, info, stats, authTypes, apiKey } in oauthCards"
-          :key="key"
-          :provider-id="key"
-          :provider="info"
-          :stats="stats"
-          :api-key="apiKey"
-          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
-        />
-      </div>
-    </div>
-
-    <!-- Free Tier Providers -->
-    <div v-if="freeCards.length > 0" class="flex flex-col gap-4">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
-          Free Tier Providers
-        </h2>
-        <button
-          type="button"
+        <Button
+          v-else
+          size="sm"
+          variant="outline"
+          icon="play_arrow"
+          :loading="testingMode === section.id"
           :disabled="!!testingMode"
-          :class="`flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors sm:w-auto sm:py-1.5 ${
-            testingMode === 'free'
-              ? 'bg-primary/20 border-primary/40 text-primary animate-pulse'
-              : 'bg-bg border-border text-text-muted hover:text-text-main hover:border-primary/40'
-          }`"
-          title="Test all Free connections"
-          aria-label="Test all Free provider connections"
-          @click="handleBatchTest('free')"
+          :aria-label="`Test all ${section.title}`"
+          @click="handleBatchTest(section.id)"
         >
-          <AppIcon name="play_arrow" :class="`text-[14px]${testingMode === 'free' ? ' animate-spin' : ''}`" />
-          {{ testingMode === "free" ? "Testing..." : "Test All" }}
-        </button>
+          Test all
+        </Button>
       </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      <p v-if="section.cards.length === 0" class="rounded-xl border border-dashed border-border p-4 text-center text-sm text-text-muted">
+        {{ providerNodes.length ? "No custom provider matches." : "No custom providers yet." }}
+      </p>
+      <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
-          v-for="{ key, info, stats, authTypes, apiKey } in freeCards"
-          :key="key"
-          :provider-id="key"
-          :provider="info"
-          :stats="stats"
-          :api-key="apiKey"
-          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
+          v-for="card in section.cards"
+          :key="card.key"
+          :provider-id="card.key"
+          :provider="card.info"
+          :stats="card.stats"
+          :api-key="card.apiKey"
+          @toggle="handleToggleProvider(card, $event)"
         />
       </div>
-    </div>
-
-    <!-- API Key Providers — fixed list -->
-    <div v-if="apikeyCards.length > 0" class="flex flex-col gap-4">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2 class="text-lg font-semibold flex items-center gap-2 leading-tight">
-          API Key Providers{{ " " }}
-        </h2>
-        <button
-          type="button"
-          :disabled="!!testingMode"
-          :class="`flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors sm:w-auto sm:py-1.5 ${
-            testingMode === 'apikey'
-              ? 'bg-primary/20 border-primary/40 text-primary animate-pulse'
-              : 'bg-bg border-border text-text-muted hover:text-text-main hover:border-primary/40'
-          }`"
-          title="Test all API Key connections"
-          aria-label="Test all API Key connections"
-          @click="handleBatchTest('apikey')"
-        >
-          <AppIcon name="play_arrow" :class="`text-[14px]${testingMode === 'apikey' ? ' animate-spin' : ''}`" />
-          {{ testingMode === "apikey" ? "Testing..." : "Test All" }}
-        </button>
-      </div>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        <ProviderCard
-          v-for="{ key, info, stats, authTypes, apiKey } in visibleApikeyCards"
-          :key="key"
-          :provider-id="key"
-          :provider="info"
-          :stats="stats"
-          :api-key="apiKey"
-          @toggle="(active: boolean) => handleToggleProvider(key, authTypes, active)"
-        />
-      </div>
-      <button
-        v-if="!isApikeySearching && !showAllApikey && hiddenApikeyCount > 0"
-        type="button"
-        class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2.5 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
+      <Button
+        v-if="section.id === 'apikey' && !isApikeySearching && !showAllApikey && hiddenApikeyCount > 0"
+        variant="outline"
+        icon="expand_more"
+        full-width
         @click="showAllApikey = true"
       >
-        <AppIcon name="expand_more" class="text-[16px]" />
         Show all {{ apikeyCards.length }} providers
-      </button>
-    </div>
+      </Button>
+    </section>
 
     <AddCompatibleModal
-      variant="openai"
-      :is-open="showAddCompatibleModal"
-      @close="showAddCompatibleModal = false"
-      @created="(node: Record<string, any>) => onCompatibleCreated(node, 'openai')"
-    />
-    <AddCompatibleModal
-      variant="anthropic"
-      :is-open="showAddAnthropicCompatibleModal"
-      @close="showAddAnthropicCompatibleModal = false"
-      @created="(node: Record<string, any>) => onCompatibleCreated(node, 'anthropic')"
+      :variant="adding ?? 'openai'"
+      :is-open="adding !== null"
+      @close="adding = null"
+      @created="onCompatibleCreated"
     />
 
     <Modal v-if="testResults" is-open title="Test results" size="xl" @close="testResults = null">
-      <div v-if="testResults.error && !testResults.results" class="text-center py-6">
-        <AppIcon name="error" class="text-red-500 text-[32px] mb-2 block" />
-        <p class="text-sm text-red-800 dark:text-red-300">{{ testResults.error }}</p>
-      </div>
-      <div v-else class="flex min-w-0 flex-col gap-3">
+      <div class="flex min-w-0 flex-col gap-3">
         <div
           v-if="testResults.summary"
           class="flex flex-wrap items-center gap-2 text-xs mb-1 sm:gap-3"
         >
-          <span class="text-text-muted">{{ testModeLabel }} Test</span>
           <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-medium">
             {{ testResults.summary.passed }} passed
           </span>
@@ -613,18 +477,18 @@ const testModeLabel = computed(() => {
             class="shrink-0 text-text-muted font-mono tabular-nums"
           >{{ r.latencyMs }}ms</span>
           <span
-            :class="`shrink-0 text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${
+            :class="`shrink-0 text-xs font-medium px-1.5 py-0.5 rounded ${
               r.valid ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300' : 'bg-red-500/15 text-red-800 dark:text-red-300'
             }`"
           >
-            {{ r.valid ? "OK" : r.diagnosis?.type || "ERROR" }}
+            {{ r.valid ? "OK" : r.diagnosis?.type || "Error" }}
           </span>
         </div>
         <div
           v-if="(testResults.results || []).length === 0"
           class="text-center py-4 text-text-muted text-sm"
         >
-          No active connections found for this group.
+          This group has no active connections.
         </div>
       </div>
     </Modal>

@@ -23,16 +23,15 @@ use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use router_sse::credentials::Credentials;
-use router_sse::executors::executor::ByteStream;
 use router_sse::executors::http::ProxyOptions;
 use router_sse::executors::oauth::merge_refreshed_credentials;
-use router_sse::handlers::chat::{ChatRequest, handle_chat};
+use router_sse::handlers::chat::{ChatRequest, handle_chat, routed_model_name};
 use router_sse::handlers::chat_core::{ChatBody, ChatResult};
 use router_sse::modalities::ssrf::assert_public_url_resolved;
 use router_sse::modalities::{
@@ -41,11 +40,11 @@ use router_sse::modalities::{
 };
 use router_sse::providers::registry::registry;
 use router_sse::services::auth::{
-    AccountSelection, AllRateLimited, SelectedAccount, clear_account_error, extract_api_key,
+    AccountSelection, AllRateLimited, SelectedAccount, clear_account_error,
     get_provider_credentials, is_valid_api_key, mark_account_unavailable, resolve_provider_id,
 };
 use router_sse::services::combo::{
-    ComboAttempt, ComboOutcome, get_combo_models_from_data, handle_combo_chat,
+    ComboAttempt, ComboOutcome, combo_strategy, get_combo_models_from_data, handle_combo_chat,
 };
 use router_sse::services::model::{ModelInfo, get_model_info};
 use router_sse::services::model_catalog::{
@@ -55,14 +54,16 @@ use router_sse::services::model_catalog::{
 use router_sse::services::token_refresh::{
     apply_refresh_patch, check_and_refresh_token, refresh_with_retry, update_provider_credentials,
 };
+use router_sse::services::usage_record::record_usage;
 use router_sse::translator::concerns::primitives::js_truthy;
 use router_sse::utils::error::{build_error_body, unavailable_response};
 use router_sse::utils::gemini_bridge::{
     convert_gemini_to_internal, convert_openai_response_to_gemini,
     transform_openai_sse_to_gemini_sse,
 };
-use router_sse::utils::ollama_transform::transform_to_ollama;
+use router_sse::utils::ollama_transform::{completion_to_ollama, transform_to_ollama};
 
+use super::key_access::{self, Target, extract_client_api_key};
 use crate::state::AppState;
 
 // ─── response mapping ─────────────────────────────────────────────────────
@@ -154,23 +155,27 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Parse a JSON body, or a 400 `"Invalid JSON body"`.
-#[allow(clippy::result_large_err)] // `Response` is the natural error here.
-fn parse_json(bytes: Bytes) -> Result<Value, Response> {
-    serde_json::from_slice(&bytes).map_err(|_| json_err(400, "Invalid JSON body"))
+/// A JSON request body. Unlike `axum::Json` it ignores the content type, which
+/// many clients leave out, and it fails with the API's own error envelope.
+pub struct JsonBody(pub Value);
+
+impl<S: Send + Sync> FromRequest<S> for JsonBody {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Response> {
+        let bytes = Bytes::from_request(request, state)
+            .await
+            .map_err(|error| json_err(error.status().as_u16(), &error.body_text()))?;
+        serde_json::from_slice(&bytes)
+            .map(Self)
+            .map_err(|_| json_err(400, "Invalid JSON body"))
+    }
 }
 
-fn one_chunk_stream(bytes: Vec<u8>) -> ByteStream {
-    Box::pin(futures::stream::once(async move { Ok(Bytes::from(bytes)) }))
-}
-
-/// The 2-source API-key extraction used by chat: `Bearer` then `x-api-key`.
-/// The guard's 4-source variant is a different function.
-fn handler_api_key(headers: &HeaderMap) -> Option<String> {
-    extract_api_key(
-        header(headers, "authorization"),
-        header(headers, "x-api-key"),
-    )
+/// The request's API key, from every place the dashboard guard accepts one. The
+/// gate, the limit and the usage record must all see the same key.
+fn client_key(headers: &HeaderMap, params: &HashMap<String, String>) -> Option<String> {
+    extract_client_api_key(headers, params.get("key").map(String::as_str))
 }
 
 /// `settings.requireApiKey` gate shared by the modality handlers.
@@ -223,19 +228,7 @@ fn proxy_options(credentials: &Credentials) -> ProxyOptions {
     )))
 }
 
-/// `settings.comboStrategies[name].fallbackStrategy || settings.comboStrategy
-/// || "fallback"`.
-fn combo_strategy<'a>(settings: &'a Value, name: &str) -> &'a str {
-    settings
-        .get("comboStrategies")
-        .and_then(|c| c.get(name))
-        .and_then(|c| c.get("fallbackStrategy"))
-        .and_then(Value::as_str)
-        .or_else(|| settings.get("comboStrategy").and_then(Value::as_str))
-        .unwrap_or("fallback")
-}
-
-/// `saveRequestUsage(entry)`, awaited instead of fire-and-forget.
+/// Record a request served outside the chat pipeline.
 async fn save_usage(
     state: &AppState,
     provider: &str,
@@ -254,20 +247,11 @@ async fn save_usage(
         "tokens": tokens,
         "status": "success",
     });
-    let inserted = state
-        .write(move |tx| {
-            let mut row = row.clone();
-            let cost = |provider: Option<&str>, model: Option<&str>, tokens: &Value| -> f64 {
-                router_sse::catalog::get_pricing_for_model(provider, model.unwrap_or(""))
-                    .map(|pricing| router_sse::catalog::calculate_cost_from_tokens(tokens, pricing))
-                    .unwrap_or(0.0)
-            };
-            router_db::repos::usage::save_request_usage(tx, &mut row, &cost)
-        })
-        .await;
-    // `saveRequestUsage` fires `update` only when a new row landed.
-    if matches!(inserted, Ok(true)) {
-        router_sse::services::stats_emitter::emit_update();
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || record_usage(&db, &row)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!("usage write failed: {error}"),
+        Err(error) => tracing::warn!("usage write failed: {error}"),
     }
 }
 
@@ -303,125 +287,86 @@ fn exact_embedding_usage(raw: Option<&Value>) -> Option<Value> {
 
 // ─── chat family ──────────────────────────────────────────────────────────
 
-/// The per-key access gate for a chat-shaped body.
+/// Gate the request's key, then run the chat pipeline.
 ///
-/// Runs on the requested target before combo expansion, so an allowed combo
-/// does not implicitly allow calling its members directly. `None` means the
-/// request may proceed.
-async fn gate_chat_target(
+/// The key is checked on the requested target before combo expansion, so an
+/// allowed combo does not implicitly allow calling its members directly.
+async fn run_chat(
     state: &AppState,
     headers: &HeaderMap,
-    query_key: Option<&str>,
-    body: &Value,
-) -> Option<Response> {
-    // Four sources, not the two the chat handlers use for `requireApiKey`: a
-    // restricted key sent as `x-goog-api-key` or `?key=` must not look like
-    // "no key" and be treated as unrestricted.
-    let client_key = super::key_access::extract_client_api_key(headers, query_key);
-    let access = super::key_access::key_access_for(state, client_key.as_deref()).await?;
-    let requested = body
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let info = resolve_model_info(state, &requested).await;
-    let is_combo = info.provider.is_empty();
-    super::key_access::enforce(Some(&access), &requested, &info, is_combo)
+    params: &HashMap<String, String>,
+    endpoint: &str,
+    body: Value,
+) -> Result<ChatResult, Response> {
+    let api_key = client_key(headers, params);
+    let access = key_access::load(state, api_key.as_deref()).await?;
+    let requested = body.get("model").and_then(Value::as_str).unwrap_or("");
+    let requested = routed_model_name(requested);
+    let info = resolve_model_info(state, requested).await;
+    let target = if info.provider.is_empty() {
+        Target::Combo
+    } else {
+        Target::Model(&info)
+    };
+    if let Some(response) = access.check(requested, target) {
+        return Err(response);
+    }
+    let request = ChatRequest {
+        body,
+        headers: &lower_headers(headers),
+        endpoint: Some(endpoint),
+        api_key,
+        allowed_models: access.into_allowed_models().map(Arc::new),
+    };
+    Ok(handle_chat(&state.db, request).await)
 }
 
 async fn chat_route(
-    state: &AppState,
-    headers: &HeaderMap,
-    query_key: Option<&str>,
+    state: AppState,
+    headers: HeaderMap,
+    params: HashMap<String, String>,
     endpoint: &str,
-    body: Bytes,
+    mut body: Value,
 ) -> Response {
-    let Ok(body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
-    let client_headers = lower_headers(headers);
-    let api_key = handler_api_key(headers);
-
-    if let Some(response) = gate_chat_target(state, headers, query_key, &body).await {
-        return response;
+    if endpoint == COMPACT_ENDPOINT
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("_compact".into(), json!(true));
     }
-
-    let result = handle_chat(
-        &state.db,
-        ChatRequest {
-            body,
-            headers: &client_headers,
-            endpoint: Some(endpoint),
-            api_key,
-        },
-    )
-    .await;
-    chat_response(result)
+    match run_chat(&state, &headers, &params, endpoint, body).await {
+        Ok(result) => chat_response(result),
+        Err(response) => response,
+    }
 }
+
+const COMPACT_ENDPOINT: &str = "/v1/responses/compact";
 
 pub async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        "/v1/chat/completions",
-        body,
-    )
-    .await
+    chat_route(state, headers, params, "/v1/chat/completions", body).await
 }
 
 pub async fn messages(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        "/v1/messages",
-        body,
-    )
-    .await
+    chat_route(state, headers, params, "/v1/messages", body).await
 }
 
+/// `/v1/responses`, and `/codex/*`, which Codex posts to.
 pub async fn responses(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        "/v1/responses",
-        body,
-    )
-    .await
-}
-
-/// `/codex/*` is rewritten onto `/api/v1/responses` by `next.config.mjs`.
-pub async fn codex(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    chat_route(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        "/v1/responses",
-        body,
-    )
-    .await
+    chat_route(state, headers, params, "/v1/responses", body).await
 }
 
 /// `/v1/responses/compact`: the same pipeline, with `body._compact = true`.
@@ -429,93 +374,50 @@ pub async fn responses_compact(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    let Ok(mut body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("_compact".into(), json!(true));
-    }
-    let api_key = handler_api_key(&headers);
-    if let Some(response) = gate_chat_target(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        &body,
-    )
-    .await
-    {
-        return response;
-    }
-    let client_headers = lower_headers(&headers);
-    let result = handle_chat(
-        &state.db,
-        ChatRequest {
-            body,
-            headers: &client_headers,
-            endpoint: Some("/v1/responses/compact"),
-            api_key,
-        },
-    )
-    .await;
-    chat_response(result)
+    chat_route(state, headers, params, COMPACT_ENDPOINT, body).await
 }
 
-/// `POST /v1/api/chat`: the chat pipeline, then the Ollama NDJSON transform.
+/// `POST /v1/api/chat`: the chat pipeline, in Ollama's wire format.
 pub async fn ollama_chat(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(mut body): JsonBody,
 ) -> Response {
-    let Ok(body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
     let model = body
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or("llama3.2")
         .to_string();
-
-    let api_key = handler_api_key(&headers);
-    if let Some(response) = gate_chat_target(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        &body,
-    )
-    .await
-    {
-        return response;
+    // Ollama streams unless told otherwise; the pipeline defaults the other way.
+    if let Some(obj) = body.as_object_mut() {
+        obj.entry("stream").or_insert(json!(true));
     }
-    let client_headers = lower_headers(&headers);
-    let result = handle_chat(
-        &state.db,
-        ChatRequest {
-            body,
-            headers: &client_headers,
-            endpoint: Some("/v1/api/chat"),
-            api_key,
-        },
-    )
-    .await;
 
-    // Whatever body the upstream returned is piped through the transform,
-    // error bodies included; a non-`data:` body produces only the flush line.
-    let stream = match result.body {
-        ChatBody::Stream(stream) => stream,
-        ChatBody::Json(text) => one_chunk_stream(text.into_bytes()),
-        ChatBody::Bytes(bytes) => one_chunk_stream(bytes),
+    let result = match run_chat(&state, &headers, &params, "/v1/api/chat", body).await {
+        Ok(result) => result,
+        Err(response) => return response,
     };
-    let mut response = Response::new(Body::from_stream(crate::reclaim::tracked(
-        transform_to_ollama(stream, &model),
-    )));
-    response.headers_mut().insert(
-        "content-type",
-        HeaderValue::from_static("application/x-ndjson"),
-    );
-    response
+    let bytes = match result.body {
+        ChatBody::Stream(stream) if result.status < 400 => {
+            let stream = crate::reclaim::tracked(transform_to_ollama(stream, &model));
+            let content_type = [("content-type", "application/x-ndjson")];
+            return (content_type, Body::from_stream(stream)).into_response();
+        }
+        ChatBody::Stream(_) => Vec::new(),
+        ChatBody::Json(text) => text.into_bytes(),
+        ChatBody::Bytes(bytes) => bytes.to_vec(),
+    };
+    let reply: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if result.status < 400 {
+        return Json(completion_to_ollama(&reply, &model)).into_response();
+    }
+    let message = reply["error"]["message"]
+        .as_str()
+        .unwrap_or("The upstream request failed");
+    (status(result.status), Json(json!({ "error": message }))).into_response()
 }
 
 // ─── models family ────────────────────────────────────────────────────────
@@ -528,10 +430,12 @@ pub async fn models(
 ) -> Response {
     let skip = header(&headers, INTERNAL_MODELS_FETCH_HEADER) == Some("1");
     let data = build_models_list(&state.db, &["llm"], skip).await;
-    let api_key =
-        super::key_access::extract_client_api_key(&headers, params.get("key").map(String::as_str));
-    let access = super::key_access::key_access_for(&state, api_key.as_deref()).await;
-    let data = super::key_access::filter_models_list(access.as_ref(), data);
+    let api_key = client_key(&headers, &params);
+    let access = match key_access::load(&state, api_key.as_deref()).await {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    let data = access.filter_models(&state, data).await;
     Json(json!({ "object": "list", "data": data })).into_response()
 }
 
@@ -545,20 +449,22 @@ pub async fn model_by_id(
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     let identifier = segments.join("/");
 
-    let api_key =
-        super::key_access::extract_client_api_key(&headers, params.get("key").map(String::as_str));
-    let access = super::key_access::key_access_for(&state, api_key.as_deref()).await;
+    let api_key = client_key(&headers, &params);
+    let access = match key_access::load(&state, api_key.as_deref()).await {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
 
     if segments.len() == 1
         && let Some(kinds) = kind_slug_map(&identifier)
     {
         let data = build_models_list(&state.db, kinds, false).await;
-        let data = super::key_access::filter_models_list(access.as_ref(), data);
+        let data = access.filter_models(&state, data).await;
         return Json(json!({ "object": "list", "data": data })).into_response();
     }
 
     let models = build_models_list(&state.db, &["llm"], false).await;
-    let models = super::key_access::filter_models_list(access.as_ref(), models);
+    let models = access.filter_models(&state, models).await;
     let matched = models
         .into_iter()
         .find(|candidate| candidate.get("id").and_then(Value::as_str) == Some(identifier.as_str()));
@@ -606,16 +512,8 @@ pub async fn model_info(Query(params): Query<HashMap<String, String>>) -> Respon
 }
 
 /// `POST /v1/messages/count_tokens`.
-pub async fn count_tokens(body: Bytes) -> Response {
-    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
-        // A bare string body here, not the error envelope.
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Invalid JSON body" })),
-        )
-            .into_response();
-    };
-    Json(json!({ "input_tokens": estimate_anthropic_input_tokens(&parsed) })).into_response()
+pub async fn count_tokens(JsonBody(body): JsonBody) -> Response {
+    Json(json!({ "input_tokens": estimate_anthropic_input_tokens(&body) })).into_response()
 }
 
 // ─── v1beta (Gemini facade) ───────────────────────────────────────────────
@@ -634,11 +532,11 @@ pub async fn gemini_generate(
     Path(path): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let Some(action_segment) = segments.last() else {
-        return gemini_500("Invalid model path");
+        return json_err(400, "Invalid model path");
     };
     let stream = action_segment.contains(":streamGenerateContent");
     let model = if segments.len() >= 2 {
@@ -647,34 +545,12 @@ pub async fn gemini_generate(
         strip_gemini_action(segments[0])
     };
 
-    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return gemini_500("Invalid JSON body");
-    };
-
     let converted = convert_gemini_to_internal(&body, &model, stream);
-    let api_key = gemini_client_api_key(&headers, &params);
-    if let Some(response) = gate_chat_target(
-        &state,
-        &headers,
-        params.get("key").map(String::as_str),
-        &converted,
-    )
-    .await
-    {
-        return response;
-    }
-    let client_headers = lower_headers(&headers);
     let endpoint = format!("/v1beta/models/{path}");
-    let result = handle_chat(
-        &state.db,
-        ChatRequest {
-            body: converted,
-            headers: &client_headers,
-            endpoint: Some(&endpoint),
-            api_key,
-        },
-    )
-    .await;
+    let result = match run_chat(&state, &headers, &params, &endpoint, converted).await {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
 
     if stream {
         chat_response(transform_openai_sse_to_gemini_sse(result, &model))
@@ -687,23 +563,6 @@ fn strip_gemini_action(segment: &str) -> String {
     segment
         .replace(":streamGenerateContent", "")
         .replace(":generateContent", "")
-}
-
-/// `extractGeminiClientApiKey`: `Bearer`, then `x-goog-api-key`, then `?key=`.
-fn gemini_client_api_key(headers: &HeaderMap, params: &HashMap<String, String>) -> Option<String> {
-    header(headers, "authorization")
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::to_string)
-        .or_else(|| header(headers, "x-goog-api-key").map(str::to_string))
-        .or_else(|| params.get("key").filter(|s| !s.is_empty()).cloned())
-}
-
-fn gemini_500(message: &str) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": { "message": message, "code": 500 } })),
-    )
-        .into_response()
 }
 
 // ─── shared modality plumbing ─────────────────────────────────────────────
@@ -886,12 +745,10 @@ fn mark_failure(
 pub async fn embeddings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Bytes,
+    Query(params): Query<HashMap<String, String>>,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    let Ok(body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
-    let api_key = handler_api_key(&headers);
+    let api_key = client_key(&headers, &params);
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -911,15 +768,12 @@ pub async fn embeddings(
     if info.provider.is_empty() {
         return json_err(400, "Invalid model format");
     }
-    let (provider, model) = (info.provider, info.model);
-    let label = format!("{provider}/{model}");
-    let client_key = super::key_access::extract_client_api_key(&headers, None);
-    if let Some(access) = super::key_access::key_access_for(&state, client_key.as_deref()).await
-        && let Some(response) =
-            super::key_access::enforce_resolved(Some(&access), model_str, &provider, &model)
-    {
+    let target = Target::Model(&info);
+    if let Some(response) = key_access::gate(&state, api_key.as_deref(), model_str, target).await {
         return response;
     }
+    let (provider, model) = (info.provider, info.model);
+    let label = format!("{provider}/{model}");
 
     // The core receives the fully-qualified model, as `{...body, model}`.
     let mut core_body = body.clone();
@@ -1053,12 +907,9 @@ pub async fn systemone(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    let Ok(body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
-    let api_key = handler_api_key(&headers);
+    let api_key = client_key(&headers, &params);
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -1081,14 +932,8 @@ pub async fn systemone(
     if info.provider.is_empty() {
         return json_err(400, "Invalid model format");
     }
-    // A second, four-source resolution: the `requireApiKey` gate above keeps
-    // its two-source semantics, but a restricted key sent as `x-goog-api-key`
-    // or `?key=` must still be recognised as restricted.
-    let client_key =
-        super::key_access::extract_client_api_key(&headers, params.get("key").map(String::as_str));
-    if let Some(access) = super::key_access::key_access_for(&state, client_key.as_deref()).await
-        && let Some(response) = super::key_access::enforce(Some(&access), model_str, &info, false)
-    {
+    let target = Target::Model(&info);
+    if let Some(response) = key_access::gate(&state, api_key.as_deref(), model_str, target).await {
         return response;
     }
     let (provider, model) = (info.provider, info.model);
@@ -1158,12 +1003,9 @@ pub async fn search(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    let Ok(body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
-    let api_key = handler_api_key(&headers);
+    let api_key = client_key(&headers, &params);
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -1195,14 +1037,12 @@ pub async fn search(
         .unwrap_or_default();
 
     let combo_models = get_combo_models_from_data(&provider_input, &Value::Array(combos));
-    let client_key =
-        super::key_access::extract_client_api_key(&headers, params.get("key").map(String::as_str));
-    if let Some(access) = super::key_access::key_access_for(&state, client_key.as_deref()).await
-        && let Some(response) = super::key_access::enforce_provider(
-            Some(&access),
-            &provider_input,
-            combo_models.is_some(),
-        )
+    let target = match combo_models {
+        Some(_) => Target::Combo,
+        None => Target::Provider,
+    };
+    if let Some(response) =
+        key_access::gate(&state, api_key.as_deref(), &provider_input, target).await
     {
         return response;
     }
@@ -1309,12 +1149,9 @@ pub async fn web_fetch(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
+    JsonBody(body): JsonBody,
 ) -> Response {
-    let Ok(body) = parse_json(body) else {
-        return json_err(400, "Invalid JSON body");
-    };
-    let api_key = handler_api_key(&headers);
+    let api_key = client_key(&headers, &params);
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -1348,14 +1185,12 @@ pub async fn web_fetch(
         .unwrap_or_default();
 
     let combo_models = get_combo_models_from_data(&provider_input, &Value::Array(combos));
-    let client_key =
-        super::key_access::extract_client_api_key(&headers, params.get("key").map(String::as_str));
-    if let Some(access) = super::key_access::key_access_for(&state, client_key.as_deref()).await
-        && let Some(response) = super::key_access::enforce_provider(
-            Some(&access),
-            &provider_input,
-            combo_models.is_some(),
-        )
+    let target = match combo_models {
+        Some(_) => Target::Combo,
+        None => Target::Provider,
+    };
+    if let Some(response) =
+        key_access::gate(&state, api_key.as_deref(), &provider_input, target).await
     {
         return response;
     }

@@ -1,4 +1,5 @@
 import { onBeforeUnmount, ref } from "vue";
+import { useNotificationStore } from "@/stores/notification";
 
 /** Copy-to-clipboard with a per-target "copied" flag that resets after `resetDelay` ms. */
 export function useCopyToClipboard(resetDelay = 2000) {
@@ -31,7 +32,11 @@ export function useCopyToClipboard(resetDelay = 2000) {
 		try {
 			await write(text);
 		} catch {
-			if (current === generation) copied.value = null;
+			if (current !== generation) return;
+			copied.value = null;
+			useNotificationStore().error(
+				"Could not copy. Select the text and copy it yourself.",
+			);
 			return;
 		}
 		if (current !== generation) return;

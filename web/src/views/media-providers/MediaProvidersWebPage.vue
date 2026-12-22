@@ -6,6 +6,8 @@ import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { useProviders } from "@/constants/providers";
+import { get, post } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
 import ComboList from "./components/ComboList.vue";
 
 // The merged Web Search and Web Fetch listing, each with its own provider grid
@@ -24,17 +26,15 @@ const fetchCombos = computed(() => combos.value.filter((c) => c.kind === "webFet
 
 onMounted(fetchAll);
 
-async function fetchAll() {
-	try {
-		const [connsRes, combosRes] = await Promise.all([
-			fetch("/api/providers", { cache: "no-store" }),
-			fetch("/api/combos", { cache: "no-store" }),
-		]);
-		if (connsRes.ok) connections.value = (await connsRes.json()).connections || [];
-		if (combosRes.ok) combos.value = (await combosRes.json()).combos || [];
-	} catch {
-		/* offline */
-	}
+function fetchAll() {
+	return attempt("Could not load the providers.", async () => {
+		const [accounts, saved] = await Promise.all([
+			get("/api/providers", { cache: "no-store" }),
+			get("/api/combos", { cache: "no-store" }),
+		]) as Array<Record<string, any>>;
+		connections.value = accounts.connections || [];
+		combos.value = saved.combos || [];
+	});
 }
 
 function getEffectiveStatus(conn: Record<string, any>): string {
@@ -73,18 +73,10 @@ async function handleCreateCombo(kind: string) {
 	while (existing.has(name)) {
 		name = `${base}-${i++}`;
 	}
-	const res = await fetch("/api/combos", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ name, models: [], kind }),
-	});
-	if (res.ok) {
-		const created = await res.json();
+	await attempt("Could not create the combo.", async () => {
+		const created = await post("/api/combos", { name, models: [], kind }) as { id: string };
 		router.push(`/dashboard/media-providers/combo/${created.id}`);
-	} else {
-		const err = await res.json().catch(() => ({}));
-		alert(err.error || "Failed to create combo");
-	}
+	});
 }
 </script>
 

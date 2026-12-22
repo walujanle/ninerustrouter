@@ -73,7 +73,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
     let create = || handle_create_combo(ctx);
 
     let mut list = ListMenu {
-        title: "🔀 Combos Management",
+        title: "Combos Management",
         breadcrumb,
         back_label: "← Back",
         header: Box::new(|_| String::new()),
@@ -131,7 +131,7 @@ fn show_combo_actions(ctx: &Ctx, combo: &Value, breadcrumb: &[String]) {
     let mut crumb = breadcrumb.to_vec();
     crumb.push(name.clone());
     menu::show_menu_with_back(
-        &format!("🔀 {name}"),
+        &name,
         &crumb,
         "← Back",
         0,
@@ -267,7 +267,7 @@ fn handle_create_combo(ctx: &Ctx) {
 fn handle_edit_single_combo(ctx: &Ctx, combo: &Value) {
     term::clear_screen();
     let name = combo.get("name").and_then(Value::as_str).unwrap_or("");
-    println!("\n✏️  Edit Combo: {name}\n");
+    println!("\nEdit Combo: {name}\n");
 
     let new_name = term::prompt(&format!("New name (Enter to keep \"{name}\"): "));
     let final_name = if new_name.is_empty() {

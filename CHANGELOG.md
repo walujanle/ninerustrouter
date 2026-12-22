@@ -5,6 +5,62 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-23
+
+Improvements, refactors and optimizations across the gateway and the dashboard.
+
+### Security
+
+- Changing the password and exporting or importing a backup now count towards the
+  login lockout. Before, those forms accepted unlimited password guesses.
+- Password attempts sent in parallel share one budget, so they can no longer get
+  past the limit of five.
+- A key limited to certain models no longer reaches other models through the
+  capacity adapter.
+
+### Added
+
+- API keys can have a note, a usage limit in dollars or tokens (total, daily,
+  weekly or monthly) and an expiry date. The Endpoint page shows how much of the
+  limit is used. See `docs/USAGE-BY-KEY.md`.
+- Chat is in the sidebar, and the Usage page links to the price editor.
+- `serve`, and `start` without a terminal, write logs to stderr for service managers.
+
+### Changed
+
+- The LLM API accepts requests up to 64 MB, up from 8 MB, for images and documents.
+- An expired key answers 401 `key_expired`. A key over its limit answers 429
+  `quota_exceeded`.
+- Claude Code, Codex and Hermes settings are written in one step. A file that
+  cannot be parsed is left alone and reported. It used to be treated as empty.
+- Saving Claude Code settings replaces the stored key with the one you chose.
+- The price editor saves only the rows you changed.
+- The dashboard asks before every delete and shows the server's reason when a
+  change fails.
+- Invalid JSON sent to the dashboard API answers 400 instead of 500.
+
+### Fixed
+
+- Replies that are not streamed now count in usage, cost and key limits. They were
+  never recorded.
+- The Chat page works while API keys are required, which is the default.
+- Your own prices are used when the cost of a request is recorded. They were
+  saved but ignored.
+- Renaming a combo keeps its strategy. A new combo no longer inherits the
+  strategy of a deleted one with the same name.
+- The Ollama endpoint `/v1/api/chat` keeps tool calls, reports errors with their
+  status and supports `stream: false`.
+- Chat no longer sends failed or empty replies back to the model, shows errors
+  that arrive during a reply, and keeps long conversations that contain images.
+- A request that times out in the dashboard shows an error instead of nothing.
+- A provider account that has not been tested yet shows as added. The Providers
+  page used to say "No connections".
+
+### Removed
+
+- The `ENABLE_REQUEST_LOGS` and `ENABLE_TRANSLATOR` variables, which had no effect.
+  The Translator page is always available.
+
 ## [0.1.20] - 2026-12-23
 
 Brings over the changes from 9router 0.6.5 that apply to the providers shipped here.

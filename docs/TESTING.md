@@ -69,12 +69,6 @@ Where a function only has to agree with an implementation outside this repo, the
 test pins vectors produced by that implementation rather than by a second copy of
 the same logic here.
 
-The case that motivated the rule was the DeepSeek browser-session proof-of-work,
-a port of upstream's `deepseek-pow-hash.js` whose digests were generated from
-upstream's own solver. That provider and its executor were removed along with the
-`webCookie` category, so the vectors went with them; the rule stands for any
-future port of an external algorithm.
-
 A vector test earns its place only when the reference is genuinely external. Two
 copies of the same Rust function prove nothing about either.
 
@@ -136,8 +130,10 @@ No such test ships today; the executor tests use local inputs.
   - With more than 50 model groups, verify that the Usage table can find a group on a later
     page, expand it with the keyboard and sort all groups by total cost. Test an unavailable
     reporting period and confirm that the previous totals disappear.
-  - In the pricing editor, enter fractional rates across two providers before saving. Check
-    that an unsuccessful reset shows an error and keeps the pending edits.
+  - In the pricing editor, enter fractional rates for two models before saving. Check
+    that an unsuccessful save or reset shows an error and keeps the pending edits.
+  - Create an API key with a limit and an expiry, edit it, and limit it to one model. Check that
+    the usage bar and the Expired and Limit reached badges appear.
 - Cross-application DB parity and the differential harness still need manual checks. Repository tests use in-memory SQLite and server tests exercise temporary files.
 
 

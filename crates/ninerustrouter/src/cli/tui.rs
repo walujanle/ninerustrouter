@@ -1,4 +1,4 @@
-//! The main menu the terminal UI opens on: a `📡 NineRustRouter Terminal UI` header
+//! The main menu the terminal UI opens on: a `NineRustRouter Terminal UI` header
 //! with the endpoint and the first API key, five rows, and
 //! `← Back to Interface Menu` as the back label.
 
@@ -74,7 +74,7 @@ pub fn start(addr: std::net::SocketAddr, token: String) -> anyhow::Result<()> {
     let header = |_: &Value| render_header(ctx);
 
     menu::show_menu_with_back(
-        "📡 NineRustRouter Terminal UI",
+        "NineRustRouter Terminal UI",
         &base_path,
         "← Back to Interface Menu",
         0,

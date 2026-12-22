@@ -5,7 +5,11 @@ provider's format, call the provider, translate the response back, stream it.
 `handlers/chat_core.rs::handle_chat_core` is the orchestrator; `handlers/chat.rs::handle_chat` is the
 app-side entry that authenticates, resolves an account and expands combos. The engine does not depend on axum, so
 the pipeline returns a status, a header list and a body; `crates/router-server/src/routes/v1.rs`
-turns that into an axum response.
+turns that into an axum response. That route also checks the client's API key first: its expiry, usage
+limit and allowed models (`routes/key_access.rs`).
+
+`POST /v1/api/chat` runs the same pipeline and answers in the Ollama format
+(`utils/ollama_transform.rs`), as NDJSON lines or, with `stream: false`, one object.
 
 Two constraints shape it: it serves on port 20129, and the database is shared with 9router and the
 schema is byte-identical, so a row ninerustrouter does not recognise is left untouched.
@@ -27,7 +31,6 @@ Order is load-bearing. Every step below assumes the previous one ran.
    express answers 400.
 9. `clean_chat_message`: the translator keeps `encrypted_content` on assistant messages for a later
    trip back to Responses, and Chat providers reject the unknown field.
-
 10. `strip_unsupported_params` (`translator/concerns/param_support.rs`) — a rule table, not scattered
    deletes. A rule may `drop` top-level params, `drop_message_fields` from assistant turns, or
    `rename_message_fields` on them (applied before the drops, and never overwriting a value the
@@ -374,7 +377,7 @@ over accounts.
 
 A relay-generated status never cools the account. When a request goes through the Vercel relay
 (`proxy_options.vercel_relay_url` is set) and the response carries a `520`–`527`,
-`is_relay_edge_error` returns true and `handle_single_model_chat_inner` skips
+`is_relay_edge_error` returns true and `call_provider` skips
 `mark_account_unavailable`, returning the status as-is: Cloudflare's edge generated it, the provider
 never saw the request, and a healthy credential must not leave rotation. Direct provider 5xx
 handling, including the 429 URL fallback, is unchanged.
@@ -393,7 +396,7 @@ size only moved the failure. A member that leads back into the chain is skipped 
 can still answer. `POST`/`PUT /api/combos` also reject a cycle at save time, so the stored
 graph never holds one. The 16-level cap is for a deep but acyclic nest, which is legitimate.
 
-**A 2xx with nothing in it does not win the combo.** `isZeroContentResponse` (`services/combo.rs`)
+**A 2xx with nothing in it does not win the combo.** `is_zero_content_response` (`services/combo.rs`)
 treats a response with no assistant text, no tool call and no reasoning as a non-answer, so the next
 model gets a turn instead — unless this was the last seat, where the empty response is returned
 rather than nothing at all.
@@ -454,8 +457,8 @@ hook.
 - **Ponytail**: level from `ponytailLevel`; `lite` / `full` / `ultra`.
 - **Custom system prompt**: `customPromptEnabled` + `customPrompt`. Independent of the three savers
   above — its own toggle and text, appended to the same system slot — so it works with all of them
-  off. Blank text is a no-op rather than an empty system message. The `⚙` line reports it as
-  `CUSTOMPROMPT:<chars>c`.
+  off. Blank text is a no-op rather than an empty system message. The log line for the request
+  shows it as `CUSTOMPROMPT:<chars>c`.
 
 A request that carries `x-9router-token-saver: off` skips the whole block.
 

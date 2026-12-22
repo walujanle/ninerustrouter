@@ -83,10 +83,8 @@ contain `/` and `:`.
 ## Refresh
 
 - `refresh_with_retry` runs 3 attempts with a linear `attempt * 1000ms` delay.
-  `classify_oauth_refresh_error` marks a permanent failure, and
-  `is_unrecoverable_refresh_error` treats `unrecoverable_refresh_error`,
-  `refresh_token_reused`, `invalid_request` and `invalid_grant` as
-  unrecoverable, so a permanently-dead refresh token is not retried.
+  `classify_oauth_refresh_error` marks an expired, reused or invalidated refresh
+  token and `invalid_grant` as permanent, so a dead token is not retried.
 - Dedup: `dedup_refresh` runs a 10-second single-flight window keyed
   `provider:oldToken`. Two concurrent requests with the same token must share one
   in-flight future, or both hit the provider and one invalidates the other's
@@ -227,6 +225,9 @@ time as `N/A` rather than as a wrong value — the field simply never parsed.
 `handle_combo_chat` and `handle_fusion_chat` keep rotation state in a
 process-global map (`COMBO_ROTATION_STATE`) keyed by combo name. Not persisted,
 lost on restart — acceptable, but note it.
+
+A combo's strategy is stored by name in `settings.comboStrategies`. Renaming the
+combo moves the entry and deleting the combo drops it, in the same transaction.
 
 Member order, nested combos and the capacity adapter are described in
 [the chat pipeline](CHAT-PIPELINE.md#account-selection-and-fallback).

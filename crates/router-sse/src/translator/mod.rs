@@ -21,7 +21,6 @@ use serde_json::{Map, Value, json};
 use crate::credentials::Credentials;
 use crate::providers::registry::registry as provider_registry;
 use crate::session_manager::{SessionIdentityInput, resolve_session_id};
-use crate::translator::concerns::primitives::safe_parse_json;
 use crate::translator::concerns::tool_call::{ensure_tool_call_ids, fix_missing_tool_responses};
 use crate::translator::formats::claude::{PrepareClaudeArgs, prepare_claude_request};
 use crate::translator::formats::openai::{OpenAiFilterOptions, filter_to_openai_format};
@@ -618,11 +617,6 @@ impl ResponseState {
         self.seq
     }
 
-    /// `isCustomTool(state, name)`.
-    pub fn is_custom_tool(&self, name: &str) -> bool {
-        self.responses_tools.is_custom(name)
-    }
-
     /// Read a scratch value, `null` when absent.
     pub fn scratch(&self, key: &str) -> Value {
         self.extra.get(key).cloned().unwrap_or(Value::Null)
@@ -635,18 +629,6 @@ impl ResponseState {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string()
-    }
-
-    /// Append to a scratch text buffer, creating it when absent.
-    pub fn scratch_push(&mut self, key: &str, text: &str) {
-        let existing = self.scratch_str(key);
-        self.extra
-            .insert(key.into(), json!(format!("{existing}{text}")));
-    }
-
-    /// `safeParseJSON(state.<key>, fallback)`.
-    pub fn scratch_parse(&self, key: &str, fallback: Value) -> Value {
-        safe_parse_json(self.scratch(key), fallback)
     }
 }
 
@@ -780,29 +762,6 @@ mod tests {
     fn needs_translation_is_identity() {
         assert!(!needs_translation(formats::CLAUDE, formats::CLAUDE));
         assert!(needs_translation(formats::CLAUDE, formats::OPENAI));
-    }
-
-    #[test]
-    fn scratch_helpers_read_write_and_parse() {
-        let mut state = ResponseState::default();
-        assert_eq!(state.scratch_str("buf"), "");
-        state.scratch_push("buf", "a");
-        state.scratch_push("buf", "b");
-        assert_eq!(state.scratch_str("buf"), "ab");
-        state.extra.insert("json".into(), json!("{\"a\":1}"));
-        assert_eq!(state.scratch_parse("json", json!(null)), json!({"a": 1}));
-        // `safeParseJSON` passes a non-string through untouched, so a missing
-        // scratch key yields `null` rather than the caller's fallback.
-        assert_eq!(state.scratch_parse("missing", json!("fb")), Value::Null);
-    }
-
-    #[test]
-    fn custom_tool_names_lookup_rejects_empty() {
-        let mut state = ResponseState::default();
-        state.responses_tools.custom.insert("apply_patch".into());
-        assert!(state.is_custom_tool("apply_patch"));
-        assert!(!state.is_custom_tool(""));
-        assert!(!state.is_custom_tool("other"));
     }
 
     #[test]

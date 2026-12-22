@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use router_sse::catalog::default_pricing;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
 /// The fields the PATCH validator accepts.
@@ -65,13 +65,7 @@ fn validate(body: &Value) -> Result<(), String> {
 }
 
 /// `PATCH /api/pricing`.
-pub async fn patch(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid pricing data format").into_response();
-    };
+pub async fn patch(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     if let Err(message) = validate(&payload) {
         return ApiError::bad_request(&message).into_response();
     }

@@ -13,12 +13,14 @@
 | `DB-PARITY.md` | schema, JSON/date byte handling, repo semantics, driver chain, shared-file concurrency |
 | `CHAT-PIPELINE.md` | chat stage order, translator registry, executors, streaming, account fallback |
 | `OAUTH-AND-CREDENTIALS.md` | OAuth flows, credential storage, refresh, cooldowns, combos |
-| `MODALITIES.md` | embeddings, search, web-fetch; the SSRF guard |
+| `MODALITIES.md` | embeddings, search, web-fetch, System One; the SSRF guard |
 | `FRONTEND.md` | the Vue 3 dashboard: routing, stores, library choices |
 | `CLI-TOOLS.md` | the Codex, Claude Code and Hermes config writers |
 | `RUNTIME.md` | schedulers, ephemeral state, startup order, outbound proxy, updater, launcher |
 | `TESTING.md` | fixtures, the database round trip, the test harness |
 | `RELEASING.md` | versioning, the release archives |
+| `USAGE-BY-KEY.md` | usage per API key from a script; key limits and expiry |
+| `CODEBASE-MAP.md` | which file holds what |
 
 ---
 
@@ -109,9 +111,11 @@ The LLM surface is mounted at `/v1`, `/v1/v1` and `/api/v1`, so all three spelli
 
 Auth is one axum middleware (`crates/router-server/src/auth/guard.rs`) over a deny-by-default shape: a new route is protected unless it is added to a public table. It carries the path tables for public LLM paths, protected dashboard paths and local-only paths, plus the CLI-token / API-key / loopback checks. The `ConnectInfo` layer supplies the real client IP; forwarding headers are trusted only from loopback.
 
-Two axum layers sit under the guard (`crates/router-server/src/app.rs`). `RequestDecompressionLayer` accepts gzip, brotli, zstd and deflate request bodies and passes an unrecognised encoding through unchanged instead of answering 415; the 8 MB body limit (`MAX_REQUEST_BODY_BYTES`) is measured after decompression, so a long conversation pasted into the dashboard is accepted without opening a memory-exhaustion path. Response compression never touches `text/event-stream`, so an SSE response is never buffered.
+Two axum layers sit under the guard (`crates/router-server/src/app.rs`). `RequestDecompressionLayer` accepts gzip, brotli, zstd and deflate request bodies and passes an unrecognised encoding through unchanged instead of answering 415; body limits are measured after decompression: 64 MiB for the LLM API, whose requests carry images and documents, and 8 MiB everywhere else. Response compression never touches `text/event-stream`, so an SSE response is never buffered.
 
 The guard fails closed. `/systemone` is listed among the public LLM prefixes so it carries the same guard-level API-key requirement as `/v1`; without that entry a remote keyless caller reaches the handler whenever `requireApiKey` is off. The shared `api_key_gate` answers `503 Settings unavailable` when the settings read fails, rather than treating a failed read as `requireApiKey: false` and opening the gate exactly when the database is unhealthy.
+
+An API key may be limited to chosen models and combos, may expire, and may carry a usage limit (`crates/router-server/src/routes/key_access.rs`). The check runs before any provider account is touched, and a failed read answers 503.
 
 ### 2.4 Key design decisions
 
@@ -125,7 +129,7 @@ The guard fails closed. `/systemone` is listed among the public LLM prefixes so 
 
 **Frontend is built, not generated.** `web/` is Vue 3 + Vite + Tailwind + Biome; the release build embeds `web/dist` into the binary.
 
-**The process is a daemon, not a router.** Five schedulers run on timers (proactive token refresh, quota auto-ping, model-catalog sync, provider model lists, replay-cache cleanup), several process-global state maps are deliberately ephemeral, and the outbound proxy is applied at boot and on every settings write. A request-path reading of the code misses all of this. See `docs/RUNTIME.md`.
+**The process is a daemon, not a router.** Six schedulers run on timers (token refresh, quota auto-ping, model-catalog sync, provider model lists, replay-cache cleanup, update check), several process-global state maps are deliberately ephemeral, and the outbound proxy is applied at boot and on every settings write. A request-path reading of the code misses all of this. See `docs/RUNTIME.md`.
 
 **Naming splits by audience.** Every user-visible string reads NineRustRouter; every functional identifier stays `9router`. The `~/.9router` data directory (`APP_NAME` in `crates/router-db/src/paths.rs`), the `sk_9router` default key, the `9router.cliTool*` localStorage keys, the `model_provider = "9router"` / `[model_providers.9router]` TOML keys and the `x-9router-token-saver` header are each a stored or on-the-wire contract with something outside this process: a shared database, a saved browser preset, a configured CLI tool. Renaming one breaks that contract, so the two spellings are deliberate.
 
@@ -142,7 +146,7 @@ Full detail in `docs/DB-PARITY.md`. The short version:
 - JSON-in-TEXT is `JSON.stringify(v ?? null)`. In Rust that means `preserve_order` (IndexMap) and **no** `skip_serializing_if`: `undefined` becomes `null` and the key stays.
 - Timestamps are `Date.toISOString()`: UTC, millisecond precision, trailing `Z`. Use `router_db::time::to_iso`.
 - `usageDaily.dateKey` is computed in **local** time; `usageHistory.timestamp` is UTC. Both must match.
-- Read-modify-write paths (`updateSettings`, connection upsert, `saveRequestUsage`) use `BEGIN IMMEDIATE` so `busy_timeout` can retry instead of deadlocking on a lock upgrade.
+- Read-modify-write paths (`update_settings`, connection upsert, `save_request_usage`) use `BEGIN IMMEDIATE` so `busy_timeout` can retry instead of deadlocking on a lock upgrade.
 - The database is shared with 9router and the schema is byte-identical. Treat it as an external contract: a row ninerustrouter does not recognise is left untouched, never deleted.
 
 ---
@@ -151,12 +155,12 @@ Full detail in `docs/DB-PARITY.md`. The short version:
 
 Detail in `docs/FRONTEND.md`. Summary:
 
-- The dashboard is Vue 3 + Vite + Tailwind, with `vue-router`, `pinia`, `vue-chartjs`, `@vue-flow/core` and `vue-draggable-plus`.
+- The dashboard is Vue 3 + Vite + Tailwind, with `vue-router`, `pinia`, `vue-chartjs`, `@xyflow/vue` and `vue-draggable-plus`.
 - `web/src/style.css` carries the global stylesheet. The Tailwind `source("../")` scan root matters: get it wrong and the utility sheet comes out empty and the app builds unstyled.
-- `index.html` runs a pre-paint theme script using the same `localStorage` key and `{state:{theme}}` envelope as the Pinia theme store. The dashboard renders its icons as inline SVGs.
+- `theme-init.js` applies the theme before first paint, using the same `localStorage` key and `{state:{theme}}` envelope as the Pinia theme store. The dashboard renders its icons as inline SVGs.
 - `vite.config.ts` aliases `@` to `src`; imports use `@/`.
 - Biome needs `html.experimentalFullSupportEnabled: true` and `css.parser.tailwindDirectives: true`.
-- English-only. There is no locale switcher, no translation runtime, and dates/numbers pin to `en-US`.
+- English-only. There is no locale switcher, no translation runtime.
 - Auth enforcement lives in the Rust backend. A SPA cannot enforce `/dashboard` redirects; the backend owns the 401 and the login redirect or the boundary is lost.
 
 ---
@@ -187,7 +191,7 @@ Detail in `docs/FRONTEND.md`. Summary:
 | R11 | **Frontend constants coupling.** Client files need provider/model/capability data. | Serve it from the Rust API; do not duplicate the tables in TypeScript. |
 | R12 | **Translator edge cases.** Translation is lossy by design and some pairs carry documented quirks. | Per-pair tests; a fix carries its own changelog entry. |
 | R13 | **Launcher behaviour.** Kill-by-port, crash-restart, readiness poll, update check. | Folded into the binary as `ninerustrouter serve` / `start`. |
-| R14 | **Autonomous schedulers.** Four timer loops fire outbound calls with no inbound request; a request-path reading of the code misses them entirely. | Enumerated in `RUNTIME.md`. |
+| R14 | **Autonomous schedulers.** Timer loops fire outbound calls with no inbound request; a request-path reading of the code misses them entirely. | Enumerated in `RUNTIME.md`. |
 | R15 | **Ephemeral state with load-bearing semantics.** Combo rotation resets on restart, and losing it changes which account serves a request. | Keep the semantics; mark the rest explicitly "reset on restart, correct". |
 | R16 | **Files outside the database.** `jwt-secret`, `cli-secret`, machine ID, `model-catalog.json`, backups, updater status. Regenerating the secrets invalidates live API keys and CLI tokens. | Keep every path and format; see the table in `DB-PARITY.md`. |
 | R17 | **Startup ordering.** The DB has to be migrated before any scheduler starts, or the schedulers read connections the moment they come up. | Recreate the sequence explicitly in `main.rs`; DB adapter before schedulers. |
@@ -206,11 +210,11 @@ These changed scope or correctness. The right-hand column is the resolution that
 | D3 | Who owns `SCHEMA_VERSION` going forward? | The newer side owns it. ninerustrouter opens a database whose stored `schemaVersion` is ahead of its own `SCHEMA_VERSION` read-only in effect: it never invents a migration and never downgrades, and the additive sync only creates what it knows. A version it does not recognise is left untouched. |
 | D4 | Keys in the settings blob that nothing reads? | Keep. The blob is written whole, and dropping a key changes what an existing row reads. |
 | D5 | Preserve or fix translator quirks? | Fix only where a quirk is a security or data-loss issue; each fix carries its own changelog entry. |
-| D6 | Usage recording for non-chat modalities? | Only embeddings record usage; search and fetch record nothing, so both applications agree about quota. |
-| D7 | Language support? | English-only. No locale switcher, no translation runtime; dates and numbers pin to `en-US`. |
+| D6 | Usage recording for non-chat modalities? | Embeddings and System One record usage; search and fetch record nothing, so both applications agree about quota. |
+| D7 | Language support? | English-only. No locale switcher, no translation runtime. |
 | D8 | How many CLI-tool writers? | Three: Codex, Claude Code, Hermes Agent. |
-| D9 | `/dashboard/basic-chat` | Kept; it talks to the local `/v1/chat/completions`. |
-| D10 | `/dashboard/settings/pricing` | Kept; it renders under `DashboardLayout` and is reachable by direct URL, with no nav entry. |
+| D9 | `/dashboard/basic-chat` | Kept, with a sidebar link; it talks to the local `/v1/chat/completions`. |
+| D10 | `/dashboard/settings/pricing` | Kept; the Usage page links to it. |
 | D11 | Tray icon and OS autostart? | Tray: no. Autostart: yes when the platform supports it. |
 | D12 | Runtime `models.dev` catalog sync (writes `model-catalog.json` next to the shared database)? | Keep; it only ever turns capabilities on. |
 | D13 | Codex writer's TOML / `auth.json` split? | The split is intentional; a change carries its own changelog entry. |

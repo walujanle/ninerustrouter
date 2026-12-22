@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import Tooltip from "@/components/ui/UiTooltip.vue";
+import { AUTO_PING_TOOLTIP, useAutoPing } from "@/hooks/useAutoPing";
 import CooldownTimer from "./CooldownTimer.vue";
 
 type BadgeVariant = "default" | "primary" | "success" | "warning" | "error" | "info";
@@ -32,10 +33,11 @@ const props = withDefaults(
 		isFirst: boolean;
 		isLast: boolean;
 		oneByOneStatus?: { state: string; error?: string | null } | null;
-		autoPing?: { on: boolean; onToggle: (on: boolean) => void; provider?: string } | null;
 	}>(),
-	{ proxyPools: () => [], oneByOneStatus: null, autoPing: null },
+	{ proxyPools: () => [], oneByOneStatus: null },
 );
+
+const { canAutoPing, isAutoPinged, setAutoPing } = useAutoPing();
 
 const emit = defineEmits<{
 	moveUp: [];
@@ -48,8 +50,7 @@ const emit = defineEmits<{
 
 const showProxyDropdown = ref(false);
 const proxyButtonRef = ref<HTMLElement | null>(null);
-const proxyDropdownPos = ref({ top: 0, left: 0 });
-const updatingProxy = ref(false);
+const proxyDropdownPos = ref({ top: 0, left: 0, openUp: false });
 const proxyDropdownRef = ref<HTMLElement | null>(null);
 // The menu is teleported to `body`, so it is not a descendant of
 // `proxyDropdownRef`; the outside-click test has to know about it separately.
@@ -78,12 +79,6 @@ const proxyDisplayText = computed(() => {
 		return `Legacy: ${props.connection.providerSpecificData?.connectionProxyUrl}`;
 	return "";
 });
-
-const autoPingTooltip = computed(() =>
-	props.autoPing?.provider === "codex"
-		? "Auto-starts the next 5h Codex window after reset by sending a tiny gpt-5.6-terra request. Consumes a small amount of quota."
-		: "When your 5h quota runs out, auto-sends a request the moment it resets so a new window starts right away.",
-);
 
 const maskedProxyUrl = computed(() => {
 	const rawProxyUrl =
@@ -207,6 +202,7 @@ function positionProxyDropdown() {
 	const openUp = rect.bottom + menuHeight > window.innerHeight && rect.top > menuHeight;
 	proxyDropdownPos.value = {
 		top: openUp ? rect.top - 4 : rect.bottom + 4,
+		openUp,
 		left: Math.max(8, Math.min(rect.right - 176, window.innerWidth - 184)),
 	};
 }
@@ -234,14 +230,9 @@ onBeforeUnmount(() => {
 	window.removeEventListener("resize", closeOnScrollOrResize);
 });
 
-async function handleSelectProxy(poolId: string) {
-	updatingProxy.value = true;
-	try {
-		emit("updateProxy", poolId === "__none__" ? null : poolId);
-	} finally {
-		updatingProxy.value = false;
-		showProxyDropdown.value = false;
-	}
+function handleSelectProxy(poolId: string | null) {
+	showProxyDropdown.value = false;
+	emit("updateProxy", poolId);
 }
 </script>
 
@@ -314,11 +305,11 @@ async function handleSelectProxy(poolId: string) {
           <button
             type="button"
             :class="`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${hasAnyProxy ? 'text-primary' : 'text-text-muted hover:text-primary'}`"
-            :disabled="updatingProxy"
+            :aria-expanded="showProxyDropdown"
             ref="proxyButtonRef"
             @click="showProxyDropdown = !showProxyDropdown"
           >
-            <AppIcon :name="updatingProxy ? 'progress_activity' : 'lan'" class="text-[18px]" />
+            <AppIcon name="lan" class="text-[18px]" />
             <span class="text-[10px] leading-tight">Proxy</span>
           </button>
           <Teleport to="body">
@@ -329,13 +320,13 @@ async function handleSelectProxy(poolId: string) {
               :style="{
                 top: `${proxyDropdownPos.top}px`,
                 left: `${proxyDropdownPos.left}px`,
-                transform: proxyDropdownPos.top < 0 ? 'none' : undefined,
+                transform: proxyDropdownPos.openUp ? 'translateY(-100%)' : undefined,
               }"
             >
             <button
               type="button"
               :class="`w-full text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${!boundProxyPoolId ? 'text-primary font-medium' : 'text-text-main'}`"
-              @click="handleSelectProxy('__none__')"
+              @click="handleSelectProxy(null)"
             >None</button>
             <button
               type="button"
@@ -347,11 +338,12 @@ async function handleSelectProxy(poolId: string) {
             </div>
           </Teleport>
         </div>
-        <Tooltip v-if="props.autoPing" :text="autoPingTooltip">
+        <Tooltip v-if="canAutoPing(props.connection)" :text="AUTO_PING_TOOLTIP">
           <button
             type="button"
-            :class="`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${props.autoPing.on ? 'text-primary' : 'text-text-muted hover:text-primary'}`"
-            @click="props.autoPing.onToggle(!props.autoPing.on)"
+            :class="`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isAutoPinged(props.connection.id) ? 'text-primary' : 'text-text-muted hover:text-primary'}`"
+            :aria-pressed="isAutoPinged(props.connection.id)"
+            @click="setAutoPing(props.connection.id, !isAutoPinged(props.connection.id))"
           >
             <AppIcon name="bolt" class="text-[18px]" />
             <span class="text-[10px] leading-tight">Auto-ping</span>
@@ -376,6 +368,7 @@ async function handleSelectProxy(poolId: string) {
       </div>
       <Toggle
         size="sm"
+        :aria-label="`Use ${displayName}`"
         :model-value="props.connection.isActive ?? true"
         :title="(props.connection.isActive ?? true) ? 'Disable connection' : 'Enable connection'"
         @update:model-value="(v: boolean) => emit('toggleActive', v)"

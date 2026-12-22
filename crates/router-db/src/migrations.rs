@@ -221,11 +221,6 @@ pub fn stored_backup_schema_version(conn: &Connection) -> DbResult<i64> {
     get_meta_i64(conn, "backupSchemaVersion", 0)
 }
 
-/// True when the stored backup version is behind the code's schema version.
-pub fn schema_change_pending(conn: &Connection) -> DbResult<bool> {
-    Ok(stored_backup_schema_version(conn)? < SCHEMA_VERSION)
-}
-
 /// Stamp the version just reached so future boots skip the backup.
 pub fn stamp_backup_schema_version(conn: &Connection) -> DbResult<()> {
     set_meta(conn, "backupSchemaVersion", &SCHEMA_VERSION.to_string())
@@ -234,6 +229,10 @@ pub fn stamp_backup_schema_version(conn: &Connection) -> DbResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn schema_change_pending(conn: &Connection) -> DbResult<bool> {
+        Ok(stored_backup_schema_version(conn)? < SCHEMA_VERSION)
+    }
 
     fn mem() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -267,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_adds_the_access_columns_to_an_older_api_keys_table() {
+    fn sync_adds_the_newer_columns_to_an_older_api_keys_table() {
         let conn = mem();
         // The v1 shape, before per-key access control.
         conn.execute_batch(
@@ -292,6 +291,11 @@ mod tests {
                 "createdAt",
                 "accessRestricted",
                 "accessAllow",
+                "note",
+                "limitType",
+                "limitValue",
+                "limitReset",
+                "expiresAt",
             ]
         );
         // Existing rows read as unrestricted.

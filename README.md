@@ -23,6 +23,7 @@ and the attribution in [LICENSE](LICENSE).
    Set a unique password in **Profile** before adding credentials.
 4. Add a provider, choose a model, then configure your client with
    `http://127.0.0.1:20129/v1` and an API key from the dashboard.
+   A key can be limited to certain models, to a budget and to an expiry date.
 
 **Upgrading from 0.1.15 or earlier?** The default listener is now
 `127.0.0.1:20129`. For a network bind, explicitly set `--host` or a numeric

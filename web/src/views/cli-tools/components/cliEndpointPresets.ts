@@ -15,7 +15,6 @@ function createStore<T extends { name: string }>({
 	defaultName?: (v: string) => string;
 }) {
 	const read = (): T[] => {
-		if (typeof window === "undefined") return [];
 		try {
 			const raw = JSON.parse(window.localStorage.getItem(storageKey) || "[]");
 			if (!Array.isArray(raw)) return [];
@@ -26,15 +25,17 @@ function createStore<T extends { name: string }>({
 	};
 
 	const write = (items: T[]) => {
-		if (typeof window === "undefined") return;
-		window.localStorage.setItem(storageKey, JSON.stringify(items));
+		try {
+			window.localStorage.setItem(storageKey, JSON.stringify(items));
+		} catch {
+			// Storage is blocked, so the list lasts only as long as the page.
+		}
 		window.dispatchEvent(new CustomEvent(changeEvent));
 	};
 
 	return {
 		read,
 		subscribe: (handler: () => void) => {
-			if (typeof window === "undefined") return () => {};
 			window.addEventListener(changeEvent, handler);
 			return () => window.removeEventListener(changeEvent, handler);
 		},

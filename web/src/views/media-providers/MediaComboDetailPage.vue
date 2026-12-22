@@ -9,6 +9,10 @@ import Card from "@/components/ui/UiCard.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { useProviders } from "@/constants/providers";
+import { useSettingsStore } from "@/stores/settings";
+import { del, get, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 import { VALID_NAME_REGEX } from "@/views/combos/utils";
 
 // Only webSearch and webFetch combos reach this page. `saveCombo` uses PUT
@@ -17,6 +21,7 @@ import { VALID_NAME_REGEX } from "@/views/combos/utils";
 const props = defineProps<{ id: string }>();
 
 const router = useRouter();
+const settingsStore = useSettingsStore();
 const { AI_PROVIDERS, MEDIA_PROVIDER_KINDS } = useProviders();
 
 const KIND_LABELS: Record<string, string> = {
@@ -39,7 +44,10 @@ const loading = ref(true);
 const name = ref("");
 const nameError = ref("");
 const providers = ref<string[]>([]);
-const roundRobin = ref(false);
+const roundRobin = computed(
+	() => settingsStore.settings?.comboStrategies?.[combo.value?.name]?.fallbackStrategy === "round-robin",
+);
+const loadFailed = ref(false);
 const showPicker = ref(false);
 const logs = ref<string[]>([]);
 const testing = ref(false);
@@ -78,46 +86,32 @@ function parseModelEntry(entry: string): { providerId: string; model: string } {
 onMounted(fetchAll);
 
 async function fetchAll() {
-	try {
-		const [comboRes, settingsRes, logsRes, keysRes, connsRes, aliasesRes] = await Promise.all([
-			fetch(`/api/combos/${props.id}`, { cache: "no-store" }),
-			fetch("/api/settings", { cache: "no-store" }),
-			fetch("/api/usage/logs", { cache: "no-store" }),
-			fetch("/api/keys", { cache: "no-store" }),
-			fetch("/api/providers", { cache: "no-store" }),
-			fetch("/api/models/alias", { cache: "no-store" }),
-		]);
-		if (aliasesRes.ok) modelAliases.value = (await aliasesRes.json()).aliases || {};
-		if (keysRes.ok) {
-			const k = await keysRes.json();
-			apiKey.value = (k.keys || []).find((x: Record<string, any>) => x.isActive !== false)?.key || "";
-		}
-		if (connsRes.ok) {
-			// Inactive connections are still returned by the route; the picker
-			// must not offer them.
-			connections.value = ((await connsRes.json()).connections || []).filter(
-				(conn: Record<string, any>) => conn?.isActive !== false,
-			);
-		}
-		if (!comboRes.ok) {
-			combo.value = null;
-			loading.value = false;
-			return;
-		}
-		const c = await comboRes.json();
-		combo.value = c;
-		name.value = c.name;
-		providers.value = c.models || [];
-		const s = settingsRes.ok ? await settingsRes.json() : {};
-		roundRobin.value = s.comboStrategies?.[c.name]?.fallbackStrategy === "round-robin";
-		const allLogs = logsRes.ok ? await logsRes.json() : [];
-		logs.value = (Array.isArray(allLogs) ? allLogs : [])
-			.filter((l: unknown) => typeof l === "string" && (l as string).includes(c.name))
-			.slice(0, 50) as string[];
-	} catch {
-		/* offline */
-	}
+	const [comboResult, logsResult, keysResult, connsResult, aliasesResult] = await Promise.allSettled([
+		get(`/api/combos/${props.id}`, { cache: "no-store" }),
+		get("/api/usage/logs", { cache: "no-store" }),
+		get("/api/keys", { cache: "no-store" }),
+		get("/api/providers", { cache: "no-store" }),
+		get("/api/models/alias", { cache: "no-store" }),
+		settingsStore.fetchSettings({ force: true }),
+	]) as Array<PromiseSettledResult<any>>;
 	loading.value = false;
+	const value = (result: PromiseSettledResult<any>) => (result.status === "fulfilled" ? result.value : null);
+
+	combo.value = value(comboResult);
+	loadFailed.value = comboResult.status === "rejected" && comboResult.reason?.status !== 404;
+	modelAliases.value = value(aliasesResult)?.aliases || {};
+	apiKey.value = (value(keysResult)?.keys || []).find((x: Record<string, any>) => x.isActive !== false)?.key || "";
+	// The route also returns inactive connections, which the picker must not offer.
+	connections.value = (value(connsResult)?.connections || []).filter(
+		(conn: Record<string, any>) => conn?.isActive !== false,
+	);
+	if (!combo.value) return;
+	name.value = combo.value.name;
+	providers.value = combo.value.models || [];
+	const allLogs = value(logsResult);
+	logs.value = (Array.isArray(allLogs) ? allLogs : [])
+		.filter((line: unknown) => typeof line === "string" && line.includes(combo.value?.name))
+		.slice(0, 50);
 }
 
 function validateName(v: string): boolean {
@@ -133,18 +127,14 @@ function validateName(v: string): boolean {
 	return true;
 }
 
-async function saveCombo(patch: Record<string, any>): Promise<boolean> {
-	const res = await fetch(`/api/combos/${props.id}`, {
-		method: "PUT",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(patch),
-	});
-	if (!res.ok) {
-		const err = await res.json().catch(() => ({}));
-		alert(err.error || "Failed to save");
-		return false;
-	}
-	return true;
+function saveCombo(patch: Record<string, any>): Promise<boolean> {
+	return attempt("Could not save the combo.", () => put(`/api/combos/${props.id}`, patch));
+}
+
+async function saveProviders(next: string[]) {
+	const previous = providers.value;
+	providers.value = next;
+	if (!(await saveCombo({ models: next }))) providers.value = previous;
 }
 
 async function handleSaveName() {
@@ -157,23 +147,17 @@ async function handleSaveName() {
 async function handleAddModel(model: any) {
 	const value = model?.value || model;
 	if (!value || providers.value.includes(value)) return;
-	const next = [...providers.value, value];
-	providers.value = next;
-	await saveCombo({ models: next });
+	await saveProviders([...providers.value, value]);
 }
 
 async function handleDeselectModel(model: any) {
 	const value = model?.value || model;
 	if (!value || !providers.value.includes(value)) return;
-	const next = providers.value.filter((p) => p !== value);
-	providers.value = next;
-	await saveCombo({ models: next });
+	await saveProviders(providers.value.filter((p) => p !== value));
 }
 
 async function handleRemoveProvider(idx: number) {
-	const next = providers.value.filter((_, i) => i !== idx);
-	providers.value = next;
-	await saveCombo({ models: next });
+	await saveProviders(providers.value.filter((_, i) => i !== idx));
 }
 
 async function handleMove(idx: number, dir: number) {
@@ -181,28 +165,24 @@ async function handleMove(idx: number, dir: number) {
 	const swap = idx + dir;
 	if (swap < 0 || swap >= next.length) return;
 	[next[idx], next[swap]] = [next[swap], next[idx]];
-	providers.value = next;
-	await saveCombo({ models: next });
+	await saveProviders(next);
 }
 
-async function handleToggleRoundRobin(enabled: boolean) {
-	roundRobin.value = enabled;
-	const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-	const s = settingsRes.ok ? await settingsRes.json() : {};
-	const updated = { ...(s.comboStrategies || {}) };
-	if (enabled) updated[combo.value?.name] = { fallbackStrategy: "round-robin" };
-	else delete updated[combo.value?.name];
-	await fetch("/api/settings", {
-		method: "PATCH",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ comboStrategies: updated }),
-	});
+function handleToggleRoundRobin(enabled: boolean) {
+	return settingsStore.patchSettingsEntry("comboStrategies", combo.value?.name, () =>
+		enabled ? { fallbackStrategy: "round-robin" } : {},
+	);
 }
 
 async function handleDelete() {
-	if (!confirm(`Delete combo "${combo.value?.name}"?`)) return;
-	const res = await fetch(`/api/combos/${props.id}`, { method: "DELETE" });
-	if (res.ok) router.push(backHref.value);
+	const confirmed = await confirmAction({
+		title: "Delete combo",
+		message: `Delete "${combo.value?.name}"? Requests that use this name will fail.`,
+		confirmText: "Delete",
+	});
+	if (!confirmed) return;
+	const target = backHref.value;
+	if (await attempt("Could not delete the combo.", () => del(`/api/combos/${props.id}`))) router.push(target);
 }
 
 function maskB64(obj: any): any {
@@ -245,6 +225,10 @@ async function handleTest() {
 
 <template>
   <div v-if="loading" class="text-text-muted text-sm">Loading...</div>
+  <div v-else-if="loadFailed" role="alert" class="flex flex-wrap items-center gap-3 text-sm text-danger">
+    Could not load the combo.
+    <Button variant="outline" @click="fetchAll">Retry</Button>
+  </div>
   <div v-else-if="!combo" class="text-text-muted text-sm py-12 text-center">Combo not found.</div>
 
   <div v-else class="flex flex-col gap-6">
@@ -333,8 +317,8 @@ async function handleTest() {
             <button
               type="button"
               :disabled="idx === 0"
-              :class="['p-1 rounded', idx === 0 ? 'text-text-muted/20' : 'text-text-muted hover:text-primary hover:bg-black/5']"
-              title="Move up"
+              :class="['p-1 rounded', idx === 0 ? 'text-text-muted/40' : 'text-text-muted hover:text-primary hover:bg-black/5']"
+              title="Move up" aria-label="Move up"
               @click="handleMove(idx, -1)"
             >
               <AppIcon name="arrow_upward" class="text-[16px]" />
@@ -344,9 +328,9 @@ async function handleTest() {
               :disabled="idx === providers.length - 1"
               :class="[
                 'p-1 rounded',
-                idx === providers.length - 1 ? 'text-text-muted/20' : 'text-text-muted hover:text-primary hover:bg-black/5',
+                idx === providers.length - 1 ? 'text-text-muted/40' : 'text-text-muted hover:text-primary hover:bg-black/5',
               ]"
-              title="Move down"
+              title="Move down" aria-label="Move down"
               @click="handleMove(idx, 1)"
             >
               <AppIcon name="arrow_downward" class="text-[16px]" />
@@ -354,7 +338,7 @@ async function handleTest() {
             <button
               type="button"
               class="p-1 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10"
-              title="Remove"
+              title="Remove" aria-label="Remove"
               @click="handleRemoveProvider(idx)"
             >
               <AppIcon name="close" class="text-[16px]" />

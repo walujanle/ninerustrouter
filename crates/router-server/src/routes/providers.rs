@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -44,7 +43,7 @@ use router_sse::services::proxy_test::test_proxy_url;
 use router_sse::services::token_refresh::refresh_token_by_provider;
 use router_sse::translator::concerns::primitives::{js_string, js_truthy};
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::routes::models_test::internal_headers;
 use crate::routes::provider_nodes::probe_client;
 use crate::state::AppState;
@@ -356,13 +355,7 @@ pub async fn list(
 // ─── POST /api/providers ──────────────────────────────────────────────────
 
 /// `POST /api/providers`.
-pub async fn create(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to create provider").into_response();
-    };
+pub async fn create(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let Some(body) = payload.as_object() else {
         return ApiError::internal("Failed to create provider").into_response();
     };
@@ -859,18 +852,20 @@ pub async fn client(
 
 // ─── GET|PUT|DELETE /api/providers/{id} ───────────────────────────────────
 
+async fn load_connection(state: &AppState, id: &str) -> Result<Value, ApiError> {
+    let id = id.to_string();
+    state
+        .read(move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id))
+        .await
+        .map_err(|_| ApiError::internal("Failed to read connection"))?
+        .ok_or_else(|| ApiError::not_found("Connection not found"))
+}
+
 /// `GET /api/providers/{id}`.
 pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let connection = state
-        .read({
-            let id = id.clone();
-            move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id)
-        })
-        .await
-        .ok()
-        .flatten();
-    let Some(connection) = connection else {
-        return ApiError::not_found("Connection not found").into_response();
+    let connection = match load_connection(&state, &id).await {
+        Ok(connection) => connection,
+        Err(error) => return error.into_response(),
     };
     Json(json!({ "connection": Value::Object(hide_secrets(&connection)) })).into_response()
 }
@@ -879,25 +874,15 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update connection").into_response();
-    };
     let Some(body) = payload.as_object() else {
         return ApiError::internal("Failed to update connection").into_response();
     };
 
-    let existing = state
-        .read({
-            let id = id.clone();
-            move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id)
-        })
-        .await
-        .ok()
-        .flatten();
-    let Some(existing) = existing else {
-        return ApiError::not_found("Connection not found").into_response();
+    let existing = match load_connection(&state, &id).await {
+        Ok(connection) => connection,
+        Err(error) => return error.into_response(),
     };
 
     let Ok((has_any_proxy_field, proxy_config)) = normalize_proxy_config_update(body) else {
@@ -1030,16 +1015,9 @@ struct TestModel {
 
 /// `POST /api/providers/{id}/test-models`.
 pub async fn test_models(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let connection = state
-        .read({
-            let id = id.clone();
-            move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id)
-        })
-        .await
-        .ok()
-        .flatten();
-    let Some(connection) = connection else {
-        return ApiError::not_found("Connection not found").into_response();
+    let connection = match load_connection(&state, &id).await {
+        Ok(connection) => connection,
+        Err(error) => return error.into_response(),
     };
 
     let provider_id = conn_str(&connection, "provider").unwrap_or("").to_string();
@@ -1080,7 +1058,7 @@ pub async fn test_models(State(state): State<AppState>, Path(id): Path<String>) 
     // Run in order so the first probe refreshes credentials before the rest.
     for model in &models {
         let target = format!("{alias}/{}", model.id);
-        let headers = internal_headers(&state, &target, &model.kind).await;
+        let headers = internal_headers(&state, &target).await;
         let result = router_sse::services::ping::ping_model_by_kind(
             &target,
             &model.kind,
@@ -1124,16 +1102,9 @@ async fn list_models(
     Path(id): Path<String>,
     force: bool,
 ) -> Response {
-    let connection = state
-        .read({
-            let id = id.clone();
-            move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id)
-        })
-        .await
-        .ok()
-        .flatten();
-    let Some(connection) = connection else {
-        return ApiError::not_found("Connection not found").into_response();
+    let connection = match load_connection(&state, &id).await {
+        Ok(connection) => connection,
+        Err(error) => return error.into_response(),
     };
     if connection.get("isActive") == Some(&Value::Bool(false)) {
         return ApiError::bad_request("This connection is paused").into_response();
@@ -1148,59 +1119,29 @@ async fn list_models(
         .and_then(Value::as_str)
         .map(str::to_string);
 
-    if is_openai_compatible_provider(&provider_id) {
+    let is_anthropic = is_anthropic_compatible_provider(&provider_id);
+    if is_anthropic || is_openai_compatible_provider(&provider_id) {
         let Some(base) = base.filter(|s| !s.is_empty()) else {
-            return ApiError::bad_request("No base URL configured for OpenAI compatible provider")
-                .into_response();
-        };
-        let url = format!("{}/models", base.trim_end_matches('/'));
-        let Some(client) = probe_client() else {
-            return ApiError::internal("Failed to fetch models").into_response();
-        };
-        return match client
-            .get(&url)
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {api_key}"))
-            .send()
-            .await
-        {
-            Ok(res) if res.status().is_success() => {
-                let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
-                let models = data
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .or_else(|| data.get("models").and_then(Value::as_array))
-                    .cloned()
-                    .unwrap_or_default();
-                Json(json!({
-                    "provider": provider_id,
-                    "connectionId": connection_id,
-                    "models": models,
-                }))
-                .into_response()
-            }
-            Ok(res) => status_error("Failed to fetch models", res.status()),
-            Err(_) => ApiError::internal("Failed to fetch models").into_response(),
-        };
-    }
-
-    if is_anthropic_compatible_provider(&provider_id) {
-        let Some(base) = base.filter(|s| !s.is_empty()) else {
-            return ApiError::bad_request(
-                "No base URL configured for Anthropic compatible provider",
-            )
+            let kind = if is_anthropic { "Anthropic" } else { "OpenAI" };
+            return ApiError::bad_request(format!(
+                "No base URL configured for {kind} compatible provider"
+            ))
             .into_response();
         };
-        let normalized = crate::routes::provider_nodes::sanitize_anthropic_base(&base);
-        let url = format!("{normalized}/models");
         let Some(client) = probe_client() else {
             return ApiError::internal("Failed to fetch models").into_response();
         };
-        return match client
-            .get(&url)
+        let request = if is_anthropic {
+            let base = crate::routes::provider_nodes::sanitize_anthropic_base(&base);
+            client
+                .get(format!("{base}/models"))
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            client.get(format!("{}/models", base.trim_end_matches('/')))
+        };
+        return match request
             .header("Content-Type", "application/json")
-            .header("x-api-key", api_key)
-            .header("anthropic-version", "2023-06-01")
             .header("Authorization", format!("Bearer {api_key}"))
             .send()
             .await
@@ -1434,13 +1375,7 @@ fn is_compatible_provider(provider_id: &str) -> bool {
 }
 
 /// `POST /api/providers/test-batch`.
-pub async fn test_batch(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Batch test failed").into_response();
-    };
+pub async fn test_batch(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let Some(mode) = payload
         .get("mode")
         .and_then(Value::as_str)
@@ -2362,13 +2297,7 @@ async fn get_node(state: &AppState, id: &str) -> Option<Value> {
 }
 
 /// `POST /api/providers/validate`.
-pub async fn validate(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Validation failed").into_response();
-    };
+pub async fn validate(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let Some(body) = payload.as_object() else {
         return ApiError::internal("Validation failed").into_response();
     };
@@ -2663,11 +2592,8 @@ pub async fn get_overrides(State(state): State<AppState>, Path(id): Path<String>
 pub async fn put_overrides(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
-    };
     let canonical = resolve_alias_owned(&id);
     let override_value = match router_sse::providers::overrides::normalize_override(&payload) {
         Ok(value) => value,

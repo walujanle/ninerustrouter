@@ -2,6 +2,9 @@
 import { computed, ref } from "vue";
 
 import Button from "@/components/ui/UiButton.vue";
+import { useNotificationStore } from "@/stores/notification";
+import { get } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
 import { getProviderCustomModelRows } from "@/utils/providerCustomModels";
 
 const props = withDefaults(
@@ -11,6 +14,8 @@ const props = withDefaults(
 		modelAliases: Record<string, string>;
 		customModels?: Array<Record<string, any>>;
 		copied?: string | null;
+		testResults: Record<string, "ok" | "error">;
+		testingModelIds: Set<string>;
 		connections: Array<Record<string, any>>;
 		isAnthropic?: boolean;
 	}>(),
@@ -20,15 +25,14 @@ const props = withDefaults(
 const emit = defineEmits<{
 	copy: [text: string, id: string];
 	deleteAlias: [alias: string];
-	addCustomModel: [modelId: string];
+	addModels: [modelIds: string[]];
+	testModel: [modelId: string];
 	deleteCustomModel: [modelId: string];
 }>();
 
 const newModel = ref("");
-const adding = ref(false);
 const importing = ref(false);
-const testingModelId = ref<string | null>(null);
-const modelTestResults = ref<Record<string, "ok" | "error">>({});
+const notify = useNotificationStore();
 
 const allModels = computed(() =>
 	getProviderCustomModelRows({
@@ -41,77 +45,35 @@ const allModels = computed(() =>
 
 const canImport = computed(() => props.connections.some((conn) => conn.isActive !== false));
 
-async function handleTestModel(modelId: string) {
-	if (testingModelId.value) return;
-	testingModelId.value = modelId;
-	try {
-		const res = await fetch("/api/models/test", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ model: `${props.providerStorageAlias}/${modelId}` }),
-		});
-		const data = await res.json();
-		modelTestResults.value = { ...modelTestResults.value, [modelId]: data.ok ? "ok" : "error" };
-	} catch {
-		modelTestResults.value = { ...modelTestResults.value, [modelId]: "error" };
-	} finally {
-		testingModelId.value = null;
-	}
-}
+const knownIds = computed(() => new Set(allModels.value.map((model) => model.id)));
 
-async function handleAdd() {
-	if (!newModel.value.trim() || adding.value) return;
+function handleAdd() {
 	const modelId = newModel.value.trim();
-	if (allModels.value.some((model) => model.id === modelId)) {
-		alert("Model already exists for this provider.");
+	if (!modelId) return;
+	if (knownIds.value.has(modelId)) {
+		notify.warning("This provider already has that model.");
 		return;
 	}
-
-	adding.value = true;
-	try {
-		emit("addCustomModel", modelId);
-		newModel.value = "";
-	} catch (error) {
-		console.log("Error adding model:", error);
-	} finally {
-		adding.value = false;
-	}
+	emit("addModels", [modelId]);
+	newModel.value = "";
 }
 
 async function handleImport() {
-	if (importing.value) return;
-	const activeConnection = props.connections.find((conn) => conn.isActive !== false);
-	if (!activeConnection) return;
-
+	const connection = props.connections.find((conn) => conn.isActive !== false);
+	if (!connection || importing.value) return;
 	importing.value = true;
-	try {
-		const res = await fetch(`/api/providers/${activeConnection.id}/models`);
-		const data = await res.json();
-		if (!res.ok) {
-			alert(data.error || "Failed to import models");
-			return;
-		}
-		const models = data.models || [];
-		if (models.length === 0) {
-			alert("No models returned from /models.");
-			return;
-		}
-		let importedCount = 0;
-		for (const model of models) {
-			const modelId = model.id || model.name || model.model;
-			if (!modelId) continue;
-			if (allModels.value.some((entry) => entry.id === modelId)) continue;
-			emit("addCustomModel", modelId);
-			importedCount += 1;
-		}
-		if (importedCount === 0) {
-			alert("No new models were added.");
-		}
-	} catch (error) {
-		console.log("Error importing models:", error);
-	} finally {
-		importing.value = false;
-	}
+	await attempt("Could not import the models.", async () => {
+		const data = (await get(`/api/providers/${connection.id}/models`)) as {
+			models?: Array<Record<string, any>>;
+		};
+		const ids = new Set<string>(
+			(data.models || []).map((model) => model.id || model.name || model.model).filter(Boolean),
+		);
+		const added = [...ids].filter((id) => !knownIds.value.has(id));
+		if (added.length > 0) emit("addModels", added);
+		else notify.info(ids.size > 0 ? "Every model is already in the list." : "The provider listed no models.");
+	});
+	importing.value = false;
 }
 
 function borderColor(testStatus?: "ok" | "error") {
@@ -146,11 +108,11 @@ function iconName(testStatus?: "ok" | "error") {
           type="text"
           :placeholder="props.isAnthropic ? 'claude-3-opus-20240229' : 'gpt-4o'"
           class="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
-          @keydown="(e: KeyboardEvent) => e.key === 'Enter' && handleAdd()"
+          @keydown.enter.prevent="handleAdd"
         />
       </div>
-      <Button size="sm" icon="add" :disabled="!newModel.trim() || adding" @click="handleAdd">
-        {{ adding ? "Adding..." : "Add" }}
+      <Button size="sm" icon="add" :disabled="!newModel.trim()" @click="handleAdd">
+        Add
       </Button>
       <Button size="sm" variant="secondary" icon="download" :disabled="!canImport || importing" @click="handleImport">
         {{ importing ? "Importing..." : "Import from /models" }}
@@ -165,12 +127,12 @@ function iconName(testStatus?: "ok" | "error") {
       <div
         v-for="model in allModels"
         :key="`${model.source}-${props.providerStorageAlias}/${model.id}`"
-        :class="`flex items-center gap-3 p-3 rounded-lg border ${borderColor(modelTestResults[model.id])} hover:bg-sidebar/50`"
+        :class="`flex items-center gap-3 p-3 rounded-lg border ${borderColor(props.testResults[model.id])} hover:bg-sidebar/50`"
       >
         <AppIcon
-          :name="iconName(modelTestResults[model.id])"
+          :name="iconName(props.testResults[model.id])"
           class="text-base text-text-muted"
-          :style="iconColor(modelTestResults[model.id]) ? { color: iconColor(modelTestResults[model.id]) } : undefined"
+          :style="iconColor(props.testResults[model.id]) ? { color: iconColor(props.testResults[model.id]) } : undefined"
         />
         <div class="flex-1 min-w-0">
           <p class="text-sm font-medium truncate">{{ model.id }}</p>
@@ -193,25 +155,26 @@ function iconName(testStatus?: "ok" | "error") {
               <button
                 type="button"
                 aria-label="Test model"
-                :disabled="testingModelId === model.id"
+                :disabled="props.testingModelIds.has(model.id)"
                 class="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-colors"
-                @click="handleTestModel(model.id)"
+                @click="emit('testModel', model.id)"
               >
                 <AppIcon
-                  :name="testingModelId === model.id ? 'progress_activity' : 'science'"
+                  :name="props.testingModelIds.has(model.id) ? 'progress_activity' : 'science'"
                   class="text-sm"
-                  :style="testingModelId === model.id ? { animation: 'spin 1s linear infinite' } : undefined"
+                  :style="props.testingModelIds.has(model.id) ? { animation: 'spin 1s linear infinite' } : undefined"
                 />
               </button>
               <span class="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
-                {{ testingModelId === model.id ? "Testing..." : "Test" }}
+                {{ props.testingModelIds.has(model.id) ? "Testing..." : "Test" }}
               </span>
             </div>
           </div>
         </div>
         <button
           type="button"
-          class="p-1 hover:bg-red-50 rounded text-red-500"
+          class="p-1 hover:bg-red-500/10 rounded text-red-500"
+          :aria-label="`Remove model ${model.id}`"
           title="Remove model"
           @click="model.source === 'custom' ? emit('deleteCustomModel', model.id) : emit('deleteAlias', model.alias)"
         >

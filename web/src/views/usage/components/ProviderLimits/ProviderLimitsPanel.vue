@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import EditConnectionModal from "@/components/EditConnectionModal.vue";
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import ProviderIcon from "@/components/ui/ProviderIcon.vue";
+import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import Tooltip from "@/components/ui/UiTooltip.vue";
 import { useProviders } from "@/constants/providers";
+import { AUTO_PING_TOOLTIP, useAutoPing } from "@/hooks/useAutoPing";
 import { usePageVisible } from "@/hooks/usePageVisible";
+import { useNotificationStore } from "@/stores/notification";
 import { useSettingsStore } from "@/stores/settings";
+import { del, get, post, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 import QuotaTable from "./QuotaTable.vue";
 import type { Connection, NormalizedQuota, Pagination, QuotaData, QuotaRow } from "./utils";
 import {
@@ -35,22 +40,13 @@ import {
 	parseQuotaData,
 	QUOTA_SORT_OPTIONS,
 	REFRESH_INTERVAL_MS,
-	reconcileConnectionsPage,
 	shouldResetPage,
 	sortVisibleConnections,
 } from "./utils";
 
 const { AI_PROVIDERS, USAGE_SUPPORTED_PROVIDERS } = useProviders();
 const settingsStore = useSettingsStore();
-
-const AUTO_PING_SETTINGS_KEYS: Record<string, string> = {
-	codex: "codexAutoPing",
-};
-
-const AUTO_PING_TOOLTIPS: Record<string, string> = {
-	codex:
-		"Auto-starts the next 5h Codex window after reset by sending a tiny gpt-5.6-terra request. Consumes a small amount of quota.",
-};
+const { canAutoPing, isAutoPinged, setAutoPing } = useAutoPing();
 
 function getConnectionSecondaryLabel(connection: Connection) {
 	if (
@@ -111,25 +107,22 @@ const quotaData = ref<QuotaData>({});
 const loading = ref<Record<string, boolean>>({});
 const errors = ref<Record<string, string | null>>({});
 const autoRefresh = ref(true);
-const autoPingMaps = ref<{ codex: Record<string, boolean> }>({
-	codex: {},
-});
 const hasHydratedAutoRefresh = ref(false);
 const refreshingAll = ref(false);
 const connectionsLoading = ref(true);
-const deletingId = ref<string | null>(null);
-const togglingId = ref<string | null>(null);
-const resettingLimitId = ref<string | null>(null);
-const resetConfirmState = ref<{ connection: Connection; resetCreditCount: number } | null>(null);
+const loadError = ref(false);
+/** The connection being deleted, toggled or reset, and which of those it is. */
+const busy = ref<{ id: string; action: "delete" | "toggle" | "reset" } | null>(null);
 const resetCreditsState = ref<any>(null);
 const showEditModal = ref(false);
 const selectedConnection = ref<Connection | null>(null);
+const notify = useNotificationStore();
 const proxyPools = ref<Array<{ id: string; name: string }>>([]);
 const providerFilter = ref("all");
 const providerOptions = ref<string[]>([]);
 const accountFilter = ref("all");
 const quotaSortMode = ref("default");
-const quotaVisibility = ref<Record<string, any>>({});
+const quotaVisibility = computed<Record<string, any>>(() => settingsStore.settings?.quotaVisibility ?? {});
 const expiringFirst = ref(false);
 const bulkToggling = ref(false);
 const page = ref(1);
@@ -143,7 +136,10 @@ const pagination = ref<Pagination>({
 });
 const totals = ref({ eligibleConnections: 0, providerFilteredConnections: 0 });
 // Auto quota tracker (server-side): default off.
-const quotaAutoTrackerEnabled = ref(false);
+const quotaAutoTrackerEnabled = computed(() => settingsStore.settings?.quotaAutoTrackerEnabled === true);
+
+/** Each quota call asks the provider, which can be slow. */
+const QUOTA_TIMEOUT_MS = 60_000;
 
 const lifetime = new AbortController();
 let pageRequest = new AbortController();
@@ -162,11 +158,9 @@ async function fetchConnections(targetPage = page.value, signal = pageRequest.si
 			params.set("provider", providerFilter.value);
 		}
 
-		const response = await fetch(`/api/providers/client?${params.toString()}`, { signal });
-		if (!response.ok) throw new Error("Failed to fetch connections");
-
-		const data = await response.json();
+		const data = await get(`/api/providers/client?${params}`, { signal }) as Record<string, any>;
 		if (signal.aborted) return [];
+		loadError.value = false;
 		const connectionList = data.connections || [];
 		const nextPagination = getSafePagination(data.pagination, pageSize.value);
 		const nextTotals = getSafeTotals(data.totals, connectionList.length);
@@ -177,23 +171,14 @@ async function fetchConnections(targetPage = page.value, signal = pageRequest.si
 		totals.value = nextTotals;
 		page.value = getPaginationPageValue(data.pagination, targetPage);
 		return connectionList as Connection[];
-	} catch (error) {
-		if (signal.aborted) return [];
-		console.error("Error fetching connections:", error);
-		connections.value = [];
-		providerOptions.value = [];
-		pagination.value = { page: 1, pageSize: pageSize.value, total: 0, totalPages: 1 };
-		totals.value = { eligibleConnections: 0, providerFilteredConnections: 0 };
-		return [];
+	} catch {
+		// Keep the rows already on screen: an outage is not an empty list.
+		if (!signal.aborted) loadError.value = true;
+		return connections.value;
 	}
 }
 
-// Fetch quota for a specific connection
-async function fetchQuota(
-	connectionId: string,
-	provider: string,
-	{ force = false }: { force?: boolean } = {},
-) {
+async function fetchQuota(connectionId: string, provider: string, force = false) {
 	const { signal } = pageRequest;
 	if (signal.aborted) return;
 	loading.value[connectionId] = true;
@@ -201,87 +186,49 @@ async function fetchQuota(
 
 	try {
 		const url = `/api/usage/${connectionId}${force ? "?force=1" : ""}`;
-		const response = await fetch(url, { signal });
-
-		if (!response.ok) {
-			const errorData = await response.json().catch(() => ({}));
-			if (signal.aborted) return;
-			const errorMsg = errorData.error || response.statusText;
-
-			// Handle different error types gracefully
-			if (response.status === 404) {
-				console.warn(`[ProviderLimits] Connection not found for ${provider}, skipping`);
-				return;
-			}
-
-			if (response.status === 401) {
-				console.warn(`[ProviderLimits] Auth error for ${provider}:`, errorMsg);
-				const quotaEntry = { quotas: [], message: errorMsg };
-				quotaData.value[connectionId] = quotaEntry;
-				return;
-			}
-
-			throw new Error(`HTTP ${response.status}: ${errorMsg}`);
-		}
-
-		const data = await response.json();
-
+		const data = await get(url, { signal, timeoutMs: QUOTA_TIMEOUT_MS }) as Record<string, any>;
 		if (signal.aborted) return;
-		const parsedQuotas = parseQuotaData(provider, data);
-
-		const quotaEntry = {
-			quotas: parsedQuotas,
+		quotaData.value[connectionId] = {
+			quotas: parseQuotaData(provider, data),
 			plan: data.plan || null,
 			message: data.message || null,
 			resetCredits: data.resetCredits,
 		};
-
-		quotaData.value[connectionId] = quotaEntry;
 	} catch (error) {
 		if (signal.aborted) return;
-		console.error(
-			`[ProviderLimits] Error fetching quota for ${provider} (${connectionId}):`,
-			error,
-		);
-		errors.value = {
-			...errors.value,
-			[connectionId]: (error as Error).message || "Failed to fetch quota",
-		};
+		const { status, message } = error as Error & { status?: number };
+		// An expired login is a state of the account, not a failed request.
+		if (status === 401) quotaData.value[connectionId] = { quotas: [], message };
+		else if (status !== 404) errors.value[connectionId] = message;
 	} finally {
 		if (!signal.aborted) loading.value[connectionId] = false;
 	}
 }
 
-// Refresh quota for a specific provider
-async function refreshProvider(connectionId: string, provider: string) {
-	await fetchQuota(connectionId, provider, { force: true });
+async function handleResetCodexLimit(connection: Connection) {
+	const available = getCodexResetCreditCount(quotaData.value[connection.id]);
+	const confirmed = await confirmAction({
+		title: "Reset the Codex limit",
+		message: `Use 1 of ${available} reset credits for ${getConnectionLabel(connection) || "this account"}? A used credit cannot be returned.`,
+		confirmText: "Reset limit",
+	});
+	if (!confirmed) return;
+	await whileBusy(connection.id, "reset", "Could not reset the limit.", async () => {
+		await post(`/api/usage/${connection.id}/codex-reset-credits`, {});
+		await fetchQuota(connection.id, connection.provider ?? "", true);
+	});
 }
 
-async function handleResetCodexLimit(connectionId: string, provider: string) {
-	if (provider !== "codex" || resettingLimitId.value) return;
-
-	resettingLimitId.value = connectionId;
-	errors.value[connectionId] = null;
-
-	try {
-		const response = await fetch(`/api/usage/${connectionId}/codex-reset-credits`, {
-			method: "POST",
-		});
-		const result = await response.json().catch(() => ({}));
-
-		if (!response.ok) {
-			throw new Error(result.message || result.error || result.code || "Failed to reset limit");
-		}
-
-		await fetchQuota(connectionId, provider, { force: true });
-	} catch (error) {
-		errors.value = {
-			...errors.value,
-			[connectionId]: (error as Error).message || "Failed to reset limit",
-		};
-	} finally {
-		resettingLimitId.value = null;
-	}
+/** One change to one connection, with its row disabled until it ends. */
+async function whileBusy(
+	id: string,
+	action: "delete" | "toggle" | "reset",
+	failure: string,
+	change: () => Promise<unknown>,
+) {
+	busy.value = { id, action };
+	await attempt(failure, change);
+	busy.value = null;
 }
 
 let creditRequest: AbortController | undefined;
@@ -297,14 +244,10 @@ async function handleViewCodexResetCredits(connection: Connection) {
 	const { signal } = creditRequest;
 	resetCreditsState.value = { connection, loading: true, error: null, data: null };
 	try {
-		const response = await fetch(`/api/usage/${connection.id}/codex-reset-credits`, {
+		const result = await get(`/api/usage/${connection.id}/codex-reset-credits`, {
 			cache: "no-store",
 			signal,
-		});
-		const result = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(result.error || result.message || "Failed to load Codex reset credits");
-		}
+		}) as Record<string, any>;
 		if (signal.aborted) return;
 		const credits = Array.isArray(result.credits) ? [...result.credits] : [];
 		credits.sort((a: any, b: any) => {
@@ -329,71 +272,42 @@ async function handleViewCodexResetCredits(connection: Connection) {
 	}
 }
 
-async function handleDeleteConnection(id: string) {
-	if (!confirm("Delete this connection?")) return;
-	deletingId.value = id;
-	try {
-		const res = await fetch(`/api/providers/${id}`, { method: "DELETE" });
-		if (res.ok) {
-			const nextQuota = { ...quotaData.value };
-			delete nextQuota[id];
-			quotaData.value = nextQuota;
-
-			const nextLoading = { ...loading.value };
-			delete nextLoading[id];
-			loading.value = nextLoading;
-
-			const nextErrors = { ...errors.value };
-			delete nextErrors[id];
-			errors.value = nextErrors;
-
-			await reconcileConnectionsPage(fetchConnections, page.value);
-		}
-	} catch (error) {
-		console.error("Error deleting connection:", error);
-	} finally {
-		deletingId.value = null;
-	}
+async function handleDeleteConnection(connection: Connection) {
+	const { id } = connection;
+	const confirmed = await confirmAction({
+		title: "Delete connection",
+		message: `Delete ${getConnectionLabel(connection) || "this connection"}? Its stored credentials are removed too.`,
+		confirmText: "Delete",
+	});
+	if (!confirmed) return;
+	await whileBusy(id, "delete", "Could not delete the connection.", async () => {
+		await del(`/api/providers/${id}`);
+		delete quotaData.value[id];
+		delete loading.value[id];
+		delete errors.value[id];
+		await fetchConnections();
+	});
 }
 
 async function handleToggleConnectionActive(id: string, isActive: boolean) {
-	togglingId.value = id;
-	try {
-		const res = await fetch(`/api/providers/${id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ isActive }),
-		});
-		if (res.ok) {
-			await reconcileConnectionsPage(fetchConnections, page.value);
-		}
-	} catch (error) {
-		console.error("Error updating connection status:", error);
-	} finally {
-		togglingId.value = null;
-	}
+	await whileBusy(id, "toggle", "Could not update the connection.", async () => {
+		await put(`/api/providers/${id}`, { isActive });
+		await fetchConnections();
+	});
 }
 
 async function handleUpdateConnection(formData: Record<string, any>) {
-	if (!selectedConnection.value?.id) return;
-	const connectionId = selectedConnection.value.id;
-	const provider = selectedConnection.value.provider;
-	try {
-		const res = await fetch(`/api/providers/${connectionId}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(formData),
-		});
-		if (res.ok) {
-			await fetchConnections();
-			showEditModal.value = false;
-			selectedConnection.value = null;
-			if (provider && USAGE_SUPPORTED_PROVIDERS.includes(provider)) {
-				await fetchQuota(connectionId, provider);
-			}
-		}
-	} catch (error) {
-		console.error("Error saving connection:", error);
+	const connection = selectedConnection.value;
+	if (!connection) return;
+	const saved = await attempt("Could not save the connection.", () =>
+		put(`/api/providers/${connection.id}`, formData),
+	);
+	if (!saved) return;
+	showEditModal.value = false;
+	selectedConnection.value = null;
+	await fetchConnections();
+	if (connection.provider && USAGE_SUPPORTED_PROVIDERS.includes(connection.provider)) {
+		await fetchQuota(connection.id, connection.provider);
 	}
 }
 
@@ -417,78 +331,15 @@ async function loadPage(signal: AbortSignal) {
 	await Promise.all(visibleConnections.map((conn) => fetchQuota(conn.id, conn.provider ?? "")));
 }
 
-async function toggleAutoPing(connectionId: string, provider: string, on: boolean) {
-	const settingsKey = AUTO_PING_SETTINGS_KEYS[provider];
-	if (!settingsKey) return;
-
-	const previous = autoPingMaps.value;
-	const nextProviderMap = { ...(autoPingMaps.value[provider as "codex"] || {}), [connectionId]: on };
-	const nextMaps = { ...autoPingMaps.value, [provider]: nextProviderMap };
-	autoPingMaps.value = nextMaps as typeof autoPingMaps.value;
-	try {
-		const r = await fetch("/api/settings", { cache: "no-store" });
-		const s = r.ok ? await r.json() : {};
-		const cfg = { ...(s[settingsKey] || {}), connections: nextProviderMap };
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ [settingsKey]: cfg }),
-		});
-	} catch {
-		autoPingMaps.value = previous;
-	}
-}
-
-async function toggleAutoTracker() {
-	const next = !quotaAutoTrackerEnabled.value;
-	quotaAutoTrackerEnabled.value = next;
-	const updated = await settingsStore.patchSettings({ quotaAutoTrackerEnabled: next });
-	if (!updated) quotaAutoTrackerEnabled.value = !next;
-}
-
-async function updateQuotaVisibility(nextVisibility: Record<string, any>, previousVisibility: Record<string, any>) {
-	quotaVisibility.value = nextVisibility;
-	try {
-		const response = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ quotaVisibility: nextVisibility }),
-		});
-		if (!response.ok) throw new Error("Failed to update quota visibility");
-	} catch (error) {
-		console.error("Error updating quota visibility:", error);
-		quotaVisibility.value = previousVisibility;
-	}
-}
-
-function handleHideQuota(provider: string, quota: QuotaRow) {
+function setQuotaHidden(provider: string, quota: QuotaRow, hide: boolean) {
 	const key = getQuotaVisibilityKey(quota);
 	if (!provider || !key) return;
-
-	const previous = quotaVisibility.value;
-	const providerVisibility = previous[provider] || {};
-	const hidden = new Set<string>(providerVisibility.hidden || []);
-	hidden.add(key);
-	const next = {
-		...previous,
-		[provider]: { ...providerVisibility, hidden: [...hidden] },
-	};
-	updateQuotaVisibility(next, previous);
-}
-
-function handleShowQuota(provider: string, quota: QuotaRow) {
-	const key = getQuotaVisibilityKey(quota);
-	if (!provider || !key) return;
-
-	const previous = quotaVisibility.value;
-	const providerVisibility = previous[provider] || {};
-	const hidden = new Set<string>(providerVisibility.hidden || []);
-	hidden.delete(key);
-	const next = {
-		...previous,
-		[provider]: { ...providerVisibility, hidden: [...hidden] },
-	};
-	updateQuotaVisibility(next, previous);
+	settingsStore.patchSettingsEntry("quotaVisibility", provider, (entry) => {
+		const hidden = new Set<string>(entry.hidden || []);
+		if (hide) hidden.add(key);
+		else hidden.delete(key);
+		return { ...entry, hidden: [...hidden] };
+	});
 }
 
 const sortedConnections = computed(() =>
@@ -512,24 +363,19 @@ function isConnectionDepleted(conn: Connection) {
 }
 
 async function bulkSetActive(targetIds: string[], isActive: boolean) {
-	if (!targetIds.length || bulkToggling.value) return;
-	bulkToggling.value = true;
-	try {
-		await Promise.all(
-			targetIds.map((id) =>
-				fetch(`/api/providers/${id}`, {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ isActive }),
-				}),
-			),
-		);
-		await reconcileConnectionsPage(fetchConnections, page.value);
-	} catch (error) {
-		console.error("Error bulk toggling connections:", error);
-	} finally {
-		bulkToggling.value = false;
+	if (bulkToggling.value) return;
+	if (!targetIds.length) {
+		notify.info(isActive ? "No disabled connection on this page has quota left." : "No active connection on this page is out of quota.");
+		return;
 	}
+	bulkToggling.value = true;
+	const results = await Promise.allSettled(
+		targetIds.map((id) => put(`/api/providers/${id}`, { isActive })),
+	);
+	const failed = results.filter((result) => result.status === "rejected").length;
+	if (failed) notify.error(`Could not update ${failed} of ${targetIds.length} connections.`);
+	await fetchConnections();
+	bulkToggling.value = false;
 }
 
 function handleDisableDepleted() {
@@ -612,23 +458,12 @@ onMounted(() => {
 	}
 	hasHydratedAutoRefresh.value = true;
 
-	fetch("/api/proxy-pools?isActive=true", { cache: "no-store", signal })
-		.then((res) => res.json())
+	get("/api/proxy-pools?isActive=true", { cache: "no-store", signal })
 		.then((data) => {
-			if (data?.proxyPools) proxyPools.value = data.proxyPools;
+			proxyPools.value = (data as { proxyPools?: typeof proxyPools.value }).proxyPools ?? [];
 		})
 		.catch(() => {});
-
-	fetch("/api/settings", { cache: "no-store", signal })
-		.then((r) => (r.ok ? r.json() : {}))
-		.then((s: any) => {
-			autoPingMaps.value = {
-				codex: s?.codexAutoPing?.connections || {},
-			};
-			quotaVisibility.value = s?.quotaVisibility || {};
-			quotaAutoTrackerEnabled.value = s?.quotaAutoTrackerEnabled === true;
-		})
-		.catch(() => {});
+	settingsStore.fetchSettings();
 });
 
 // Persist auto-refresh preference
@@ -649,18 +484,22 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- No eligible connections at all -->
   <Card v-if="!connectionsLoading && !hasEligibleConnections" padding="lg">
-    <div class="text-center py-12">
+    <div v-if="loadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 text-sm text-danger">
+      Could not load the connections.
+      <Button variant="outline" @click="refreshAll">Retry</Button>
+    </div>
+    <div v-else class="text-center py-12">
       <AppIcon name="cloud_off" class="text-[64px] text-text-muted opacity-20" />
-      <h2 class="mt-4 text-lg font-semibold text-text-primary">No Providers Connected</h2>
+      <h2 class="mt-4 text-lg font-semibold text-text-main">No providers connected</h2>
       <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">
-        Connect to providers with OAuth to track your API quota limits and usage.
+        Connect a provider account to see its quota here.
       </p>
     </div>
   </Card>
 
   <div v-else class="space-y-6">
+    <p v-if="loadError" role="alert" class="text-sm text-danger">Could not refresh the connections. The list may be out of date.</p>
     <!-- Header Controls -->
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-end">
       <div class="flex flex-wrap items-center gap-1.5">
@@ -678,7 +517,7 @@ onBeforeUnmount(() => {
 
         <select
           :value="accountFilter"
-          class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
+          class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
           aria-label="Filter accounts by status"
           @change="handleAccountFilterChange"
         >
@@ -690,7 +529,7 @@ onBeforeUnmount(() => {
         <select
           v-if="providerFilter === 'codex'"
           :value="quotaSortMode"
-          class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
+          class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
           aria-label="Sort Codex quotas by remaining"
           @change="quotaSortMode = ($event.target as HTMLSelectElement).value"
         >
@@ -702,7 +541,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :aria-pressed="expiringFirst"
-          :class="`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${expiringFirst ? 'border-amber-500/40 bg-amber-500/10 text-warning' : 'border-black/10 text-text-primary hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5'}`"
+          :class="`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${expiringFirst ? 'border-amber-500/40 bg-amber-500/10 text-warning' : 'border-black/10 text-text-main hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5'}`"
           title="Sort accounts by earliest quota reset time"
           @click="expiringFirst = !expiringFirst"
         >
@@ -719,7 +558,7 @@ onBeforeUnmount(() => {
           @click="handleDisableDepleted"
         >
           <AppIcon name="block" class="text-[14px]" />
-          <span class="hidden sm:inline">Turn off Empty</span>
+          <span class="hidden sm:inline">Turn off empty</span>
         </button>
 
         <!-- Bulk: enable available -->
@@ -731,7 +570,7 @@ onBeforeUnmount(() => {
           @click="handleEnableAvailable"
         >
           <AppIcon name="check_circle" class="text-[14px]" />
-          <span class="hidden sm:inline">Turn on Available</span>
+          <span class="hidden sm:inline">Turn on available</span>
         </button>
 
         <!-- Auto quota tracker (server-side, default off) -->
@@ -740,13 +579,14 @@ onBeforeUnmount(() => {
           :aria-pressed="quotaAutoTrackerEnabled"
           class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
           :title="quotaAutoTrackerEnabled ? 'Disable auto quota tracker' : 'Enable auto quota tracker'"
-          @click="toggleAutoTracker"
+          :disabled="!settingsStore.settings"
+          @click="settingsStore.patchSettings({ quotaAutoTrackerEnabled: !quotaAutoTrackerEnabled })"
         >
           <AppIcon
             :name="quotaAutoTrackerEnabled ? 'toggle_on' : 'toggle_off'"
             :class="`text-[14px] ${quotaAutoTrackerEnabled ? 'text-primary' : 'text-text-muted'}`"
           />
-          <span class="hidden text-text-primary sm:inline">Auto quota tracker</span>
+          <span class="hidden text-text-main sm:inline">Auto quota tracker</span>
         </button>
 
         <!-- Auto-refresh toggle -->
@@ -762,7 +602,7 @@ onBeforeUnmount(() => {
             :name="autoRefresh ? 'toggle_on' : 'toggle_off'"
             :class="`text-[14px] ${autoRefresh ? 'text-primary' : 'text-text-muted'}`"
           />
-          <span class="hidden text-text-primary sm:inline">Auto-refresh</span>
+          <span class="hidden text-text-main sm:inline">Auto-refresh</span>
           <span v-if="autoRefresh" class="text-[10px] text-text-muted tabular-nums">
             (1 min)
           </span>
@@ -772,7 +612,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="refreshingAll"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs text-text-primary transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5 disabled:opacity-50"
+          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs text-text-main transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5 disabled:opacity-50"
           title="Refresh all"
           @click="refreshAll()"
         >
@@ -785,7 +625,7 @@ onBeforeUnmount(() => {
     <Card v-if="!connectionsLoading && !hasVisibleConnections" padding="lg">
       <div class="text-center py-12">
         <AppIcon :name="emptyState.icon" class="text-[64px] text-text-muted opacity-20" />
-        <h2 class="mt-4 text-lg font-semibold text-text-primary">{{ emptyState.title }}</h2>
+        <h2 class="mt-4 text-lg font-semibold text-text-main">{{ emptyState.title }}</h2>
         <p class="mt-2 text-sm text-text-muted max-w-md mx-auto">{{ emptyState.description }}</p>
       </div>
     </Card>
@@ -818,7 +658,7 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div class="min-w-0">
-                <h2 class="text-sm font-semibold text-text-primary truncate">
+                <h2 class="text-sm font-semibold text-text-main truncate">
                   {{ providerLabel(conn.provider ?? "") }}
                 </h2>
                 <p v-if="getConnectionLabel(conn)" class="text-xs text-text-muted truncate">
@@ -847,9 +687,7 @@ onBeforeUnmount(() => {
                     :disabled="
                       getCodexResetCreditCount(quotaData[conn.id]) <= 0 ||
                       !!loading[conn.id] ||
-                      deletingId === conn.id ||
-                      togglingId === conn.id ||
-                      resettingLimitId === conn.id
+                      busy?.id === conn.id
                     "
                     :aria-label="
                       getCodexResetCreditCount(quotaData[conn.id]) > 0
@@ -861,16 +699,11 @@ onBeforeUnmount(() => {
                         ? 'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10'
                         : 'border-black/10 bg-black/2 text-text-muted dark:border-white/10 dark:bg-white/3'
                     }`"
-                    @click="
-                      resetConfirmState = {
-                        connection: conn,
-                        resetCreditCount: getCodexResetCreditCount(quotaData[conn.id]),
-                      }
-                    "
+                    @click="handleResetCodexLimit(conn)"
                   >
                     <AppIcon
-                      :name="resettingLimitId === conn.id ? 'progress_activity' : 'restart_alt'"
-                      :class="`text-[15px] ${resettingLimitId === conn.id ? 'animate-spin' : ''}`"
+                      :name="busy?.id === conn.id && busy.action === 'reset' ? 'progress_activity' : 'restart_alt'"
+                      :class="`text-[15px] ${busy?.id === conn.id && busy.action === 'reset' ? 'animate-spin' : ''}`"
                     />
                     <span>{{ getCodexResetCreditCount(quotaData[conn.id]) }}</span>
                   </button>
@@ -878,12 +711,7 @@ onBeforeUnmount(() => {
                 <Tooltip text="View Codex reset credit expiry">
                   <button
                     type="button"
-                    :disabled="
-                      !!loading[conn.id] ||
-                      deletingId === conn.id ||
-                      togglingId === conn.id ||
-                      resettingLimitId === conn.id
-                    "
+                    :disabled="!!loading[conn.id] || busy?.id === conn.id"
                     aria-label="View Codex reset credit expiry"
                     class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-muted transition-colors hover:bg-black/5 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:hover:bg-white/5"
                     @click="handleViewCodexResetCredits(conn)"
@@ -894,20 +722,15 @@ onBeforeUnmount(() => {
               </template>
 
               <Tooltip
-                v-if="AUTO_PING_SETTINGS_KEYS[conn.provider ?? ''] && conn.authType === 'oauth'"
-                :text="AUTO_PING_TOOLTIPS[conn.provider ?? '']"
+                v-if="canAutoPing(conn)"
+                :text="AUTO_PING_TOOLTIP"
               >
                 <button
                   type="button"
-                  aria-label="Toggle auto-ping"
-                  :class="`flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${autoPingMaps[conn.provider as 'codex']?.[conn.id] === true ? 'text-primary' : 'text-text-muted'}`"
-                  @click="
-                    toggleAutoPing(
-                      conn.id,
-                      conn.provider ?? '',
-                      !(autoPingMaps[conn.provider as 'codex']?.[conn.id] === true),
-                    )
-                  "
+                  aria-label="Auto-ping"
+                  :class="`flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isAutoPinged(conn.id) ? 'text-primary' : 'text-text-muted'}`"
+                  :aria-pressed="isAutoPinged(conn.id)"
+                  @click="setAutoPing(conn.id, !isAutoPinged(conn.id))"
                 >
                   <AppIcon name="bolt" class="text-[18px]" />
                 </button>
@@ -916,15 +739,10 @@ onBeforeUnmount(() => {
               <Tooltip text="Refresh quota">
                 <button
                   type="button"
-                  :disabled="
-                    !!loading[conn.id] ||
-                    deletingId === conn.id ||
-                    togglingId === conn.id ||
-                    resettingLimitId === conn.id
-                  "
+                  :disabled="!!loading[conn.id] || busy?.id === conn.id"
                   aria-label="Refresh quota"
                   class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
-                  @click="refreshProvider(conn.id, conn.provider ?? '')"
+                  @click="fetchQuota(conn.id, conn.provider ?? '', true)"
                 >
                   <AppIcon
                     name="refresh"
@@ -935,11 +753,7 @@ onBeforeUnmount(() => {
               <Tooltip text="Edit connection">
                 <button
                   type="button"
-                  :disabled="
-                    deletingId === conn.id ||
-                    togglingId === conn.id ||
-                    resettingLimitId === conn.id
-                  "
+                  :disabled="busy?.id === conn.id"
                   aria-label="Edit connection"
                   class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary transition-colors disabled:opacity-50"
                   @click="
@@ -953,16 +767,12 @@ onBeforeUnmount(() => {
               <Tooltip text="Delete connection">
                 <button
                   type="button"
-                  :disabled="
-                    deletingId === conn.id ||
-                    togglingId === conn.id ||
-                    resettingLimitId === conn.id
-                  "
+                  :disabled="busy?.id === conn.id"
                   aria-label="Delete connection"
                   class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-danger transition-colors disabled:opacity-50"
-                  @click="handleDeleteConnection(conn.id)"
+                  @click="handleDeleteConnection(conn)"
                 >
-                  <AppIcon name="delete" :class="`text-[18px] ${deletingId === conn.id ? 'animate-pulse' : ''}`" />
+                  <AppIcon name="delete" :class="`text-[18px] ${busy?.id === conn.id && busy.action === 'delete' ? 'animate-pulse' : ''}`" />
                 </button>
               </Tooltip>
               <div
@@ -973,11 +783,7 @@ onBeforeUnmount(() => {
                   size="sm"
                   :aria-label="`Active connection ${getConnectionLabel(conn)}`"
                   :model-value="conn.isActive ?? true"
-                  :disabled="
-                    deletingId === conn.id ||
-                    togglingId === conn.id ||
-                    resettingLimitId === conn.id
-                  "
+                  :disabled="busy?.id === conn.id"
                   @update:model-value="(v: boolean) => handleToggleConnectionActive(conn.id, v)"
                 />
               </div>
@@ -1002,7 +808,7 @@ onBeforeUnmount(() => {
             compact
             sort-mode="default"
             :show-sort-label="conn.provider === 'codex' && quotaSortMode !== 'default'"
-            :on-hide-quota="(quotaRow: NormalizedQuota) => handleHideQuota(conn.provider ?? '', quotaRow)"
+            :on-hide-quota="(quotaRow: NormalizedQuota) => setQuotaHidden(conn.provider ?? '', quotaRow, true)"
           />
           <p
             v-if="quotaData[conn.id]?.message && !errors[conn.id] && !loading[conn.id]"
@@ -1025,9 +831,9 @@ onBeforeUnmount(() => {
                 )"
                 :key="getQuotaVisibilityKey(quotaRow)"
                 type="button"
-                class="shrink-0 rounded-md border border-black/10 px-1.5 py-0.5 transition-colors hover:bg-black/5 hover:text-text-primary dark:border-white/10 dark:hover:bg-white/5"
+                class="shrink-0 rounded-md border border-black/10 px-1.5 py-0.5 transition-colors hover:bg-black/5 hover:text-text-main dark:border-white/10 dark:hover:bg-white/5"
                 title="Show this quota row"
-                @click="handleShowQuota(conn.provider ?? '', quotaRow)"
+                @click="setQuotaHidden(conn.provider ?? '', quotaRow, false)"
               >
                 {{ quotaRow.name }}
               </button>
@@ -1045,7 +851,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center gap-2">
           <select
             :value="isCustomPageSize ? 'custom' : String(pageSize)"
-            class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
+            class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
             aria-label="Accounts per page"
             @change="handlePageSizeSelect"
           >
@@ -1060,7 +866,7 @@ onBeforeUnmount(() => {
             min="1"
             :max="String(ACCOUNT_PAGE_SIZE_MAX)"
             inputmode="numeric"
-            class="h-8 w-20 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
+            class="h-8 w-20 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
             aria-label="Custom accounts per page"
             placeholder="Custom"
             @blur="applyCustomPageSize"
@@ -1074,7 +880,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             :disabled="pagination.page <= 1 || connectionsLoading || refreshingAll"
-            class="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+            class="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
             @click="page = 1"
           >
             First Page
@@ -1082,7 +888,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             :disabled="pagination.page <= 1 || connectionsLoading || refreshingAll"
-            class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+            class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
             aria-label="Previous accounts page"
             @click="page = Math.max(1, page - 1)"
           >
@@ -1093,7 +899,7 @@ onBeforeUnmount(() => {
             :disabled="
               pagination.page >= pagination.totalPages || connectionsLoading || refreshingAll
             "
-            class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+            class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
             aria-label="Next accounts page"
             @click="page = Math.min(pagination.totalPages, page + 1)"
           >
@@ -1104,7 +910,7 @@ onBeforeUnmount(() => {
             :disabled="
               pagination.page >= pagination.totalPages || connectionsLoading || refreshingAll
             "
-            class="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+            class="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
             @click="page = pagination.totalPages"
           >
             Last Page
@@ -1113,28 +919,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <ConfirmModal
-      :is-open="Boolean(resetConfirmState)"
-      title="Reset Codex limit?"
-      :message="`Use 1 Codex reset credit for ${getConnectionLabel((resetConfirmState?.connection || {}) as Connection) || 'this account'}. This cannot be undone. Remaining credits: ${resetConfirmState?.resetCreditCount ?? 0}.`"
-      confirm-text="Reset limit"
-      cancel-text="Cancel"
-      variant="danger"
-      :loading="Boolean(resettingLimitId)"
-      @close="
-        () => {
-          if (!resettingLimitId) resetConfirmState = null;
-        }
-      "
-      @confirm="
-        async () => {
-          const connection = resetConfirmState?.connection;
-          if (!connection) return;
-          await handleResetCodexLimit(connection.id, connection.provider ?? '');
-          resetConfirmState = null;
-        }
-      "
-    />
 
     <Modal v-if="resetCreditsState" is-open title="Codex reset credit expiry" size="full" @close="closeCredits">
       <p class="mb-3 wrap-anywhere text-xs text-text-muted">
@@ -1190,8 +974,8 @@ onBeforeUnmount(() => {
                   </span>
                 </td>
                 <td class="px-3 py-2 text-text-muted">{{ formatCreditDate(credit.grantedAt) }}</td>
-                <td class="px-3 py-2 text-text-primary">{{ formatCreditDate(credit.expiresAt) }}</td>
-                <td class="px-3 py-2 font-medium text-text-primary">
+                <td class="px-3 py-2 text-text-main">{{ formatCreditDate(credit.expiresAt) }}</td>
+                <td class="px-3 py-2 font-medium text-text-main">
                   {{ formatTimeRemaining(credit.expiresAt) }}
                 </td>
               </tr>

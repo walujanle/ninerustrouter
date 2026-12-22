@@ -1,25 +1,26 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { APP_CONFIG } from "@/constants/config";
+import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
 import { get, patch, post } from "@/utils/api";
 import { cn } from "@/utils/cn";
+import { logOut, stopServer } from "@/utils/session";
 
 type Status = { type: string; message: string };
 
 const THEME_OPTIONS: Array<"light" | "dark" | "system"> = ["light", "dark", "system"];
 
 const themeStore = useThemeStore();
-const shutdownOpen = ref(false);
-const isShuttingDown = ref(false);
-const settings = ref<Record<string, any>>({ fallbackStrategy: "fill-first" });
+const settingsStore = useSettingsStore();
+const settings = computed<Record<string, any>>(() => settingsStore.settings ?? {});
 const loading = ref(true);
+const saving = ref(false);
 const passwords = ref({ current: "", new: "", confirm: "" });
 const passStatus = ref<Status>({ type: "", message: "" });
 const passLoading = ref(false);
@@ -33,12 +34,12 @@ const exportSelection = ref<string[]>([]);
 const pendingImportRef = ref<File | null>(null);
 const importFileRef = ref<HTMLInputElement | null>(null);
 const proxyForm = ref({
-	outboundProxyEnabled: false,
 	outboundProxyUrl: "",
 	outboundNoProxy: "",
 });
 const proxyStatus = ref<Status>({ type: "", message: "" });
 const proxyLoading = ref(false);
+const busy = computed(() => loading.value || saving.value || !settingsStore.settings);
 const proxyTestLoading = ref(false);
 
 const canConfirmBackup = computed(() =>
@@ -67,254 +68,94 @@ onMounted(() => {
 	reloadSettings();
 });
 
-async function updateOutboundProxy(e: Event): Promise<void> {
-	e.preventDefault();
-	if (settings.value.outboundProxyEnabled !== true) return;
+/** Settings whose errors belong next to their form rather than in a toast. */
+async function saveProxy(changes: Record<string, unknown>, done: string): Promise<void> {
 	proxyLoading.value = true;
 	proxyStatus.value = { type: "", message: "" };
-
 	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				outboundProxyUrl: proxyForm.value.outboundProxyUrl,
-				outboundNoProxy: proxyForm.value.outboundNoProxy,
-			}),
-		});
-
-		const data = await res.json();
-		if (res.ok) {
-			settings.value = { ...settings.value, ...data };
-			proxyStatus.value = { type: "success", message: "Proxy settings applied" };
-		} else {
-			proxyStatus.value = { type: "error", message: data.error || "Failed to update proxy settings" };
-		}
-	} catch {
-		proxyStatus.value = { type: "error", message: "An error occurred" };
+		const updated = await patch("/api/settings", changes) as Record<string, any>;
+		settingsStore.merge(updated);
+		proxyStatus.value = { type: "success", message: done };
+	} catch (error) {
+		proxyStatus.value = { type: "error", message: (error as Error).message };
 	} finally {
 		proxyLoading.value = false;
 	}
 }
 
 async function testOutboundProxy(): Promise<void> {
-	if (settings.value.outboundProxyEnabled !== true) return;
-
-	const proxyUrl = (proxyForm.value.outboundProxyUrl || "").trim();
+	const proxyUrl = proxyForm.value.outboundProxyUrl.trim();
 	if (!proxyUrl) {
-		proxyStatus.value = { type: "error", message: "Please enter a Proxy URL to test" };
+		proxyStatus.value = { type: "error", message: "Enter a proxy URL to test." };
 		return;
 	}
 
 	proxyTestLoading.value = true;
 	proxyStatus.value = { type: "", message: "" };
-
 	try {
-		const res = await fetch("/api/settings/proxy-test", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ proxyUrl }),
-		});
-
-		const data = await res.json();
-		if (res.ok && data?.ok) {
-			proxyStatus.value = {
-				type: "success",
-				message: `Proxy test OK (${data.status}) in ${data.elapsedMs}ms`,
-			};
-		} else {
-			proxyStatus.value = {
-				type: "error",
-				message: data?.error || "Proxy test failed",
-			};
-		}
-	} catch {
-		proxyStatus.value = { type: "error", message: "An error occurred" };
+		const result = await post("/api/settings/proxy-test", { proxyUrl }) as Record<string, any>;
+		if (!result.ok) throw new Error(result.error || "The proxy test failed.");
+		proxyStatus.value = {
+			type: "success",
+			message: `The proxy works: status ${result.status} in ${result.elapsedMs} ms.`,
+		};
+	} catch (error) {
+		proxyStatus.value = { type: "error", message: (error as Error).message };
 	} finally {
 		proxyTestLoading.value = false;
 	}
 }
 
-async function updateOutboundProxyEnabled(outboundProxyEnabled: boolean): Promise<void> {
-	proxyLoading.value = true;
-	proxyStatus.value = { type: "", message: "" };
-
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ outboundProxyEnabled }),
-		});
-
-		const data = await res.json();
-		if (res.ok) {
-			settings.value = { ...settings.value, ...data };
-			proxyForm.value = {
-				...proxyForm.value,
-				outboundProxyEnabled: data?.outboundProxyEnabled === true,
-			};
-			proxyStatus.value = {
-				type: "success",
-				message: outboundProxyEnabled ? "Proxy enabled" : "Proxy disabled",
-			};
-		} else {
-			proxyStatus.value = { type: "error", message: data.error || "Failed to update proxy settings" };
-		}
-	} catch {
-		proxyStatus.value = { type: "error", message: "An error occurred" };
-	} finally {
-		proxyLoading.value = false;
-	}
-}
-
-async function handlePasswordChange(e: Event): Promise<void> {
-	e.preventDefault();
+async function handlePasswordChange(): Promise<void> {
 	if (passwords.value.new !== passwords.value.confirm) {
-		passStatus.value = { type: "error", message: "Passwords do not match" };
+		passStatus.value = { type: "error", message: "The passwords do not match." };
 		return;
 	}
 
 	passLoading.value = true;
 	passStatus.value = { type: "", message: "" };
-
 	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				currentPassword: passwords.value.current,
-				newPassword: passwords.value.new,
-			}),
+		await patch("/api/settings", {
+			currentPassword: passwords.value.current,
+			newPassword: passwords.value.new,
 		});
-
-		const data = await res.json();
-
-		if (res.ok) {
-			settings.value.hasPassword = true;
-			passStatus.value = { type: "success", message: "Password updated." };
-			passwords.value = { current: "", new: "", confirm: "" };
-		} else {
-			passStatus.value = { type: "error", message: data.error || "Failed to update password" };
-		}
-	} catch {
-		passStatus.value = { type: "error", message: "An error occurred" };
+		settingsStore.merge({ hasPassword: true });
+		passStatus.value = { type: "success", message: "Password updated." };
+		passwords.value = { current: "", new: "", confirm: "" };
+	} catch (error) {
+		passStatus.value = { type: "error", message: (error as Error).message };
 	} finally {
 		passLoading.value = false;
 	}
 }
 
-async function updateFallbackStrategy(strategy: string): Promise<void> {
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ fallbackStrategy: strategy }),
-		});
-		if (res.ok) {
-			settings.value = { ...settings.value, fallbackStrategy: strategy };
-		}
-	} catch (err) {
-		console.error("Failed to update settings:", err);
-	}
+async function save(changes: Record<string, unknown>): Promise<void> {
+	saving.value = true;
+	await settingsStore.patchSettings(changes);
+	saving.value = false;
 }
 
-async function updateComboStrategy(strategy: string): Promise<void> {
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ comboStrategy: strategy }),
-		});
-		if (res.ok) {
-			settings.value = { ...settings.value, comboStrategy: strategy };
-		}
-	} catch (err) {
-		console.error("Failed to update combo strategy:", err);
-	}
-}
-
-async function updateStickyLimit(limit: string): Promise<void> {
-	const numLimit = Number.parseInt(limit, 10);
-	if (Number.isNaN(numLimit) || numLimit < 1) return;
-
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ stickyRoundRobinLimit: numLimit }),
-		});
-		if (res.ok) {
-			settings.value = { ...settings.value, stickyRoundRobinLimit: numLimit };
-		}
-	} catch (err) {
-		console.error("Failed to update sticky limit:", err);
-	}
-}
-
-async function updateComboStickyLimit(limit: string): Promise<void> {
-	const numLimit = Number.parseInt(limit, 10);
-	if (Number.isNaN(numLimit) || numLimit < 1) return;
-
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ comboStickyRoundRobinLimit: numLimit }),
-		});
-		if (res.ok) {
-			settings.value = { ...settings.value, comboStickyRoundRobinLimit: numLimit };
-		}
-	} catch (err) {
-		console.error("Failed to update combo sticky limit:", err);
-	}
-}
-
-async function updateRequireLogin(requireLogin: boolean): Promise<void> {
-	loading.value = true;
-	settingsError.value = "";
-	try {
-		await patch("/api/settings", { requireLogin }, { signal });
-		settings.value.requireLogin = requireLogin;
-	} catch {
-		if (!signal.aborted) settingsError.value = "Could not update the login requirement.";
-	} finally {
-		loading.value = false;
-	}
-}
-
-async function updateAutoUpdateCheck(autoUpdateCheck: boolean): Promise<void> {
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ autoUpdateCheck }),
-		});
-		if (res.ok) {
-			settings.value = { ...settings.value, autoUpdateCheck };
-		}
-	} catch (err) {
-		console.error("Failed to update auto update check:", err);
-	}
+/** Save a whole number of at least 1, or put the stored value back. */
+async function saveLimit(field: string, fallback: number, event: Event): Promise<void> {
+	const input = event.target as HTMLInputElement;
+	const limit = Number(input.value);
+	if (Number.isInteger(limit) && limit >= 1) await save({ [field]: limit });
+	input.value = String(settings.value[field] || fallback);
 }
 
 async function reloadSettings(): Promise<void> {
 	loading.value = true;
 	settingsError.value = "";
-	try {
-		const data = await get("/api/settings", { signal }) as Record<string, any>;
-		if (signal.aborted) return;
-		if (!data || typeof data.hasPassword !== "boolean") throw new Error();
-		settings.value = { ...data, requireLogin: data.requireLogin !== false };
-		proxyForm.value = {
-			outboundProxyEnabled: data.outboundProxyEnabled === true,
-			outboundProxyUrl: data.outboundProxyUrl || "",
-			outboundNoProxy: data.outboundNoProxy || "",
-		};
-	} catch {
-		if (!signal.aborted) settingsError.value = "Could not load settings.";
-	} finally {
-		loading.value = false;
+	const data = await settingsStore.fetchSettings({ force: true });
+	loading.value = false;
+	if (!data) {
+		settingsError.value = "Could not load settings.";
+		return;
 	}
+	proxyForm.value = {
+		outboundProxyUrl: data.outboundProxyUrl || "",
+		outboundNoProxy: data.outboundNoProxy || "",
+	};
 }
 
 async function loadExportableProviders(): Promise<void> {
@@ -441,27 +282,6 @@ function cancelBackup() {
 	pendingImportRef.value = null;
 }
 
-async function handleShutdown(): Promise<void> {
-	isShuttingDown.value = true;
-	try {
-		await fetch("/api/version/shutdown", { method: "POST" });
-	} catch {
-		// Expected to fail as server shuts down; ignore error
-	}
-	isShuttingDown.value = false;
-	shutdownOpen.value = false;
-}
-
-async function handleLogout(): Promise<void> {
-	try {
-		const res = await fetch("/api/auth/logout", { method: "POST" });
-		if (res.ok) {
-			window.location.assign("/login");
-		}
-	} catch (err) {
-		console.error("Failed to logout:", err);
-	}
-}
 </script>
 
 <template>
@@ -573,9 +393,9 @@ async function handleLogout(): Promise<void> {
               </p>
             </div>
             <Toggle aria-label="Require local login"
-              :model-value="settings.requireLogin === true"
-              :disabled="loading"
-              @update:model-value="updateRequireLogin(!(settings.requireLogin === true))"
+              :model-value="settings.requireLogin !== false"
+              :disabled="busy"
+              @update:model-value="save({ requireLogin: $event })"
             />
           </div>
           <form
@@ -647,13 +467,13 @@ async function handleLogout(): Promise<void> {
             <div class="flex-1 min-w-0">
               <p class="font-medium text-sm sm:text-base">Round Robin</p>
               <p class="text-xs sm:text-sm text-text-muted">
-                Cycle through accounts to distribute load
+                Rotate between accounts. When off, accounts are used in priority order.
               </p>
             </div>
             <Toggle aria-label="Round-robin account selection"
               :model-value="settings.fallbackStrategy === 'round-robin'"
-              :disabled="loading"
-              @update:model-value="updateFallbackStrategy(settings.fallbackStrategy === 'round-robin' ? 'fill-first' : 'round-robin')"
+              :disabled="busy"
+              @update:model-value="save({ fallbackStrategy: $event ? 'round-robin' : 'fill-first' })"
             />
           </div>
 
@@ -673,9 +493,10 @@ async function handleLogout(): Promise<void> {
               min="1"
               max="10"
               :model-value="settings.stickyRoundRobinLimit || 3"
-              :disabled="loading"
+              :disabled="busy"
               class-name="w-16 sm:w-20 text-center shrink-0"
-              @update:model-value="updateStickyLimit($event)"
+              aria-label="Sticky limit"
+              @change="saveLimit('stickyRoundRobinLimit', 3, $event)"
             />
           </div>
 
@@ -684,13 +505,13 @@ async function handleLogout(): Promise<void> {
             <div class="flex-1 min-w-0">
               <p class="font-medium text-sm sm:text-base">Combo Round Robin</p>
               <p class="text-xs sm:text-sm text-text-muted">
-                Cycle through providers in combos instead of always starting with first
+                Rotate between the models of a combo. When off, a combo starts with its first model.
               </p>
             </div>
             <Toggle aria-label="Round-robin combo selection"
               :model-value="settings.comboStrategy === 'round-robin'"
-              :disabled="loading"
-              @update:model-value="updateComboStrategy(settings.comboStrategy === 'round-robin' ? 'fallback' : 'round-robin')"
+              :disabled="busy"
+              @update:model-value="save({ comboStrategy: $event ? 'round-robin' : 'fallback' })"
             />
           </div>
 
@@ -710,19 +531,12 @@ async function handleLogout(): Promise<void> {
               min="1"
               max="100"
               :model-value="settings.comboStickyRoundRobinLimit || 1"
-              :disabled="loading"
+              :disabled="busy"
               class-name="w-20 text-center"
-              @update:model-value="updateComboStickyLimit($event)"
+              aria-label="Combo sticky limit"
+              @change="saveLimit('comboStickyRoundRobinLimit', 1, $event)"
             />
           </div>
-
-          <p class="text-xs text-text-muted italic pt-2 border-t border-border/50">
-            {{ settings.fallbackStrategy === "round-robin"
-              ? `Currently distributing requests across all available accounts with ${settings.stickyRoundRobinLimit || 3} calls per account.`
-              : "Currently using accounts in priority order (Fill First)." }}{{ settings.comboStrategy === "round-robin"
-              ? ` Combos rotate after ${settings.comboStickyRoundRobinLimit || 1} call${(settings.comboStickyRoundRobinLimit || 1) === 1 ? "" : "s"} per model.`
-              : " Combos always start with their first model." }}
-          </p>
         </div>
       </Card>
 
@@ -739,29 +553,29 @@ async function handleLogout(): Promise<void> {
           <div class="flex items-start sm:items-center justify-between gap-4">
             <div class="flex-1 min-w-0">
               <p class="font-medium text-sm sm:text-base">Outbound Proxy</p>
-              <p class="text-xs sm:text-sm text-text-muted">Enable proxy for OAuth + provider outbound requests.</p>
+              <p class="text-xs sm:text-sm text-text-muted">Send OAuth and provider requests through a proxy.</p>
             </div>
             <Toggle aria-label="Outbound proxy"
               :model-value="settings.outboundProxyEnabled === true"
-              :disabled="loading || proxyLoading"
-              @update:model-value="updateOutboundProxyEnabled(!(settings.outboundProxyEnabled === true))"
+              :disabled="busy || proxyLoading"
+              @update:model-value="saveProxy({ outboundProxyEnabled: $event }, $event ? 'Proxy enabled.' : 'Proxy disabled.')"
             />
           </div>
 
           <form
             v-if="settings.outboundProxyEnabled === true"
             class="flex flex-col gap-4 pt-2 border-t border-border/50"
-            @submit.prevent="updateOutboundProxy"
+            @submit.prevent="saveProxy(proxyForm, 'Proxy settings saved.')"
           >
             <div class="flex flex-col gap-2">
               <Input
                 label="Proxy URL"
                 placeholder="http://127.0.0.1:7897"
                 :model-value="proxyForm.outboundProxyUrl"
-                :disabled="loading || proxyLoading"
+                :disabled="busy || proxyLoading"
                 @update:model-value="proxyForm = { ...proxyForm, outboundProxyUrl: $event }"
               />
-              <p class="text-xs sm:text-sm text-text-muted">Leave empty to inherit existing env proxy (if any).</p>
+              <p class="text-xs sm:text-sm text-text-muted">Leave empty to use the proxy from the environment, if one is set.</p>
             </div>
 
             <div class="flex flex-col gap-2 pt-2 border-t border-border/50">
@@ -769,10 +583,10 @@ async function handleLogout(): Promise<void> {
                 label="No Proxy"
                 placeholder="localhost,127.0.0.1"
                 :model-value="proxyForm.outboundNoProxy"
-                :disabled="loading || proxyLoading"
+                :disabled="busy || proxyLoading"
                 @update:model-value="proxyForm = { ...proxyForm, outboundNoProxy: $event }"
               />
-              <p class="text-xs sm:text-sm text-text-muted">Comma-separated hostnames/domains to bypass the proxy.</p>
+              <p class="text-xs sm:text-sm text-text-muted">Comma-separated hosts that skip the proxy.</p>
             </div>
 
             <div class="pt-2 border-t border-border/50 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -780,7 +594,7 @@ async function handleLogout(): Promise<void> {
                 type="button"
                 variant="secondary"
                 :loading="proxyTestLoading"
-                :disabled="loading || proxyLoading"
+                :disabled="busy || proxyLoading"
                 class-name="w-full sm:w-auto"
                 @click="testOutboundProxy"
               >
@@ -793,7 +607,7 @@ async function handleLogout(): Promise<void> {
           </form>
 
           <p
-            v-if="proxyStatus.message"
+            v-if="proxyStatus.message" role="status"
             :class="['text-xs sm:text-sm pt-2 border-t border-border/50', proxyStatus.type === 'error' ? 'text-red-500' : 'text-green-500']"
           >
             {{ proxyStatus.message }}
@@ -814,13 +628,13 @@ async function handleLogout(): Promise<void> {
             <div class="flex-1 min-w-0">
               <p class="font-medium text-sm sm:text-base">Automatically check for updates</p>
               <p class="text-xs sm:text-sm text-text-muted">
-                Checks the GitHub release once a day and at startup. When OFF, no network check runs.
+                Checks the GitHub release once a day and at startup. When off, no check runs.
               </p>
             </div>
             <Toggle aria-label="Check for updates automatically"
               :model-value="settings.autoUpdateCheck === true"
-              :disabled="loading"
-              @update:model-value="updateAutoUpdateCheck(!(settings.autoUpdateCheck === true))"
+              :disabled="busy"
+              @update:model-value="save({ autoUpdateCheck: $event })"
             />
           </div>
           <div class="text-xs sm:text-sm text-text-muted pt-4 border-t border-border/50 flex flex-col gap-1">
@@ -848,17 +662,17 @@ async function handleLogout(): Promise<void> {
           full-width
           icon="power_settings_new"
           class-name="text-red-500 border-red-200 hover:bg-red-50 hover:border-red-300"
-          @click="shutdownOpen = true"
+          @click="stopServer"
         >
-          Shutdown
+          Stop the server
         </Button>
         <Button
           variant="outline"
           full-width
           icon="logout"
-          @click="handleLogout"
+          @click="logOut"
         >
-          Logout
+          Log out
         </Button>
       </div>
 
@@ -868,17 +682,6 @@ async function handleLogout(): Promise<void> {
       </div>
     </div>
 
-    <ConfirmModal
-      :is-open="shutdownOpen"
-      title="Close Proxy"
-      message="Are you sure you want to close the proxy server?"
-      confirm-text="Close"
-      cancel-text="Cancel"
-      variant="danger"
-      :loading="isShuttingDown"
-      @close="shutdownOpen = false"
-      @confirm="handleShutdown"
-    />
 
     <Modal
       :is-open="dbAuth.open"

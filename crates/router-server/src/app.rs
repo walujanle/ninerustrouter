@@ -24,9 +24,12 @@ use crate::routes::{
 };
 use crate::state::AppState;
 
-/// Largest decompressed request body the JSON extractors accept. Well above a
-/// long conversation, well below a memory DoS.
+/// Largest decompressed request body a dashboard route accepts.
 const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// The same limit for the LLM API, whose requests carry images and documents as
+/// base64. The guard has already admitted the caller by the time it is read.
+const MAX_LLM_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// The LLM API routes under one prefix. Mounted at `/v1`, `/v1/v1` and
 /// `/api/v1`; both `/v1/*` and `/v1/v1/*` reach the same handlers.
@@ -270,14 +273,18 @@ pub fn router(state: AppState) -> Router {
         // Claude Code appends `/v1/messages` to whatever it is given, so it
         // always requests `/v1/v1/messages`. Without the alias that 404s and
         // the CLI reports the model as unavailable.
-        .merge(llm_api("/v1"))
-        .merge(llm_api("/v1/v1"))
-        .merge(llm_api("/api/v1"))
-        .route("/v1beta/models", get(v1::gemini_models))
-        .route("/v1beta/models/{*path}", post(v1::gemini_generate))
-        .route("/codex/{*rest}", post(v1::codex))
-        .route("/responses", post(v1::responses))
-        .route("/systemone", post(v1::systemone))
+        .merge(
+            Router::new()
+                .merge(llm_api("/v1"))
+                .merge(llm_api("/v1/v1"))
+                .merge(llm_api("/api/v1"))
+                .route("/v1beta/models", get(v1::gemini_models))
+                .route("/v1beta/models/{*path}", post(v1::gemini_generate))
+                .route("/codex/{*rest}", post(v1::responses))
+                .route("/responses", post(v1::responses))
+                .route("/systemone", post(v1::systemone))
+                .layer(DefaultBodyLimit::max(MAX_LLM_BODY_BYTES)),
+        )
         // Everything else is the embedded dashboard. The guard runs first, so
         // `/dashboard` and `/` still resolve to their redirects before this.
         .fallback(crate::static_assets::serve)
@@ -287,8 +294,7 @@ pub fn router(state: AppState) -> Router {
         ))
         .layer(CatchPanicLayer::new())
         // The limit applies to the decompressed stream, so it sits inside the
-        // decompression layer. `DefaultBodyLimit`'s 2 MB default is too small
-        // for a long conversation pasted into the dashboard.
+        // decompression layer. The LLM routes raise it for themselves.
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(CompressionLayer::new())
         // `pass_through_unaccepted` keeps a client that sends an encoding we do
@@ -429,6 +435,125 @@ mod tests {
                 "prefix {prefix} did not reach the handler"
             );
         }
+    }
+
+    /// A state over a migrated scratch database.
+    fn state_for(label: &str) -> AppState {
+        let paths = scratch_paths_for(label);
+        let db = Db::open(&paths.data_file, 1).expect("open scratch db");
+        db.with_conn(router_db::migrations::ensure_schema)
+            .expect("create schema");
+        AppState::new(db, paths).expect("build app state")
+    }
+
+    /// Send one request from loopback and read the JSON reply.
+    async fn send(
+        state: &AppState,
+        method: &str,
+        uri: &str,
+        key: Option<&str>,
+        body: impl Into<axum::body::Body>,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        use tower::ServiceExt;
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .extension(axum::extract::ConnectInfo(peer));
+        request = match key {
+            Some(key) => request.header("authorization", format!("Bearer {key}")),
+            None => request.header("x-9r-cli-token", state.cli_token()),
+        };
+        let response = router(state.clone())
+            .oneshot(request.body(body.into()).unwrap())
+            .await
+            .expect("router answers");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn a_restricted_key_cannot_call_an_unlisted_combo() {
+        let state = state_for("key-access");
+        for name in ["open", "closed"] {
+            let combo = format!(r#"{{"name":"{name}","models":["codex/gpt-5"]}}"#);
+            let (status, _) = send(&state, "POST", "/api/combos", None, combo).await;
+            assert_eq!(status, 201);
+        }
+        let (_, key) = send(&state, "POST", "/api/keys", None, r#"{"name":"ci"}"#).await;
+        let path = format!("/api/keys/{}", key["id"].as_str().unwrap());
+        let secret = key["key"].as_str();
+        let access = r#"{"access":{"restricted":true,"allow":["open","cx/gpt-5"]}}"#;
+        assert_eq!(send(&state, "PUT", &path, None, access).await.0, 200);
+
+        let chat = |model: &str| format!(r#"{{"model":"{model}","messages":[]}}"#);
+        let uri = "/v1/chat/completions";
+        // Both routes reach the pipeline, which then finds no account.
+        for model in ["open", "codex/gpt-5"] {
+            let (status, _) = send(&state, "POST", uri, secret, chat(model)).await;
+            assert_ne!(status, 403, "{model}");
+        }
+        for model in ["closed", "codex/gpt-5-mini"] {
+            let (status, _) = send(&state, "POST", uri, secret, chat(model)).await;
+            assert_eq!(status, 403, "{model}");
+        }
+        // A key in the query string is the same key.
+        let uri = format!("/v1/embeddings?key={}", secret.unwrap());
+        let body = r#"{"model":"openai/text-embedding-3-small","input":"x"}"#;
+        assert_eq!(send(&state, "POST", &uri, None, body).await.0, 403);
+    }
+
+    #[tokio::test]
+    async fn an_expired_key_is_refused_with_a_reason() {
+        let state = state_for("key-expiry");
+        let body = r#"{"name":"old","expiresAt":"2020-01-01T00:00:00Z"}"#;
+        let (_, key) = send(&state, "POST", "/api/keys", None, body).await;
+        let chat = r#"{"model":"codex/gpt-5","messages":[]}"#;
+        let (status, reply) = send(
+            &state,
+            "POST",
+            "/v1/chat/completions",
+            key["key"].as_str(),
+            chat,
+        )
+        .await;
+        assert_eq!(status, 401);
+        assert_eq!(reply["error"]["code"], "key_expired");
+    }
+
+    #[tokio::test]
+    async fn only_the_llm_api_takes_a_large_body() {
+        let state = state_for("body-limit");
+        let text = "x".repeat(MAX_REQUEST_BODY_BYTES + 1);
+        let body = format!(r#"{{"messages":[{{"role":"user","content":"{text}"}}]}}"#);
+        let uri = "/v1/messages/count_tokens";
+        assert_eq!(send(&state, "POST", uri, None, body.clone()).await.0, 200);
+        assert_eq!(send(&state, "POST", "/api/combos", None, body).await.0, 413);
+
+        let (status, reply) = send(
+            &state,
+            "POST",
+            uri,
+            None,
+            vec![b' '; MAX_LLM_BODY_BYTES + 1],
+        )
+        .await;
+        assert_eq!(status, 413);
+        assert!(reply["error"]["message"].is_string());
+    }
+
+    #[tokio::test]
+    async fn an_ollama_error_keeps_its_status() {
+        let state = state_for("ollama-error");
+        let body = r#"{"model":"codex/gpt-5","messages":[]}"#;
+        let (status, reply) = send(&state, "POST", "/v1/api/chat", None, body).await;
+        assert!(status.is_client_error() || status.is_server_error());
+        assert!(reply["error"].is_string(), "{reply}");
     }
 
     /// A combo that lists itself must be rejected at save time, so the cycle

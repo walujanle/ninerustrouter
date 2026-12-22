@@ -38,12 +38,13 @@ use crate::services::capacity_adapter::{
     get_active_adapter_strategy, strip_for_adapter_model,
 };
 use crate::services::combo::{
-    ComboAttempt, ComboOutcome, ComboQueue, ComboSeat, FusionOutcome, FusionTuning,
+    ComboAttempt, ComboOutcome, ComboQueue, ComboSeat, FusionOutcome, FusionTuning, combo_strategy,
     detect_required_capabilities, get_rotated_models, handle_fusion_chat, is_zero_content_response,
     run_combo_queue,
 };
 use crate::services::model::{ModelInfo, get_combo_models, get_model_info};
 use crate::services::token_refresh::{check_and_refresh_token, update_provider_credentials};
+use crate::services::usage_record::record_usage;
 use crate::translator::concerns::primitives::js_truthy;
 use crate::translator::formats::detect_format_by_endpoint;
 use crate::utils::bypass_handler::handle_bypass_request;
@@ -92,6 +93,26 @@ pub struct ChatRequest<'a> {
     /// The path the client posted to, for endpoint-based format detection.
     pub endpoint: Option<&'a str>,
     pub api_key: Option<String>,
+    /// For a restricted key, the `provider/model` pairs (lower-cased) it may
+    /// call. The requested target is already checked; this only keeps the
+    /// capacity adapter from adding models the key does not cover.
+    pub allowed_models: Option<Arc<HashSet<String>>>,
+}
+
+/// The model name routing uses: the requested one without its context marker
+/// (`[1m]`), unless the registry lists that exact variant.
+pub fn routed_model_name(requested: &str) -> &str {
+    let listed = requested.split_once('/').is_some_and(|(provider, model)| {
+        crate::providers::registry::registry()
+            .models_for(provider)
+            .iter()
+            .any(|entry| entry.id == model)
+    });
+    if listed {
+        requested
+    } else {
+        strip_model_context_marker(requested).model
+    }
 }
 
 fn configured_capabilities(
@@ -135,23 +156,9 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
     let api_key = request.api_key;
     let log: Arc<dyn ChatLog> = Arc::new(TracingChatLog);
 
-    let stripped =
-        strip_model_context_marker(body.get("model").and_then(Value::as_str).unwrap_or(""));
-    let original = body["model"].as_str().unwrap_or("");
-    let keep_explicit_variant = original.split_once('/').is_some_and(|(provider, model)| {
-        crate::providers::registry::registry()
-            .models_for(provider)
-            .iter()
-            .any(|entry| entry.id == model)
-    });
-    let model_str = if keep_explicit_variant {
-        original
-    } else {
-        stripped.model
-    }
-    .to_string();
-    if stripped.context_marker.is_some()
-        && !keep_explicit_variant
+    let requested = body["model"].as_str().unwrap_or("");
+    let model_str = routed_model_name(requested).to_string();
+    if model_str != requested
         && let Some(obj) = body.as_object_mut()
     {
         obj.insert("model".into(), json!(model_str));
@@ -218,6 +225,7 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
         api_key,
         chain: ComboChain::new(),
         config,
+        allowed_models: request.allowed_models,
     };
     if let Some(members) = combo_members(&route.config, &model_str) {
         return chat_combo(route, body, model_str, members, false).await.0;
@@ -226,13 +234,7 @@ pub async fn handle_chat(db: &Db, request: ChatRequest<'_>) -> ChatResult {
     // The target may still lack a modality the request needs, in which case a
     // capacity-adapter model goes first.
     let required = detect_required_capabilities(&body);
-    let (solo, tiers) = plan_models(
-        &route.config,
-        std::slice::from_ref(&model_str),
-        &required,
-        &[],
-        &[],
-    );
+    let (solo, tiers) = plan_models(&route, std::slice::from_ref(&model_str), &required, &[]);
     if solo.len() > 1 {
         let strategy = get_active_adapter_strategy(&required, &route.config.settings);
         let mut rotated = get_rotated_models(&solo, Some(&model_str), strategy, 1);
@@ -259,6 +261,7 @@ struct Route {
     api_key: Option<String>,
     chain: ComboChain,
     config: Arc<router_db::config_cache::ConfigSnapshot>,
+    allowed_models: Option<Arc<HashSet<String>>>,
 }
 
 /// What a queued seat needs from the combo it was planned in.
@@ -287,18 +290,25 @@ fn combo_members(
 /// fits, and each model's tier alongside. Tiers are empty when the request needs
 /// nothing special.
 fn plan_models(
-    config: &router_db::config_cache::ConfigSnapshot,
+    route: &Route,
     members: &[String],
     required: &HashSet<String>,
     combos: &[Value],
-    chain: &[String],
 ) -> (Vec<String>, HashMap<String, CapabilityTier>) {
     if required.is_empty() {
         return (members.to_vec(), HashMap::new());
     }
+    let config = &route.config;
     let capabilities = |target: &str| request_capabilities(config, target);
-    let mut ranker = CapabilityRanker::new(required, combos, chain, &capabilities);
-    let models = augment_models_with_capacity_adapter(members, &config.settings, &mut ranker);
+    let mut ranker = CapabilityRanker::new(required, combos, &route.chain, &capabilities);
+    let mut models = augment_models_with_capacity_adapter(members, &config.settings, &mut ranker);
+    if let Some(allowed) = &route.allowed_models {
+        models.retain(|m| {
+            let info = get_model_info(m, Some(&config.aliases), |_| None, &config.nodes);
+            members.contains(m)
+                || allowed.contains(&format!("{}/{}", info.provider, info.model).to_lowercase())
+        });
+    }
     let tiers = models.iter().map(|m| (m.clone(), ranker.tier(m))).collect();
     (models, tiers)
 }
@@ -337,8 +347,7 @@ fn chat_combo<'a>(
         let config = Arc::clone(&route.config);
         let settings = &config.settings;
         let required = detect_required_capabilities(&body);
-        let (models, tiers) =
-            plan_models(&config, &reachable, &required, &config.combos, &route.chain);
+        let (models, tiers) = plan_models(&route, &reachable, &required, &config.combos);
         let strategy = combo_strategy(settings, &name);
 
         if strategy == "fusion" {
@@ -853,40 +862,13 @@ fn parse_fusion_tuning(value: &Value) -> Option<FusionTuning> {
     Some(tuning)
 }
 
-/// `settings.comboStrategies[name].fallbackStrategy || settings.comboStrategy
-/// || "fallback"`.
-fn combo_strategy<'a>(settings: &'a Value, name: &str) -> &'a str {
-    settings
-        .get("comboStrategies")
-        .and_then(|c| c.get(name))
-        .and_then(|c| c.get("fallbackStrategy"))
-        .and_then(Value::as_str)
-        .or_else(|| settings.get("comboStrategy").and_then(Value::as_str))
-        .unwrap_or("fallback")
-}
-
-/// `saveRequestUsage(entry)`. The callback is synchronous, so the write blocks
-/// the caller; it is one short `BEGIN IMMEDIATE` on an idle connection.
-/// ponytail: sync write inside the stream-complete callback; move to
-/// `spawn_blocking` if a slow disk ever shows up in a profile.
+/// The callback is synchronous, so the write blocks the caller; it is one short
+/// `BEGIN IMMEDIATE` on an idle connection.
 fn build_save_usage(db: &Db) -> SaveUsageFn {
     let db = db.clone();
     Arc::new(move |row: Value| {
-        let cost = |provider: Option<&str>, model: Option<&str>, tokens: &Value| -> f64 {
-            crate::catalog::get_pricing_for_model(provider, model.unwrap_or(""))
-                .map(|pricing| crate::catalog::calculate_cost_from_tokens(tokens, pricing))
-                .unwrap_or(0.0)
-        };
-        // `Db::write` retries, so its closure is `Fn`: clone the row per attempt
-        // rather than mutating captured state.
-        match db.write(|tx| {
-            let mut row = row.clone();
-            router_db::repos::usage::save_request_usage(tx, &mut row, &cost)
-        }) {
-            // `saveRequestUsage` fires `update` only when a new row landed.
-            Ok(true) => crate::services::stats_emitter::emit_update(),
-            Ok(false) => {}
-            Err(error) => tracing::warn!("usage write failed: {error}"),
+        if let Err(error) = record_usage(&db, &row) {
+            tracing::warn!("usage write failed: {error}");
         }
     })
 }

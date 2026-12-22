@@ -8,7 +8,8 @@
 //!   which are **local time**, not UTC. Getting this wrong shifts every
 //!   aggregated day by the host's offset.
 
-use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+pub use jiff::Timestamp;
+use jiff::{ZonedDateTime, tz::TimeZone};
 
 pub fn now_iso() -> String {
     to_iso(Timestamp::now())

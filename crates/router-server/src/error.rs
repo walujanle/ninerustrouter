@@ -6,6 +6,7 @@
 //! are the contract.
 
 use axum::Json;
+use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -20,8 +21,6 @@ pub struct ApiError {
     /// Boxed so `ApiError` stays small enough that a `Result<T, ApiError>` does
     /// not trip `clippy::result_large_err` on every route that returns one.
     pub extra: Option<Box<Value>>,
-    /// Response headers, e.g. `Retry-After`.
-    pub headers: Vec<(&'static str, String)>,
 }
 
 impl ApiError {
@@ -30,7 +29,6 @@ impl ApiError {
             status,
             message: message.into(),
             extra: None,
-            headers: Vec::new(),
         }
     }
 
@@ -50,21 +48,12 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, message)
     }
 
-    pub fn too_many_requests(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::TOO_MANY_REQUESTS, message)
-    }
-
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
     }
 
     pub fn with_extra(mut self, extra: Value) -> Self {
         self.extra = Some(Box::new(extra));
-        self
-    }
-
-    pub fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self {
-        self.headers.push((name, value.into()));
         self
     }
 }
@@ -89,13 +78,25 @@ impl IntoResponse for ApiError {
                 body.insert(k, v);
             }
         }
-        let mut response = (self.status, Json(Value::Object(body))).into_response();
-        for (name, value) in self.headers {
-            if let Ok(v) = axum::http::HeaderValue::from_str(&value) {
-                response.headers_mut().insert(name, v);
+        (self.status, Json(Value::Object(body))).into_response()
+    }
+}
+
+/// A JSON request body that fails as an [`ApiError`]: 413 when it is over the
+/// size limit, 400 for anything else the client got wrong.
+pub struct JsonBody(pub Value);
+
+impl<S: Send + Sync> FromRequest<S> for JsonBody {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        match Json::from_request(request, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(ApiError::new(error.status(), "Request body is too large"))
             }
+            Err(_) => Err(ApiError::bad_request("Invalid JSON body")),
         }
-        response
     }
 }
 
@@ -118,12 +119,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extras_and_headers_survive() {
-        let response = ApiError::too_many_requests("locked")
+    async fn extras_follow_the_error() {
+        let response = ApiError::forbidden("locked")
             .with_extra(json!({ "retryAfter": 30, "resetHint": "hint" }))
-            .with_header("Retry-After", "30")
             .into_response();
-        assert_eq!(response.headers()["retry-after"], "30");
         let body = body_json(response).await;
         assert_eq!(body["error"], json!("locked"));
         assert_eq!(body["retryAfter"], json!(30));

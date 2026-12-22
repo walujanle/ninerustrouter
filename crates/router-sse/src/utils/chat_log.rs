@@ -1,8 +1,7 @@
 //! The chat pipeline's logger.
 //!
-//! A plain console logger with colored-dot tags so every line of one CLI
-//! conversation shares a tag. Here that is a `tracing` adapter, so the same
-//! correlation still shows up in the server log.
+//! Every line of one conversation carries the same short tag, so its lines can be
+//! followed through the server log.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,7 +9,9 @@ use crate::executors::executor::ExecutorLog;
 use crate::handlers::chat_core::ChatLog;
 
 /// `REQ_TAGS`.
-const REQ_TAGS: [&str; 8] = ["🟢", "🔵", "🟣", "🟡", "🟠", "🔴", "⚪", "🟤"];
+const REQ_TAGS: [&str; 8] = [
+    "[REQ1]", "[REQ2]", "[REQ3]", "[REQ4]", "[REQ5]", "[REQ6]", "[REQ7]", "[REQ8]",
+];
 
 static TAG_CURSOR: AtomicUsize = AtomicUsize::new(0);
 
@@ -71,17 +72,17 @@ fn format_time() -> String {
 pub struct TracingChatLog;
 
 impl ChatLog for TracingChatLog {
-    fn line(&self, tag: &str, symbol: &str, message: &str) {
+    fn line(&self, tag: &str, message: &str) {
         // `line()` prepends `[HH:MM:SS] `, so the Console Log page shows the
         // timestamped line.
         let time = format_time();
-        tracing::info!(target: "router_sse::chat", "[{time}] {tag} {symbol} {message}");
+        tracing::info!(target: "router_sse::chat", "[{time}] {tag} {message}");
     }
 
-    fn error_line(&self, tag: &str, symbol: &str, message: &str) {
+    fn error_line(&self, tag: &str, message: &str) {
         // `errorLine()` prepends the time too, and is never gated by LOG_LEVEL.
         let time = format_time();
-        tracing::error!(target: "router_sse::chat", "[{time}] {tag} {symbol} {message}");
+        tracing::error!(target: "router_sse::chat", "[{time}] {tag} {message}");
     }
 }
 

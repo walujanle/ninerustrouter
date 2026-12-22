@@ -96,19 +96,6 @@ pub fn should_refresh_credentials(provider: &str, credentials: &Credentials, now
     false
 }
 
-/// Whether a refresh result carries an error code that no retry can recover
-/// from.
-pub fn is_unrecoverable_refresh_error(result: &Value) -> bool {
-    let code = result.get("error").and_then(Value::as_str).unwrap_or("");
-    matches!(
-        code,
-        "unrecoverable_refresh_error"
-            | "refresh_token_reused"
-            | "invalid_request"
-            | "invalid_grant"
-    )
-}
-
 /// Classify a failed refresh into `{status, code, description, permanent}`.
 pub fn classify_oauth_refresh_error(error_text: &str, status: u16) -> Value {
     let parsed: Option<Value> = if error_text.is_empty() {
@@ -403,7 +390,7 @@ mod tests {
         };
         let merged =
             merge_refreshed_credentials("codex", &Credentials::default(), &refreshed, 0).unwrap();
-        assert!(is_unrecoverable_refresh_error(&merged));
+        assert_eq!(merged["error"], "invalid_grant");
     }
 
     #[test]

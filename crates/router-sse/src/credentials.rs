@@ -76,14 +76,6 @@ impl Credentials {
     pub fn psd_str(&self, key: &str) -> Option<&str> {
         self.provider_specific_data.get(key).and_then(Value::as_str)
     }
-
-    /// The id sessions are scoped to: connection id, else email.
-    pub fn session_scope_id(&self) -> Option<&str> {
-        self.connection_id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.email.as_deref().filter(|s| !s.is_empty()))
-    }
 }
 
 #[cfg(test)]
@@ -112,15 +104,5 @@ mod tests {
         assert_eq!(c.header("X-Claude-Code-Session-Id"), Some("s1"));
         assert_eq!(c.header("x-empty"), None);
         assert_eq!(c.header("missing"), None);
-    }
-
-    #[test]
-    fn session_scope_falls_back_to_email() {
-        let mut c = Credentials::default();
-        assert_eq!(c.session_scope_id(), None);
-        c.email = Some("a@b.c".into());
-        assert_eq!(c.session_scope_id(), Some("a@b.c"));
-        c.connection_id = Some("conn-1".into());
-        assert_eq!(c.session_scope_id(), Some("conn-1"));
     }
 }

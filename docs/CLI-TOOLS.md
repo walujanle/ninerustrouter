@@ -11,24 +11,22 @@ The terminal Quick Setup suggests `cx/gpt-6.3-astra`.
 Writes `~/.codex/config.toml` and `~/.codex/auth.json`.
 
 - TOML is edited with `toml_edit`, so unknown keys and comments survive. A parse/serialize round-trip through a plain TOML value destroys both.
-- The `Model` line is replaced in place, and the replacement must not abandon the line when a comment or a table header precedes `model =`. A `strip_prefix("model")?` that returns from the whole function on the first non-matching line silently drops the model from the generated file; find the `model =` line and edit only it.
 - Sets `model`, `model_provider = "9router"`, `[model_providers.9router]` with `name = "NineRustRouter"`, `base_url` (normalised to end in `/v1`), `wire_api = "responses"`, `http_headers.Authorization`; plus `agents.default_subagent_model`, which falls back to `model` when `subagentModel` is absent.
 - GET reports `has9Router` by looking for `model_provider = "9router"` or the `[model_providers.9router]` table.
 - DELETE removes only the 9router fields, plus `OPENAI_API_KEY` and `auth_mode` from `auth.json` (removing the file when nothing else is left in it).
 - The wire identifiers stay `9router` — `model_provider = "9router"` and the `[model_providers.9router]` table — because an already-configured Codex CLI reads them back; only the provider's display `name` is `"NineRustRouter"`. POST deletes the legacy `agents.subagent` key before writing `agents.default_subagent_model`; DELETE removes both.
 
-POST writes the API key only to `config.toml`, as a static `Authorization` header; it does not write `auth.json`. DELETE does clean `auth.json`. Both paths are as shipped. Making POST also write `auth.json` changes behaviour and needs its own changelog entry.
+POST writes the API key only to `config.toml`, as a static `Authorization` header. DELETE also cleans `auth.json`, where older versions stored the key.
 
 ## Claude Code
 
 Writes `~/.claude/settings.json` and `~/.claude.json` (`mcpServers`).
 
-- `serde_json`, plus a trailing-comma strip.
+- A trailing comma is accepted when reading. The file is written back as plain JSON.
 - Checks for the `claude` binary with `which`, falling back to a settings-file existence check.
 - The `exa` MCP entry is a single inlined constant (`https://mcp.exa.ai/mcp`); `write_claude_json_mcp` merges or removes it and leaves the rest of `~/.claude.json` alone.
-- POST merges `env` and sets `hasCompletedOnboarding`. A stored `ANTHROPIC_AUTH_TOKEN` wins over an incoming one, so DELETE is the only way to clear it. A truthy `autoCompactWindow` sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
-- DELETE removes `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, the three `ANTHROPIC_DEFAULT_*_MODEL` keys, `API_TIMEOUT_MS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, dropping the `env` object when it empties.
-- Only GET tolerates JSONC. POST and DELETE parse `settings.json` strictly, so a trailing comma makes POST treat the file as empty (losing the existing settings) and makes DELETE fail. `write_claude_json_mcp` also parses strictly and treats an unparseable `~/.claude.json` as empty.
+- POST merges `env` and sets `hasCompletedOnboarding`. A posted value replaces the stored one, and an empty value removes its key. The auto-compact window and the Exa entry change only when the request carries them. Key order is kept.
+- DELETE removes `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, the four `ANTHROPIC_DEFAULT_*_MODEL` keys, `API_TIMEOUT_MS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, dropping the `env` object when it empties.
 
 ### The doubled `/v1` prefix, and GET detection
 
@@ -51,22 +49,23 @@ Writes `~/.hermes/config.yaml` and `~/.hermes/.env`.
 - POST takes a `selections` array of `{role, model}` (a bare `model` is the older single-role shape) and requires a `default` role. Roles other than `default` and `delegation` become `auxiliary` entries.
 - `has9Router` is true when a block has `provider: "custom"` and a `base_url` pointing at `localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0` or the active local address and port.
 - DELETE removes the `model:` and `delegation:` blocks and every `auxiliary` role whose provider is `custom`.
-- The role goes into the YAML as a key *and* into a `Regex`, so an unescaped metacharacter in the request body either panicked `Regex::new` or matched the wrong block. The role is escaped with `regex::escape` before it reaches the pattern, and the endpoint rejects any role outside the `[A-Za-z0-9_]` charset the read path already enforced. Both halves are needed: the escape makes the pattern safe, the charset keeps what is stored addressable.
+- A role is used as a YAML key and inside a pattern, so the endpoint accepts only `[A-Za-z0-9_]` and the code escapes it with `regex::escape`.
 
 ## Shared helpers
 
 - Install probe (`which`-style), `dirs`-crate path resolution with a `HOME` override for tests.
 - `/v1` normalisation of the base URL.
-- JSONC pre-strip for Claude.
+- A file that exists but cannot be read or parsed is left alone and the request fails with the reason. A writer never treats it as empty.
+- Writes go to a temporary file that then replaces the original, so a crash cannot leave half a file. Symlinks and permissions are kept.
 - Per-path `tokio::Mutex` keyed by resolved path, so two concurrent writes to the same file serialise.
 
 ## Frontend
 
-One card per tool — `ClaudeToolCard.vue`, `CodexToolCard.vue`, `HermesToolCard.vue` — under `web/src/views/cli-tools/components/`, plus `ToolSummaryCard.vue` on the index. `BaseUrlSelect.vue` and `ApiKeySelect.vue` are the shared controls; `cliEndpointPresets.ts` holds the preset stores over `localStorage`; `codexConfig.ts` builds the Codex TOML preview.
+One card per tool (`ClaudeToolCard.vue`, `CodexToolCard.vue`, `HermesToolCard.vue`) under `web/src/views/cli-tools/components/`. They share `useCliTool.ts` (load, apply, reset) and `ToolSetupCard.vue` (status, endpoint, key, buttons). `ModelField.vue`, `BaseUrlSelect.vue` and `ApiKeySelect.vue` are the inputs. `cliEndpointPresets.ts` stores presets in the browser, `claudeModels.ts` lists the Claude model slots and `codexConfig.ts` builds the Codex preview.
 
 Keep the storage keys stable so a user's browser presets survive: `9router.cliToolEndpointPresets` and `9router.cliToolApiKeyPresets` (change events `9router:endpoint-presets-changed` and `9router:api-key-presets-changed`).
 
-`BaseUrlSelect.vue` and `cliEndpointPresets.ts` use `localEndpoint()` in `src/constants/config.ts`. A dashboard opened at a numeric IPv4 or IPv6 address uses that origin. For DNS names the local preset uses `127.0.0.1` and the page port, defaulting to 20129. `cliEndpointMatch.ts` checks the parsed loopback host or the current dashboard origin.
+`BaseUrlSelect.vue` and `cliEndpointPresets.ts` use `localEndpoint()` in `src/constants/config.ts`. A dashboard opened at a numeric IPv4 or IPv6 address uses that origin. For DNS names the local preset uses `127.0.0.1` and the page port, defaulting to 20129. `web/src/utils/knownEndpoint.ts` checks the parsed loopback host or the current dashboard origin.
 
 ## Guarding
 

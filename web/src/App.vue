@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { watch } from "vue";
+
+import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import { useThemeStore } from "@/stores/theme";
 
 const theme = useThemeStore();
@@ -14,4 +16,5 @@ watch(() => theme.theme, (mode, _, onCleanup) => {
 
 <template>
   <RouterView />
+  <ConfirmModal />
 </template>

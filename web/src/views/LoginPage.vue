@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Input from "@/components/ui/UiInput.vue";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { get, post } from "@/utils/api";
+import { dashboardRedirect } from "@/utils/redirect";
 
+const target = dashboardRedirect(useRoute().query.redirect);
 const password = ref("");
 const error = ref("");
 const retryAfter = ref(0);
@@ -25,7 +28,7 @@ onMounted(async () => {
 		};
 		if (signal.aborted) return;
 		if (status.authenticated === true || status.requireLogin === false) {
-			window.location.assign("/dashboard");
+			window.location.assign(target);
 			return;
 		}
 		hasPassword.value = !!status.hasPassword;
@@ -55,8 +58,8 @@ async function handleLogin() {
 	try {
 		const result = await post("/api/auth/login", { password: password.value }, { signal }) as { success?: boolean } | null;
 		if (signal.aborted) return;
-		if (result?.success) window.location.assign("/dashboard");
-		else error.value = "Unexpected login response. Check the server and try again.";
+		if (result?.success) window.location.assign(target);
+		else error.value = "The server sent an unexpected answer. Try again.";
 	} catch (cause) {
 		if (signal.aborted) return;
 		const failure = cause as { data?: { error?: string; retryAfter?: number } };
@@ -91,8 +94,8 @@ async function handleLogin() {
             {{ retryAfter > 0 ? `Try again in ${retryAfter}s` : "Sign in" }}
           </Button>
           <p v-if="hasPassword === false" class="text-sm text-text-muted">
-            On the host computer, sign in with <code>123456</code> and set a password in Profile.
-            Remote access requires a custom password.
+            On the host computer, sign in with <code>123456</code> and set your own password in Settings.
+            Remote access needs your own password.
           </p>
         </form>
       </Card>

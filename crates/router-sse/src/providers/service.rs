@@ -171,19 +171,6 @@ pub fn resolve_transport(provider: &str, source_format: &str) -> Option<Transpor
         })
 }
 
-/// `hasThinkingConfig(body)`.
-pub fn has_thinking_config(body: &Value) -> bool {
-    let effort = body
-        .get("reasoning_effort")
-        .is_some_and(crate::translator::concerns::primitives::js_truthy);
-    let enabled = body
-        .get("thinking")
-        .and_then(|t| t.get("type"))
-        .and_then(Value::as_str)
-        == Some("enabled");
-    effort || enabled
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,17 +254,5 @@ mod tests {
             get_target_format("openai-compatible-responses-abc", None),
             formats::OPENAI_RESPONSES
         );
-    }
-
-    #[test]
-    fn thinking_config_detection_reads_both_shapes() {
-        assert!(has_thinking_config(&json!({"reasoning_effort": "high"})));
-        assert!(has_thinking_config(
-            &json!({"thinking": {"type": "enabled"}})
-        ));
-        assert!(!has_thinking_config(
-            &json!({"thinking": {"type": "disabled"}})
-        ));
-        assert!(!has_thinking_config(&json!({"reasoning_effort": ""})));
     }
 }

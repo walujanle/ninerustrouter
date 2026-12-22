@@ -83,6 +83,19 @@ fn usage_query(params: &[(String, String)]) -> Result<(String, Option<String>), 
     Ok((period_param(period)?, key_id))
 }
 
+/// A connection's id and display name: its name, else its email, else the id.
+fn connection_name(connection: &Value) -> Option<(String, String)> {
+    let text = |key: &str| {
+        connection
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let id = text("id")?;
+    let name = text("name").or_else(|| text("email")).unwrap_or(id);
+    Some((id.to_string(), name.to_string()))
+}
+
 /// `getUsageStats(period)`, with the context reads the Rust repo needs folded in.
 ///
 /// The three context reads and the aggregation share one connection and one
@@ -106,26 +119,10 @@ async fn compute_stats(
             let nodes = router_db::repos::nodes::get_provider_nodes(conn, None)?;
             let api_keys = router_db::repos::api_keys::get_api_keys(conn)?;
 
-            // `c.id || c.email || c.id`. The maps are indexmaps, but their type
+            // The maps are indexmaps, but their type
             // is inferred from the `StatsContext` fields, so this crate never
             // has to name `indexmap`.
-            let connection_map = connections
-                .iter()
-                .filter_map(|c| {
-                    let id = c.get("id").and_then(Value::as_str)?;
-                    let name = c
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            c.get("email")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                        })
-                        .unwrap_or(id);
-                    Some((id.to_string(), name.to_string()))
-                })
-                .collect();
+            let connection_map = connections.iter().filter_map(connection_name).collect();
             let provider_node_name_map = nodes
                 .iter()
                 .filter_map(|n| {
@@ -439,20 +436,7 @@ async fn live_fields(state: &AppState) -> Value {
                 .await
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|c| {
-                    let id = c.get("id").and_then(Value::as_str)?;
-                    let name = c
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            c.get("email")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                        })
-                        .unwrap_or(id);
-                    Some((id.to_string(), name.to_string()))
-                })
+                .filter_map(connection_name)
                 .collect();
             router_db::stats::cached_connection_map(now_ms, move || pairs)
         }

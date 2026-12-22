@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useId, watch } from "vue";
+import { onMounted, ref, useId, watch } from "vue";
 import EditConnectionModal from "@/components/EditConnectionModal.vue";
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
+import { useProviderConnections } from "@/hooks/useProviderConnections";
+import { confirmAction } from "@/utils/confirm";
 import AddApiKeyModal from "./AddApiKeyModal.vue";
 import ConnectionRow from "./ConnectionRow.vue";
 
-// Self-contained card: fetches, displays and manages all connections for a provider.
 const props = withDefaults(
 	defineProps<{
 		providerId: string;
@@ -17,210 +17,62 @@ const props = withDefaults(
 	{ isOAuth: false },
 );
 
-const connections = ref<Array<Record<string, any>>>([]);
-const proxyPools = ref<Array<Record<string, any>>>([]);
-const loading = ref(true);
+const {
+	connections,
+	proxyPools,
+	loading,
+	roundRobin,
+	stickyLimit,
+	load,
+	addConnection,
+	updateConnection,
+	removeConnections,
+	moveUp,
+	setRoundRobin,
+	setStickyLimit,
+} = useProviderConnections(() => props.providerId);
+
 const showAddModal = ref(false);
-const showEditModal = ref(false);
-const selectedConnection = ref<Record<string, any> | null>(null);
-const providerStrategy = ref<string | null>(null);
-const providerStickyLimit = ref("1");
+const addError = ref("");
+const editing = ref<Record<string, any> | null>(null);
 const stickyLimitId = useId();
-const confirmState = ref<Record<string, any> | null>(null);
 
-const providerId = computed(() => props.providerId);
+onMounted(load);
+watch(
+	() => props.providerId,
+	() => {
+		loading.value = true;
+		void load();
+	},
+);
 
-async function fetch_() {
+function openAddModal() {
+	addError.value = "";
+	showAddModal.value = true;
+}
+
+async function handleAdd(data: Record<string, any>) {
+	addError.value = "";
 	try {
-		const [connRes, proxyRes, settingsRes] = await Promise.all([
-			fetch("/api/providers", { cache: "no-store" }),
-			fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
-			fetch("/api/settings", { cache: "no-store" }),
-		]);
-		const connData = await connRes.json();
-		const proxyData = await proxyRes.json();
-		const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-		if (connRes.ok)
-			connections.value = (connData.connections || []).filter(
-				(c: Record<string, any>) => c.provider === providerId.value,
-			);
-		if (proxyRes.ok) proxyPools.value = proxyData.proxyPools || [];
-		const override =
-			settingsData.providerStrategies?.[providerId.value] || {};
-		providerStrategy.value = override.fallbackStrategy || null;
-		providerStickyLimit.value =
-			override.stickyRoundRobinLimit != null
-				? String(override.stickyRoundRobinLimit)
-				: "1";
-	} catch (e) {
-		console.log("ConnectionsCard fetch error:", e);
-	} finally {
-		loading.value = false;
+		await addConnection(data);
+		showAddModal.value = false;
+	} catch (error) {
+		addError.value = (error as Error).message;
 	}
 }
 
-onMounted(fetch_);
-watch(providerId, () => {
-	loading.value = true;
-	fetch_();
-});
-
-async function saveStrategy(strategy: string | null, stickyLimit: string) {
-	try {
-		const res = await fetch("/api/settings", { cache: "no-store" });
-		const data = res.ok ? await res.json() : {};
-		const current = data.providerStrategies || {};
-		const override: Record<string, any> = {};
-		if (strategy) override.fallbackStrategy = strategy;
-		if (strategy === "round-robin" && stickyLimit !== "")
-			override.stickyRoundRobinLimit = Number(stickyLimit) || 3;
-		const updated = { ...current };
-		if (Object.keys(override).length === 0) delete updated[providerId.value];
-		else updated[providerId.value] = override;
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ providerStrategies: updated }),
-		});
-	} catch (e) {
-		console.log("saveStrategy error:", e);
-	}
-}
-
-async function handleSwapPriority(i1: number, i2: number) {
-	const next = [...connections.value];
-	[next[i1], next[i2]] = [next[i2], next[i1]];
-	connections.value = next;
-	try {
-		await Promise.all([
-			fetch(`/api/providers/${next[i1].id}`, {
-				method: "PUT",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ priority: i1 }),
-			}),
-			fetch(`/api/providers/${next[i2].id}`, {
-				method: "PUT",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ priority: i2 }),
-			}),
-		]);
-	} catch {
-		await fetch_();
-	}
-}
-
-function handleDelete(id: string) {
-	confirmState.value = {
-		title: "Delete Connection",
+async function handleDelete(id: string) {
+	const confirmed = await confirmAction({
+		title: "Delete connection",
 		message: "Delete this connection?",
-		onConfirm: async () => {
-			confirmState.value = null;
-			try {
-				const res = await fetch(`/api/providers/${id}`, { method: "DELETE" });
-				if (res.ok)
-					connections.value = connections.value.filter((c) => c.id !== id);
-			} catch (e) {
-				console.log("delete error:", e);
-			}
-		},
-	};
+		confirmText: "Delete",
+	});
+	if (confirmed) await removeConnections([id]);
 }
 
-async function handleToggleActive(id: string, isActive: boolean) {
-	try {
-		const res = await fetch(`/api/providers/${id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ isActive }),
-		});
-		if (res.ok)
-			connections.value = connections.value.map((c) =>
-				c.id === id ? { ...c, isActive } : c,
-			);
-	} catch (e) {
-		console.log("toggle error:", e);
-	}
-}
-
-async function handleUpdateProxy(connId: string, proxyPoolId: string | null) {
-	try {
-		const res = await fetch(`/api/providers/${connId}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ proxyPoolId: proxyPoolId || null }),
-		});
-		if (res.ok)
-			connections.value = connections.value.map((c) =>
-				c.id === connId
-					? {
-							...c,
-							providerSpecificData: {
-								...c.providerSpecificData,
-								proxyPoolId: proxyPoolId || null,
-							},
-						}
-					: c,
-			);
-	} catch (e) {
-		console.log("proxy error:", e);
-	}
-}
-
-async function handleSaveApiKey(formData: Record<string, any>) {
-	try {
-		const res = await fetch("/api/providers", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ provider: providerId.value, ...formData }),
-		});
-		if (res.ok) {
-			await fetch_();
-			showAddModal.value = false;
-		}
-	} catch (e) {
-		console.log("save apikey error:", e);
-	}
-}
-
-async function handleUpdateConnection(formData: Record<string, any>) {
-	try {
-		const res = await fetch(`/api/providers/${selectedConnection.value?.id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(formData),
-		});
-		if (res.ok) {
-			await fetch_();
-			showEditModal.value = false;
-		}
-	} catch (e) {
-		console.log("update connection error:", e);
-	}
-}
-
-function openEditModal(conn: Record<string, any>) {
-	selectedConnection.value = conn;
-	showEditModal.value = true;
-}
-
-function onRoundRobinToggle(enabled: boolean) {
-	const strategy = enabled ? "round-robin" : null;
-	providerStrategy.value = strategy;
-	if (enabled && !providerStickyLimit.value) providerStickyLimit.value = "1";
-	saveStrategy(
-		strategy,
-		enabled ? providerStickyLimit.value || "1" : providerStickyLimit.value,
-	);
-}
-
-function onStickyInput(e: Event) {
-	const value = (e.target as HTMLInputElement).value;
-	providerStickyLimit.value = value;
-	saveStrategy("round-robin", value);
-}
-
-function confirmDelete() {
-	confirmState.value?.onConfirm?.();
+async function handleEdit(change: Record<string, any>) {
+	if (editing.value && (await updateConnection(editing.value.id, change)))
+		editing.value = null;
 }
 </script>
 
@@ -236,11 +88,11 @@ function confirmDelete() {
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs text-text-muted font-medium">Round Robin</span>
           <Toggle aria-label="Round-robin account selection"
-            :model-value="providerStrategy === 'round-robin'"
-            @update:model-value="onRoundRobinToggle"
+            :model-value="roundRobin"
+            @update:model-value="setRoundRobin"
           />
           <div
-            v-if="providerStrategy === 'round-robin'"
+            v-if="roundRobin"
             class="flex flex-wrap items-center gap-1.5"
           >
             <label :for="stickyLimitId" class="text-xs text-text-muted">Sticky:</label>
@@ -248,9 +100,9 @@ function confirmDelete() {
               :id="stickyLimitId"
               type="number"
               min="1"
-              :value="providerStickyLimit"
+              :value="stickyLimit"
               class="w-16 px-2 py-1 text-xs border border-border rounded-md bg-surface focus:outline-none focus:border-primary"
-              @input="onStickyInput"
+              @change="setStickyLimit(($event.target as HTMLInputElement).value)"
             />
           </div>
         </div>
@@ -261,7 +113,7 @@ function confirmDelete() {
         class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
       >
         <p class="text-sm text-text-muted">No connections yet</p>
-        <Button size="sm" icon="add" @click="showAddModal = true">Add Connection</Button>
+        <Button size="sm" icon="add" @click="openAddModal">Add Connection</Button>
       </div>
       <template v-else>
         <div class="flex flex-col divide-y divide-black/3 dark:divide-white/3 max-h-125 overflow-y-auto pr-1">
@@ -273,16 +125,16 @@ function confirmDelete() {
             :is-o-auth="props.isOAuth"
             :is-first="idx === 0"
             :is-last="idx === connections.length - 1"
-            @move-up="handleSwapPriority(idx, idx - 1)"
-            @move-down="handleSwapPriority(idx, idx + 1)"
-            @toggle-active="(isActive: boolean) => handleToggleActive(conn.id, isActive)"
-            @update-proxy="(poolId: string | null) => handleUpdateProxy(conn.id, poolId)"
-            @edit="openEditModal(conn)"
+            @move-up="moveUp(idx)"
+            @move-down="moveUp(idx + 1)"
+            @toggle-active="(isActive: boolean) => updateConnection(conn.id, { isActive })"
+            @update-proxy="(proxyPoolId: string | null) => updateConnection(conn.id, { proxyPoolId })"
+            @edit="editing = conn"
             @delete="handleDelete(conn.id)"
           />
         </div>
         <div class="mt-4 flex justify-stretch sm:justify-start">
-          <Button size="sm" icon="add" @click="showAddModal = true">Add</Button>
+          <Button size="sm" icon="add" @click="openAddModal">Add</Button>
         </div>
       </template>
     </Card>
@@ -291,25 +143,18 @@ function confirmDelete() {
       :is-open="showAddModal"
       :provider="providerId"
       :proxy-pools="proxyPools"
-      @save="handleSaveApiKey"
+      :error="addError"
+      :existing-names="connections.map((c) => c.name).filter(Boolean)"
+      @save="handleAdd"
+      @bulk-done="load"
       @close="showAddModal = false"
     />
     <EditConnectionModal
-      :is-open="showEditModal"
-      :connection="selectedConnection"
+      :is-open="!!editing"
+      :connection="editing"
       :proxy-pools="proxyPools"
-      @save="handleUpdateConnection"
-      @close="showEditModal = false"
-    />
-
-    <!-- Confirm Modal -->
-    <ConfirmModal
-      :is-open="!!confirmState"
-      :title="confirmState?.title || 'Confirm'"
-      :message="confirmState?.message"
-      variant="danger"
-      @close="confirmState = null"
-      @confirm="confirmDelete"
+      @save="handleEdit"
+      @close="editing = null"
     />
   </template>
 </template>

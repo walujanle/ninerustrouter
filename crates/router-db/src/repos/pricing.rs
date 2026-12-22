@@ -11,9 +11,6 @@ use crate::error::DbResult;
 use crate::json_col::{parse_json, stringify_json};
 use crate::kv_store::{self, SCOPE_PRICING};
 
-/// The pricing cache TTL.
-pub const CACHE_TTL_MS: i64 = 5000;
-
 /// User pricing as a map of provider to model to pricing.
 pub fn get_user_pricing(conn: &Connection) -> DbResult<Value> {
     let mut out = Map::new();
@@ -84,23 +81,10 @@ pub fn get_pricing(conn: &Connection, provider_pricing: &Value) -> DbResult<Valu
     Ok(Value::Object(merged))
 }
 
-/// Pricing for one model: user pricing wins over the catalog.
-pub fn get_pricing_for_model(
-    conn: &Connection,
-    provider: Option<&str>,
-    model: &str,
-    catalog_lookup: impl Fn(Option<&str>, &str) -> Option<Value>,
-) -> DbResult<Option<Value>> {
-    if model.is_empty() {
-        return Ok(None);
-    }
-    let user = get_user_pricing(conn)?;
-    if let Some(provider) = provider
-        && let Some(v) = user.get(provider).and_then(|m| m.get(model))
-    {
-        return Ok(Some(v.clone()));
-    }
-    Ok(catalog_lookup(provider, model))
+/// The user's own price for one model, if set.
+pub fn get_user_price(conn: &Connection, provider: &str, model: &str) -> DbResult<Option<Value>> {
+    let models = kv_store::get(conn, SCOPE_PRICING, provider)?;
+    Ok(models.and_then(|raw| parse_json(&raw, Value::Null).get(model).cloned()))
 }
 
 /// Per-provider read-modify-write of user pricing. Must run inside a
@@ -299,27 +283,12 @@ mod tests {
     }
 
     #[test]
-    fn per_model_lookup_prefers_user_pricing() {
+    fn a_user_price_is_found_only_where_it_was_set() {
         let conn = db();
         update_pricing(&conn, &json!({ "openai": { "gpt-4o": { "input": 1 } } })).unwrap();
-        let found = get_pricing_for_model(&conn, Some("openai"), "gpt-4o", |_, _| {
-            Some(json!({ "input": 2.5 }))
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(found["input"], json!(1));
-
-        let catalog_hit =
-            get_pricing_for_model(&conn, Some("openai"), "other", |_, m| Some(json!(m)))
-                .unwrap()
-                .unwrap();
-        assert_eq!(catalog_hit, json!("other"));
-
-        assert!(
-            get_pricing_for_model(&conn, Some("openai"), "", |_, _| Some(json!(1)))
-                .unwrap()
-                .is_none(),
-            "empty model must short-circuit"
-        );
+        let price = |provider, model| get_user_price(&conn, provider, model).unwrap();
+        assert_eq!(price("openai", "gpt-4o"), Some(json!({ "input": 1 })));
+        assert_eq!(price("openai", "other"), None);
+        assert_eq!(price("azure", "gpt-4o"), None);
     }
 }

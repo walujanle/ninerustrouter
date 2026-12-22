@@ -11,6 +11,8 @@ import {
 	isOpenAICompatibleProvider,
 	useProviders,
 } from "@/constants/providers";
+import { post } from "@/utils/api";
+import { isProviderKeyValid } from "@/utils/providerKeys";
 
 interface Connection {
 	id?: string;
@@ -93,21 +95,12 @@ function buildRegionSpecificData() {
 	return undefined;
 }
 
-function validationBody() {
-	return {
-		provider: props.connection?.provider,
-		apiKey: formData.apiKey,
-		...(providerRegions.value ? { providerSpecificData: buildRegionSpecificData() } : {}),
-	};
-}
-
 async function handleTest() {
-	if (!props.connection?.provider) return;
+	if (!props.connection?.id) return;
 	testing.value = true;
 	testResult.value = null;
 	try {
-		const res = await fetch(`/api/providers/${props.connection.id}/test`, { method: "POST" });
-		const data = await res.json();
+		const data = (await post(`/api/providers/${props.connection.id}/test`, {})) as { valid?: boolean };
 		testResult.value = data.valid ? "success" : "failed";
 	} catch {
 		testResult.value = "failed";
@@ -116,70 +109,40 @@ async function handleTest() {
 	}
 }
 
-async function handleValidate() {
-	if (!props.connection?.provider || !formData.apiKey) return;
+async function validateKey(): Promise<boolean> {
+	if (!props.connection?.provider || !formData.apiKey) return false;
 	validating.value = true;
 	validationResult.value = null;
-	try {
-		const res = await fetch("/api/providers/validate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(validationBody()),
-		});
-		const data = await res.json();
-		validationResult.value = data.valid ? "success" : "failed";
-	} catch {
-		validationResult.value = "failed";
-	} finally {
-		validating.value = false;
-	}
+	const valid = await isProviderKeyValid(
+		props.connection.provider,
+		formData.apiKey,
+		buildRegionSpecificData(),
+	);
+	validationResult.value = valid ? "success" : "failed";
+	validating.value = false;
+	return valid;
 }
 
 async function handleSubmit() {
 	if (!props.connection) return;
-	saving.value = true;
-	try {
-		const updates: Record<string, any> = {
-			name: formData.name,
-			priority: formData.priority,
-		};
-		if (!isOAuth.value && formData.apiKey) {
-			updates.apiKey = formData.apiKey;
-			let isValid = validationResult.value === "success";
-			if (!isValid) {
-				try {
-					validating.value = true;
-					validationResult.value = null;
-					const res = await fetch("/api/providers/validate", {
-						method: "POST",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify(validationBody()),
-					});
-					const data = await res.json();
-					isValid = !!data.valid;
-					validationResult.value = isValid ? "success" : "failed";
-				} catch {
-					validationResult.value = "failed";
-				} finally {
-					validating.value = false;
-				}
-			}
-			if (isValid) {
-				updates.testStatus = "active";
-				updates.lastError = null;
-				updates.lastErrorAt = null;
-			}
-		}
-
-		// Persist updated region for region-aware providers
-		if (providerRegions.value && region.value) {
-			updates.providerSpecificData = buildRegionSpecificData();
-		}
-
-		emit("save", updates);
-	} finally {
+	const updates: Record<string, any> = {
+		name: formData.name,
+		priority: formData.priority,
+	};
+	if (!isOAuth.value && formData.apiKey) {
+		updates.apiKey = formData.apiKey;
+		saving.value = true;
+		const isValid = validationResult.value === "success" || (await validateKey());
 		saving.value = false;
+		if (isValid) {
+			updates.testStatus = "active";
+			updates.lastError = null;
+			updates.lastErrorAt = null;
+		}
 	}
+	const providerSpecificData = buildRegionSpecificData();
+	if (providerSpecificData) updates.providerSpecificData = providerSpecificData;
+	emit("save", updates);
 }
 </script>
 
@@ -216,7 +179,7 @@ async function handleSubmit() {
             <Button
               variant="secondary"
               :disabled="!formData.apiKey || validating || saving"
-              @click="handleValidate"
+              @click="validateKey"
             >
               {{ validating ? "Checking..." : "Check" }}
             </Button>

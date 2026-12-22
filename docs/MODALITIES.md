@@ -24,14 +24,15 @@ credential selection and the multi-account fallback loop stay in the route layer
 Provider dispatch is a `match` over the provider id. There is no adapter trait, because each
 modality has a fixed, small provider set and a trait per modality would carry more code than the
 match. A core reads its provider's config — `embeddingConfig`, `searchConfig`, `fetchConfig` or
-`systemoneConfig` — out of the generated registry rather than receiving it as an argument.
+`systemoneConfig` — out of the registry rather than receiving it as an argument.
 
 ## Endpoints
 
 `POST /v1/embeddings`, `POST /v1/search`, `POST /v1/web/fetch`, `POST /v1/systemone`. These are
 mounted with the rest of the LLM surface, so each also answers under `/v1/v1` and `/api/v1`;
 System One additionally answers on the bare `/systemone`. The Gemini facade at `/v1beta/models`
-and `/v1beta/models/{*path}` serves `generateContent` / `streamGenerateContent`.
+and `/v1beta/models/{*path}` serves `generateContent` / `streamGenerateContent`
+for text; it does not produce audio or images.
 
 CORS is `tower_http::cors::CorsLayer::permissive()` on the router, applied outermost so preflight
 OPTIONS is answered before the auth guard runs.
@@ -39,6 +40,9 @@ OPTIONS is answered before the auth guard runs.
 ## Authentication gate
 
 Every modality handler runs `api_key_gate` (`crates/router-server/src/routes/v1.rs`) before it reaches a core: it reads `settings.requireApiKey` and answers 401 when the key is missing or invalid. A failed settings read is a 503 `Settings unavailable`, never a skipped check — treating it as `requireApiKey: false` would open the gate exactly when the database is unhealthy. `/systemone` is also listed in the guard's public-LLM table (`crates/router-server/src/auth/guard.rs`), so it carries the same guard-level key requirement as `/v1`; it is a root rewrite outside the prefix list, and without that entry a remote keyless caller would reach the handler whenever `requireApiKey` is off.
+
+A key may also be expired, over its usage limit, or limited to chosen models. `routes/key_access.rs`
+checks that before a core runs, as it does for chat. See [key limits](USAGE-BY-KEY.md#limits-and-expiry).
 
 ## Per modality
 

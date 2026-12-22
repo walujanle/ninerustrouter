@@ -95,54 +95,50 @@ const pageInfo = computed<{
 	}
 
 	if (route.name === "basic-chat")
-		return { title: "Chat", description: "", breadcrumbs: [] };
+		return { title: "Chat", description: "Try a model through the router", icon: "chat", breadcrumbs: [] };
 	if (route.name === "pricing")
-		return { title: "Pricing", description: "Model prices", breadcrumbs: [] };
+		return {
+			title: "Prices",
+			description: "",
+			breadcrumbs: [{ label: "Usage", href: "/dashboard/usage" }, { label: "Prices" }],
+		};
 	if (pathname.includes("/providers"))
-		return { title: "Providers", description: "Manage your AI provider connections", icon: "dns", breadcrumbs: [] };
+		return { title: "Providers", description: "Accounts and API keys", icon: "dns", breadcrumbs: [] };
 	if (pathname.includes("/combos"))
-		return { title: "Combos", description: "Model combos with fallback", icon: "layers", breadcrumbs: [] };
+		return { title: "Combos", description: "Several models behind one name", icon: "layers", breadcrumbs: [] };
 	if (pathname.includes("/usage"))
 		return {
-			title: "Usage & Analytics",
-			description: "Monitor your API usage, token consumption, and request logs",
+			title: "Usage",
+			description: "Tokens, cost and requests",
 			icon: "bar_chart",
 			breadcrumbs: [],
 		};
 	if (pathname.includes("/quota"))
-		return { title: "Quota Tracker", description: "Track and manage your API quota limits", icon: "data_usage", breadcrumbs: [] };
+		return { title: "Quota tracker", description: "What is left on each account", icon: "data_usage", breadcrumbs: [] };
 	if (pathname.includes("/token-saver"))
-		return { title: "Token Saver", description: "Compress prompts and outputs to save tokens", icon: "savings", breadcrumbs: [] };
+		return { title: "Token saver", description: "Send and receive fewer tokens", icon: "savings", breadcrumbs: [] };
 	if (pathname.includes("/cli-tools"))
-		return { title: "CLI Tools", description: "Configure CLI tools", icon: "terminal", breadcrumbs: [] };
+		return { title: "CLI tools", description: "Connect a coding agent to this server", icon: "terminal", breadcrumbs: [] };
 	if (pathname.includes("/proxy-pools"))
-		return { title: "Proxy Pools", description: "Manage your proxy pool configurations", icon: "lan", breadcrumbs: [] };
+		return { title: "Proxy pools", description: "Proxies for provider requests", icon: "lan", breadcrumbs: [] };
 	if (pathname.includes("/skills"))
 		return {
 			title: "Agent Skills",
-			description: "Copy a skill link to use with your AI client",
+			description: "Links that teach an agent to use this server",
 			icon: "extension",
 			breadcrumbs: [],
 		};
 	if (route.name === "endpoint" || route.name === "dashboard")
 		return { title: "Endpoint & keys", description: "Connect clients and manage API access", icon: "api", breadcrumbs: [] };
 	if (pathname.includes("/profile"))
-		return { title: "Settings", description: "Manage your preferences", icon: "settings", breadcrumbs: [] };
+		return { title: "Settings", description: "Security, routing, network and backups", icon: "settings", breadcrumbs: [] };
 	if (pathname.includes("/translator"))
-		return { title: "Translator", description: "Debug translation flow between formats", icon: "translate", breadcrumbs: [] };
+		return { title: "Translator", description: "Follow one request between formats", icon: "translate", breadcrumbs: [] };
 	if (pathname.includes("/console-log"))
-		return { title: "Console Log", description: "Live server console output", icon: "monitor", breadcrumbs: [] };
+		return { title: "Console log", description: "What the server is doing now", icon: "monitor", breadcrumbs: [] };
 	return { title: "", description: "", breadcrumbs: [] };
 });
 
-async function handleLogout() {
-	try {
-		const res = await fetch("/api/auth/logout", { method: "POST" });
-		if (res.ok) window.location.assign("/login");
-	} catch (err) {
-		console.error("Failed to logout:", err);
-	}
-}
 </script>
 
 <template>
@@ -212,7 +208,7 @@ async function handleLogout() {
         </button>
       </div>
       <ThemeToggle />
-      <HeaderMenu @logout="handleLogout" />
+      <HeaderMenu />
     </div>
   </header>
 </template>

@@ -3,8 +3,9 @@ import { onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 
 const route = useRoute();
-const status = ref<"processing" | "success" | "done" | "manual">("processing");
+const status = ref<"processing" | "success" | "done" | "failed" | "manual">("processing");
 const currentUrl = ref("");
+const failure = ref("");
 
 onMounted(() => {
 	currentUrl.value = window.location.href;
@@ -25,8 +26,8 @@ onMounted(() => {
 		for (const origin of expectedOrigins) {
 			try {
 				window.opener.postMessage({ type: "oauth_callback", data: callbackData }, origin);
-			} catch (e) {
-				console.log("postMessage failed:", e);
+			} catch {
+				// The other channels below still deliver the result.
 			}
 		}
 	}
@@ -35,20 +36,23 @@ onMounted(() => {
 		const channel = new BroadcastChannel("oauth_callback");
 		channel.postMessage(callbackData);
 		channel.close();
-	} catch (e) {
-		console.log("BroadcastChannel failed:", e);
+	} catch {
+		// Not every browser has it; localStorage is the last channel.
 	}
 
 	try {
 		localStorage.setItem("oauth_callback", JSON.stringify({ ...callbackData, timestamp: Date.now() }));
-	} catch (e) {
-		console.log("localStorage failed:", e);
+	} catch {
+		// Storage is blocked: the user can still paste the URL by hand.
 	}
 
 	if (!(code || token || error)) {
-		setTimeout(() => {
-			status.value = "manual";
-		}, 0);
+		status.value = "manual";
+		return;
+	}
+	if (error) {
+		failure.value = errorDescription || error;
+		status.value = "failed";
 		return;
 	}
 
@@ -63,36 +67,45 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen flex items-center justify-center bg-bg">
+  <main class="min-h-dvh flex items-center justify-center bg-bg">
     <div class="text-center p-8 max-w-md">
       <template v-if="status === 'processing'">
         <div class="size-16 mx-auto mb-4 rounded-full bg-primary/10 flex items-center justify-center">
           <AppIcon name="progress_activity" class="text-3xl text-primary animate-spin" />
         </div>
-        <h1 class="text-xl font-semibold mb-2">Processing...</h1>
-        <p class="text-text-muted">Please wait while we complete the authorization.</p>
+        <h1 class="text-xl font-semibold mb-2">Signing in…</h1>
+        <p class="text-text-muted">This takes a moment.</p>
       </template>
 
       <template v-else-if="status === 'success' || status === 'done'">
         <div class="size-16 mx-auto mb-4 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
           <AppIcon name="check_circle" class="text-3xl text-green-600" />
         </div>
-        <h1 class="text-xl font-semibold mb-2">Authorization Successful!</h1>
+        <h1 class="text-xl font-semibold mb-2">Account connected</h1>
         <p class="text-text-muted">
-          {{ status === "success" ? "This window will close automatically..." : "You can close this tab now." }}
+          {{ status === "success" ? "This window closes by itself." : "You can close this tab." }}
         </p>
+      </template>
+
+      <template v-else-if="status === 'failed'">
+        <div class="size-16 mx-auto mb-4 rounded-full bg-red-500/10 flex items-center justify-center">
+          <AppIcon name="error" class="text-3xl text-danger" />
+        </div>
+        <h1 class="text-xl font-semibold mb-2">The account was not connected</h1>
+        <p role="alert" class="text-text-muted wrap-anywhere">{{ failure }}</p>
+        <p class="mt-2 text-text-muted">Close this tab and try again from the dashboard.</p>
       </template>
 
       <template v-else>
         <div class="size-16 mx-auto mb-4 rounded-full bg-yellow-100 dark:bg-yellow-900/30 flex items-center justify-center">
           <AppIcon name="info" class="text-3xl text-yellow-600" />
         </div>
-        <h1 class="text-xl font-semibold mb-2">Copy This URL</h1>
-        <p class="text-text-muted mb-4">Please copy the URL from the address bar and paste it in the application.</p>
+        <h1 class="text-xl font-semibold mb-2">Copy this URL</h1>
+        <p class="text-text-muted mb-4">Copy the address below and paste it into the dashboard.</p>
         <div class="bg-surface border border-border rounded-lg p-3 text-left">
           <code class="text-xs break-all">{{ currentUrl }}</code>
         </div>
       </template>
     </div>
-  </div>
+  </main>
 </template>

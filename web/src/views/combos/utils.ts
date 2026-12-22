@@ -59,13 +59,6 @@ export const EMPTY_CAP_ENTRY: CapEntry = {
 	roundRobin: false,
 	models: [],
 };
-export const EMPTY_CAPACITY_ADAPTER: Record<string, CapEntry> = {
-	vision: { ...EMPTY_CAP_ENTRY },
-	pdf: { ...EMPTY_CAP_ENTRY },
-	audioInput: { ...EMPTY_CAP_ENTRY },
-	videoInput: { ...EMPTY_CAP_ENTRY },
-};
-
 const upgradeLegacyModel = (m: string) =>
 	m === "oc/mimo-v2.5-free" ? DEFAULT_FALLBACK_MODEL : m;
 

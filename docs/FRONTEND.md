@@ -8,15 +8,15 @@
 |---|---|
 | `vue-router` ^5 | routing, `createWebHistory` |
 | `pinia` ^4 | the 5 stores |
-| `vue-chartjs` ^5 + `chart.js` ^4 | 3 charts (`UsageChart`, `TopModelsChart`, `ProviderBarChart`) |
-| `@vue-flow/core` ^1 | `ProviderTopology`, `UsageStats` |
+| `vue-chartjs` ^5 + `chart.js` ^4 | `UsageChart` (over time) and `UsageBarChart` (by provider or model) |
+| `@xyflow/vue` ^2 | `ProviderTopology` |
 | `vue-draggable-plus` ^0.6 | `ComboFormModal` |
 | `@lucide/vue` ^1 | inline SVG icons |
 
 ## Library notes
 
-- **vue-chartjs.** Three chart shapes total, each with a tokens/requests/cost view toggle. Chart.js runs `responsive: true` / `maintainAspectRatio: false`, so the canvas fills its container.
-- **`@vue-flow/core`** draws the provider graph in `ProviderTopology.vue`. Nodes stay fixed. A `Panel` hosts the zoom and fit controls. Keep the graph stylesheet import and the `.vue-flow-controls-custom` styles in `src/style.css` together. npm marks this package deprecated. Test layout, connections, zoom and fit before migrating to `@xyflow/vue`.
+- **vue-chartjs.** Chart.js runs `responsive: true` / `maintainAspectRatio: false`, so the canvas fills its container.
+- **`@xyflow/vue`** draws the provider graph in `ProviderTopology.vue`. Nodes stay fixed. A `Panel` hosts the zoom and fit controls. Keep the graph stylesheet import and the `.vue-flow-controls-custom` styles in `src/style.css` together.
 - **`vue-draggable-plus`.** One file (`ComboFormModal.vue`): a vertical sortable with a drag handle.
 
 `TranslatorPage.vue` uses a plain text area for JSON. Bundle editor code locally so the authenticated dashboard needs no third-party scripts.
@@ -49,15 +49,18 @@ Biome checks source formatting without rewriting files.
 
 Colour utilities resolve only through the tokens declared in `@theme inline` in `src/style.css`: `bg-surface`, `bg-surface-2`, `bg-surface-3`. A class naming a token that does not exist (`bg-bg-base`, `bg-bg-subtle`, `bg-background`) compiles to nothing and the element falls through to whatever sits behind it — a silent failure, not a build error.
 
-**`biome.json`**: `html.experimentalFullSupportEnabled: true` (Biome 2.5 gates full Vue/Svelte/Astro support behind this flag) and `css.parser.tailwindDirectives: true` for the Tailwind directives in `style.css`. Tab indent and double quotes match the scaffold, and `assist.actions.source.organizeImports: "on"` covers import ordering. The `recommended` preset enables `useVueMultiWordComponentNames`, which reads the *filename*, not `defineOptions({ name })`, so a new `Button.vue` fires the rule while `UiButton.vue` does not. Vue-specific lint gaps (v-for keys, prop mutation) have no Biome equivalent; accept the gap rather than bolting on ESLint.
+**`biome.json`**: `html.experimentalFullSupportEnabled: true` (Biome keeps full Vue support behind this flag) and `css.parser.tailwindDirectives: true` for the Tailwind directives in `style.css`. Tab indent and double quotes match the scaffold, and `assist.actions.source.organizeImports: "on"` covers import ordering. The `recommended` preset enables `useVueMultiWordComponentNames`, which reads the *filename*, not `defineOptions({ name })`, so a new `Button.vue` fires the rule while `UiButton.vue` does not. Vue-specific lint gaps (v-for keys, prop mutation) have no Biome equivalent; accept the gap rather than bolting on ESLint.
 
 ## API client (`src/utils/api.ts`)
 
-The wrapper provides shared GETs, request timeouts and consistent error handling.
+The wrapper provides shared GETs, request timeouts and consistent error handling. Wrap a change in
+`attempt` (`src/utils/attempt.ts`), which shows a toast with the server's reason when it fails, and ask
+before destructive ones with `confirmAction` (`src/utils/confirm.ts`).
 
 - **A 30 s default timeout** via an `AbortController` (overridable per request). The router guard
   awaits a probe on every `/dashboard/*` navigation, so a backend that accepts the socket and stalls
-  would otherwise blank the SPA with no error and no recovery.
+  would otherwise blank the SPA with no error and no recovery. A timeout is reported as an error,
+  while a cancelled request stays silent.
 - **The body is read as text and then parsed.** A non-JSON body (an HTML error page from a proxy)
   becomes `{ error: text }` rather than throwing inside `response.json()`.
 - **Plain GETs share one in-flight request** per URL. Requests with their own options, including an
@@ -131,11 +134,12 @@ The media-providers tree serves the four kinds in `MEDIA_PROVIDER_KINDS`: `embed
   The cost columns sort by the amounts displayed. Component costs are estimates based on
   token shares. The total cost comes from the API.
 
-- `BasicChatPage.vue` reads streaming replies through `src/utils/chatStream.ts`. It saves
-  history when a send starts and finishes, including a stop or page exit. Draft changes
-  use separate storage. Streaming deltas update the visible reply in memory.
-- `PricingModal.vue` renders the selected provider's editable rows. Changing providers
-  preserves pending edits. Save submits the complete pricing data.
+- `BasicChatPage.vue` reads streaming replies through `src/utils/chatStream.ts` and keeps its
+  conversations in the browser (`views/chat/chatSessions.ts`). It saves when a send starts and
+  finishes, including a stop or page exit. If the history no longer fits in storage it is saved
+  without images. It sends the first usable API key, preferring one without a budget or a model list.
+  Failed and empty replies are not sent back to the model.
+- `PricingPage.vue` edits rates in place and saves only the changed rows.
 - `ProxyPoolsPage.vue` delegates selection to `src/utils/proxyPoolSelection.ts` so bulk
   actions only affect visible pools.
 
@@ -146,8 +150,8 @@ mount. The payload contains the provider categories, media kinds, usage provider
 aliases and `modelListProviders`, the providers that publish their own model list. `src/constants/providers.ts` and `src/constants/models.ts` read these tables synchronously
 from the store.
 
-`ProvidersPage` renders one section per category that has entries — Free, Free Tier, OAuth and API
-Key. A category the page does not render is a provider no user can reach, so a new category needs a
+`ProvidersPage` renders the custom providers, then one section per category that has entries: OAuth,
+Free Tier and API Key. A category the page does not render is a provider no user can reach, so a new category needs a
 section here before a provider can use it.
 
 **A saved model list goes ahead of the shipped table.** `GET /api/providers?include=models` adds
@@ -163,15 +167,15 @@ serve a request now, then registry priority, then name.
 
 Model capabilities (vision / reasoning / context window) come from a separate `GET /api/models` fetch shared by every `useModelCaps` instance (`src/hooks/useModelCaps.ts`). Custom models change at runtime, so that fetch drops its cache and refetches on the `customModelChanged` event.
 
-`BaseUrlSelect.vue` and `cliEndpointPresets.ts` use `localEndpoint()` in `src/constants/config.ts`. A dashboard opened at a numeric IPv4 or IPv6 address uses that origin. For DNS names the local preset uses `127.0.0.1` and the page port, defaulting to 20129. `cliEndpointMatch.ts` checks the parsed loopback host or the current dashboard origin.
+`BaseUrlSelect.vue` and `cliEndpointPresets.ts` use `localEndpoint()` in `src/constants/config.ts`. A dashboard opened at a numeric IPv4 or IPv6 address uses that origin. For DNS names the local preset uses `127.0.0.1` and the page port, defaulting to 20129. `src/utils/knownEndpoint.ts` checks the parsed loopback host or the current dashboard origin.
 
 ## Branding and functional identifiers
 
-User-visible strings read "NineRustRouter": the page title, the sidebar/login/landing wordmarks, the updater dialog and the CLI-tool copy. Functional identifiers stay on `9router`, because changing them breaks something real: the `~/.9router` data directory, the `sk_9router` default key, the `9router.cliTool*` localStorage keys, the `model_provider = "9router"` / `model_providers.9router` TOML keys written for Codex, and the served agent skills, whose ids (`9router`, `9router-chat`, `9router-embeddings`, `9router-web-search`, `9router-web-fetch`) and `/api/skills/9router*` URLs external clients fetch.
+User-visible strings read "NineRustRouter": the page title, the sidebar/login/landing wordmarks, the update dialog and the CLI-tool copy. Functional identifiers stay on `9router`, because changing them breaks something real: the `~/.9router` data directory, the `sk_9router` default key, the `9router.cliTool*` localStorage keys, the `model_provider = "9router"` / `model_providers.9router` TOML keys written for Codex, and the served agent skills, whose ids (`9router`, `9router-chat`, `9router-embeddings`, `9router-web-search`, `9router-web-fetch`) and `/api/skills/9router*` URLs external clients fetch.
 
 ## i18n
 
-**English-only.** There is no i18n layer, no locale switcher and no runtime string translator; UI copy is written inline. Date and number formatting uses `en-US` in the usage/quota and endpoint views rather than the browser locale.
+**English-only.** There is no i18n layer, no locale switcher and no runtime string translator; UI copy is written inline. Most dates follow the browser locale; the usage totals and quota times use `en-US`.
 
 ## Auth boundary
 
@@ -179,12 +183,13 @@ The Rust backend owns the authorization decision. The Vue guard mirrors it using
 `GET /api/auth/status`, which supplies both the login requirement and the session state for each
 dashboard navigation. Disabling login applies only to local requests.
 Profile can establish a session from the backup password prompt when login
-is optional. An empty provider selection disables confirmation by mouse and
+is optional. After login the app returns to the page in `?redirect=`, which must be a dashboard path.
+An empty provider selection disables confirmation by mouse and
 keyboard. The browser saves the response as a blob without parsing the backup.
 
 ## Static assets
 
-`web/public/` holds `favicon.svg`, `icons/` (PWA icons), `fonts/` (self-hosted Geist and JetBrains Mono) and a `providers/` tree of PNGs — one per shipped provider, plus the shared refs `claude`, `codex`, `hermes`, `ollama` and the compatibility badges `oai-r`, `oai-cc`, `anthropic-m`. A provider with no PNG is not a bug: `providerIcon.ts` caches the 404 and `ProviderIcon.vue` renders an initial badge, so a provider added later still renders.
+`web/public/` holds `favicon.svg`, `icons/` (logo files), `fonts/` (self-hosted Geist and JetBrains Mono) and a `providers/` tree of PNGs — one per shipped provider, plus the shared refs `claude`, `codex`, `hermes` and the compatibility badges `oai-r`, `oai-cc`, `anthropic-m`. A provider with no PNG is not a bug: `providerIcon.ts` caches the 404 and `ProviderIcon.vue` renders an initial badge, so a provider added later still renders.
 
 **The logo is four files and they are not interchangeable.** `src/assets/logo.svg` is the master mark (512 box, transparent, gradient). `icons/icon-192.svg` and `icon-512.svg` carry the same geometry on a `#0a0a0a` badge. `favicon.svg` is a deliberate small-size variant: the terminal dots are dropped and the stroke thickened, because at 16px the dots fill the fork's counters and the mark renders as a solid blob. `components/BrandMark.vue` is the inline, `currentColor` copy used by the sidebar, the landing page and the how-it-works step, so it takes the colour of whatever tile it sits in. There is no `<text>` in any of them — a font glyph renders differently per platform. Do not "sync" the favicon to the master; that re-breaks the 16px render.
 

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use router_sse::catalog::get_capabilities_for_model;
 use router_sse::providers::registry::registry;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
 /// The `caps` projection `/api/models` puts on every row.
@@ -141,13 +141,7 @@ pub async fn list(State(state): State<AppState>) -> Response {
 /// `PUT /api/models`. The parameter order is inverted relative to
 /// [`set_alias`]: here the stored key is the model and the stored value is the
 /// alias.
-pub async fn update_alias(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update alias").into_response();
-    };
+pub async fn update_alias(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let (Some(model), Some(alias)) = (
         payload.get("model").and_then(Value::as_str),
         payload.get("alias").and_then(Value::as_str),
@@ -202,13 +196,7 @@ pub async fn list_aliases(State(state): State<AppState>) -> Response {
 }
 
 /// `PUT /api/models/alias` — `setModelAlias(alias, model)`, the sane order.
-pub async fn set_alias(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update alias").into_response();
-    };
+pub async fn set_alias(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let (Some(model), Some(alias)) = (
         payload.get("model").and_then(Value::as_str),
         payload.get("alias").and_then(Value::as_str),
@@ -274,13 +262,7 @@ pub async fn disabled_get(
 }
 
 /// `POST /api/models/disabled`.
-pub async fn disabled_post(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to disable models").into_response();
-    };
+pub async fn disabled_post(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let (Some(alias), Some(ids)) = (
         payload.get("providerAlias").and_then(Value::as_str),
         payload.get("ids").and_then(Value::as_array),
@@ -351,13 +333,7 @@ pub async fn custom_list(State(state): State<AppState>) -> Response {
 }
 
 /// `POST /api/models/custom`.
-pub async fn custom_add(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to add custom model").into_response();
-    };
+pub async fn custom_add(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let (Some(provider_alias), Some(id)) = (
         payload.get("providerAlias").and_then(Value::as_str),
         payload.get("id").and_then(Value::as_str),
@@ -509,11 +485,8 @@ pub async fn availability_get(State(state): State<AppState>) -> Response {
 /// `POST /api/models/availability` — `{action:"clearCooldown",provider,model}`.
 pub async fn availability_post(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid request").into_response();
-    };
     let (Some(provider), Some(model)) = (
         payload.get("provider").and_then(Value::as_str),
         payload.get("model").and_then(Value::as_str),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 
 import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 
@@ -10,9 +10,9 @@ const RequestLogger = defineAsyncComponent(() => import("@/components/RequestLog
 const PERIODS = [
 	{ value: "today", label: "Today" },
 	{ value: "24h", label: "24h" },
-	{ value: "7d", label: "7D" },
-	{ value: "30d", label: "30D" },
-	{ value: "60d", label: "60D" },
+	{ value: "7d", label: "7d" },
+	{ value: "30d", label: "30d" },
+	{ value: "60d", label: "60d" },
 	{ value: "all", label: "All" },
 ];
 
@@ -49,6 +49,7 @@ function handleTabChange(value: string) {
         class="w-full sm:w-auto"
         @update:model-value="handleTabChange"
       />
+      <RouterLink to="/dashboard/settings/pricing" class="text-sm text-primary hover:underline sm:ml-auto">Edit prices</RouterLink>
       <SegmentedControl
         v-if="activeTab === 'overview'"
         v-model="period"

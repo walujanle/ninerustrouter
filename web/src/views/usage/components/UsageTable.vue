@@ -86,8 +86,8 @@ onMounted(() => {
 	try {
 		const saved = localStorage.getItem(props.storageKey);
 		if (saved) expanded.value = new Set(JSON.parse(saved));
-	} catch (e) {
-		console.error(`Failed to load ${props.storageKey}:`, e);
+	} catch {
+		// Blocked or unreadable storage: start with every group closed.
 	}
 });
 
@@ -96,8 +96,8 @@ watch(
 	(value) => {
 		try {
 			localStorage.setItem(props.storageKey, JSON.stringify([...value]));
-		} catch (e) {
-			console.error(`Failed to save ${props.storageKey}:`, e);
+		} catch {
+			// Blocked storage only means the open groups are not remembered.
 		}
 	},
 );
@@ -164,7 +164,7 @@ const valueColumns: Record<string, Column[]> = {
                 @click="emit('toggle-sort', col.field)"
               >
                 {{ col.label }}
-                <span aria-hidden="true" class="ml-1">{{ props.sortBy !== col.field ? '↕' : props.sortOrder === 'asc' ? '↑' : '↓' }}</span>
+                <AppIcon :name="props.sortBy !== col.field ? 'unfold_more' : props.sortOrder === 'asc' ? 'arrow_upward' : 'arrow_downward'" class="ml-1 inline text-sm" />
               </button>
             </th>
           </tr>

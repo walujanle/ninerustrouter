@@ -1,6 +1,6 @@
-# Usage by API Key
+# Usage and Limits by API Key
 
-Two dashboard routes report usage per API key. Both need what the dashboard needs: a session cookie,
+Two dashboard routes report usage per API key, and `/api/keys` sets limits. All of them need what the dashboard needs: a session cookie,
 or the local CLI token in the `x-9r-cli-token` header. If you turned dashboard login off, local
 requests need neither.
 
@@ -54,3 +54,30 @@ others count calendar days in the server's time zone, today included.
 
 An unknown period, an empty `keyId` or a repeated one answers 400. A `keyId` that does not exist
 answers 404.
+
+## Limits and expiry
+
+A key can carry a note, one usage limit and an expiry date. Set them on the Endpoint page, or with
+`POST /api/keys` (new key) and `PUT /api/keys/{id}` (existing key):
+
+```json
+{
+  "name": "Team",
+  "note": "CI jobs",
+  "limit": { "type": "usd", "value": 25, "reset": "monthly" },
+  "expiresAt": "2027-01-31T17:00:00.000Z"
+}
+```
+
+| Field | Values |
+|---|---|
+| `limit.type` | `usd` or `tokens` |
+| `limit.reset` | `never`, `daily`, `weekly` (from Monday) or `monthly`, in the server's time zone |
+| `limit`, `expiresAt` | `null` removes it; leaving it out keeps the current value |
+
+`GET /api/keys` returns `limitStatus` with the usage counted so far.
+
+The gateway checks a key before each request. An expired key gets 401 `key_expired`. A key over its
+limit gets 429 `quota_exceeded`. Requests already running are not counted until they finish, so the
+total can end slightly above the limit. Cost limits use the estimated price, so a model without a
+price costs nothing against them. Search and web fetch record no usage and never count.

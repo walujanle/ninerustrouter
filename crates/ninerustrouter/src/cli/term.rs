@@ -1,7 +1,7 @@
 //! Terminal primitives: raw-mode key input, arrow-key menus, prompts.
 //!
-//! The observable behaviour: clear-and-redraw menus, `>` on Windows and `★/☆`
-//! elsewhere, reverse+bright highlight, and the key bindings (up/down/return/
+//! The observable behaviour: clear-and-redraw menus, a `>` pointer with a
+//! reverse+bright highlight, and the key bindings (up/down/return/
 //! escape/ctrl-c).
 //!
 //! `crossterm` supplies the raw mode and key decoding, which is a bug farm to
@@ -76,9 +76,8 @@ pub fn clear_screen() {
 
 /// `selectMenu`: the arrow-key list.
 ///
-/// The selected row is reverse+bright; the pointer is `>` on Windows and `★`
-/// elsewhere, with `☆` for unselected rows. Separator rows are skipped by the
-/// cursor.
+/// The selected row is reverse+bright; the pointer is `>`. Separator rows are
+/// skipped by the cursor.
 pub fn select_menu(
     title: &str,
     items: &[MenuItem],
@@ -107,7 +106,6 @@ pub fn select_menu(
         .position(|&idx| idx >= default_index)
         .unwrap_or(0);
 
-    let is_win = cfg!(windows);
     let _ = enable_raw_mode();
 
     let render = |pos: usize| {
@@ -147,12 +145,7 @@ pub fn select_menu(
                 continue;
             }
             let selected = selectable.get(pos) == Some(&index);
-            let icon = match (selected, is_win) {
-                (true, true) => ">",
-                (true, false) => "★",
-                (false, true) => " ",
-                (false, false) => "☆",
-            };
+            let icon = if selected { ">" } else { " " };
             if selected {
                 let _ = writeln!(
                     out,
@@ -232,13 +225,13 @@ pub fn pause(message: &str) {
     let _ = std::io::stdin().read_line(&mut line);
 }
 
-/// `showStatus`: `✓`/`✗`/`⚠`/`ℹ` with the matching colour.
+/// One line with a status symbol in the matching colour.
 pub fn show_status(message: &str, kind: StatusKind) {
     let (symbol, color) = match kind {
         StatusKind::Success => ("✓", colors::GREEN),
         StatusKind::Error => ("✗", colors::RED),
-        StatusKind::Warning => ("⚠", colors::YELLOW),
-        StatusKind::Info => ("ℹ", colors::CYAN),
+        StatusKind::Warning => ("!", colors::YELLOW),
+        StatusKind::Info => ("i", colors::CYAN),
     };
     println!("{color}{symbol} {message}{}", colors::RESET);
 }

@@ -19,11 +19,9 @@ use crate::runtime_config::memory_config;
 
 /// Session time-to-live.
 const SESSION_TTL_MS: u64 = memory_config::SESSION_TTL_MS as u64;
-/// Per-store caps: runtime sessions, assistant-text sessions, continuation
-/// sessions.
+/// Per-store caps: runtime sessions, assistant-text sessions.
 const MAX_RUNTIME_SESSIONS: usize = 1000;
 const MAX_ASSISTANT_SESSIONS: usize = 5000;
-const MAX_CONTINUATION_SESSIONS: usize = 5000;
 /// Minimum and maximum assistant text used to derive a session id.
 const ASSISTANT_MIN_LEN: usize = 50;
 const ASSISTANT_CAP_LEN: usize = 50;
@@ -122,8 +120,6 @@ static RUNTIME_STORE: LazyLock<Mutex<Store>> =
     LazyLock::new(|| Mutex::new(Store::new(MAX_RUNTIME_SESSIONS)));
 static ASSISTANT_STORE: LazyLock<Mutex<Store>> =
     LazyLock::new(|| Mutex::new(Store::new(MAX_ASSISTANT_SESSIONS)));
-static CONTINUATION_STORE: LazyLock<Mutex<Store>> =
-    LazyLock::new(|| Mutex::new(Store::new(MAX_CONTINUATION_SESSIONS)));
 
 /// `deriveSessionId(connectionId)`.
 pub fn derive_session_id(connection_id: Option<&str>) -> String {
@@ -366,46 +362,6 @@ pub fn resolve_session_id(input: &SessionIdentityInput<'_>) -> String {
     resolve_session_identity(input).0
 }
 
-/// `resolveContinuationId({sessionId, connectionId, scope, ephemeral})`.
-pub fn resolve_continuation_id(
-    session_id: Option<&str>,
-    connection_id: Option<&str>,
-    scope: &str,
-    ephemeral: bool,
-) -> String {
-    if ephemeral {
-        return random_uuid();
-    }
-    let key = format!(
-        "{scope}:{}:{}",
-        connection_id.unwrap_or(""),
-        session_id.unwrap_or("")
-    );
-    let mut store = CONTINUATION_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = store.get(&key) {
-        return existing;
-    }
-    let continuation_id = random_uuid();
-    store.insert(key, continuation_id.clone());
-    continuation_id
-}
-
-/// `toNumericSessionId(sessionId)`: an already-numeric id passes through,
-/// anything else becomes `-<int64>` from the first 8 sha256 bytes with the top
-/// bit cleared.
-pub fn to_numeric_session_id(session_id: Option<&str>) -> Option<String> {
-    let v = session_id.and_then(normalize_session_id)?;
-    if v.parse::<i64>().is_ok() {
-        return Some(v);
-    }
-    let digest = Sha256::digest(v.as_bytes());
-    // SHA-256 is 32 bytes, so the first 8 are always present.
-    let mut head = [0u8; 8];
-    head.copy_from_slice(&digest[..8]);
-    let n = u64::from_be_bytes(head) & 0x7fff_ffff_ffff_ffff;
-    Some(format!("-{n}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,34 +490,5 @@ mod tests {
         let second = resolve_session_id(&input);
         assert_eq!(first, second, "same assistant text reuses the id");
         assert_ne!(first, derive_session_id(Some("c")));
-    }
-
-    #[test]
-    fn numeric_session_ids_pass_through_others_are_hashed() {
-        assert_eq!(to_numeric_session_id(Some("12345")), Some("12345".into()));
-        assert_eq!(to_numeric_session_id(Some("-99")), Some("-99".into()));
-        let hashed = to_numeric_session_id(Some("uuid-here")).unwrap();
-        assert!(hashed.starts_with('-'));
-        assert_eq!(
-            to_numeric_session_id(Some("uuid-here")),
-            Some(hashed.clone()),
-            "deterministic"
-        );
-        assert_eq!(to_numeric_session_id(Some("  ")), None);
-    }
-
-    #[test]
-    fn continuation_ids_are_stable_per_key_unless_ephemeral() {
-        let a = resolve_continuation_id(Some("s1"), Some("c1"), "claude", false);
-        let b = resolve_continuation_id(Some("s1"), Some("c1"), "claude", false);
-        assert_eq!(a, b);
-        assert_ne!(
-            resolve_continuation_id(Some("s2"), Some("c1"), "claude", false),
-            a
-        );
-        assert_ne!(
-            resolve_continuation_id(Some("s1"), Some("c1"), "claude", true),
-            resolve_continuation_id(Some("s1"), Some("c1"), "claude", true)
-        );
     }
 }

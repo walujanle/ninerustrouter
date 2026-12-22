@@ -9,6 +9,9 @@ import ProviderIcon from "@/components/ui/ProviderIcon.vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import { isCustomEmbeddingProvider, useProviders } from "@/constants/providers";
+import { del, get } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 import ConnectionsCard from "@/views/providers/components/ConnectionsCard.vue";
 import ModelsCard from "@/views/providers/components/ModelsCard.vue";
 import EmbeddingExampleCard from "./components/EmbeddingExampleCard.vue";
@@ -78,27 +81,24 @@ const showModels = computed(
 
 async function fetchCustomNode() {
 	if (!isCustom.value) return;
-	try {
-		const res = await fetch("/api/provider-nodes", { cache: "no-store" });
-		const data = await res.json();
+	await attempt("Could not load the provider.", async () => {
+		const data = await get("/api/provider-nodes", { cache: "no-store" }) as Record<string, any>;
 		customNode.value = (data.nodes || []).find((n: Record<string, any>) => n.id === props.id) || null;
-	} catch {
-		customNode.value = null;
-	} finally {
-		customLoading.value = false;
-	}
+	});
+	customLoading.value = false;
 }
 
 onMounted(fetchCustomNode);
 
 async function handleDeleteCustom() {
-	if (!confirm("Delete this Custom Embedding node?")) return;
-	try {
-		const res = await fetch(`/api/provider-nodes/${props.id}`, { method: "DELETE" });
-		if (res.ok) router.push(`/dashboard/media-providers/${props.kind}`);
-	} catch (error) {
-		console.log("Error deleting custom embedding node:", error);
-	}
+	const confirmed = await confirmAction({
+		title: "Delete provider",
+		message: `Delete ${customNode.value?.name || "this provider"} and its connections?`,
+		confirmText: "Delete",
+	});
+	if (!confirmed) return;
+	const deleted = await attempt("Could not delete the provider.", () => del(`/api/provider-nodes/${props.id}`));
+	if (deleted) router.push(`/dashboard/media-providers/${props.kind}`);
 }
 
 function onSaved(node: Record<string, any>) {
@@ -139,7 +139,7 @@ function onSaved(node: Record<string, any>) {
         </div>
         <div class="flex-1">
           <div class="flex flex-wrap items-center gap-2 sm:gap-3">
-            <h1 class="text-3xl font-semibold tracking-tight">{{ provider.name }}</h1>
+            <h2 class="text-3xl font-semibold tracking-tight">{{ provider.name }}</h2>
             <a
               v-if="!isCustom && provider.notice?.apiKeyUrl"
               :href="provider.notice.apiKeyUrl"
@@ -186,7 +186,7 @@ function onSaved(node: Record<string, any>) {
         rel="noopener noreferrer"
         class="inline-flex justify-center rounded bg-blue-700 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 sm:py-0.5"
       >
-        Get API Key →
+        Get API key
       </a>
     </div>
 

@@ -124,13 +124,6 @@ fn find_model<'a>(models: &'a [Model], model_id: &str, _alias_or_id: &str) -> Op
     models.iter().find(|m| m.id == model_id || m.id == base)
 }
 
-/// `normalizeModelId`: digit-hyphen-digit → digit-dot-digit.
-pub fn normalize_model_id(model_id: &str) -> String {
-    static RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(\d)-(\d)").expect("static pattern"));
-    RE.replace_all(model_id, "$1.$2").into_owned()
-}
-
 /// Strip one trailing `(...)` group and trim, matching
 /// `replace(/\([^()]+\)\s*$/, "").trim()`: the `trim` runs even when there is
 /// no group, because the unchanged string is still trimmed.
@@ -334,13 +327,6 @@ mod tests {
             "openai"
         );
         assert_eq!(infer_provider_from_model_name(None), "openai");
-    }
-
-    #[test]
-    fn normalize_model_id_only_touches_digit_hyphen_digit() {
-        assert_eq!(normalize_model_id("claude-sonnet-4-5"), "claude-sonnet-4.5");
-        assert_eq!(normalize_model_id("qwen3-coder-next"), "qwen3-coder-next");
-        assert_eq!(normalize_model_id("glm-4.6"), "glm-4.6");
     }
 
     #[test]

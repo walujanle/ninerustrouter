@@ -185,11 +185,11 @@ pub fn select_model_from_list(
 
     if all_models.is_empty() {
         term::clear_screen();
-        println!("\n🎯 {title}");
+        println!("\n{title}");
         println!("{}", "=".repeat(50));
         println!("\n  No connected providers found.");
         println!("  Please connect a provider in Providers menu first.\n");
-        println!("  m. ✍️  Enter custom model ID");
+        println!("  m. Enter custom model ID");
         println!("  0. Cancel\n");
         let action = term::prompt("Select option (m/0): ");
         if action.trim().eq_ignore_ascii_case("m") {
@@ -212,7 +212,7 @@ pub fn select_model_from_list(
 
     loop {
         term::clear_screen();
-        println!("\n🎯 {title}");
+        println!("\n{title}");
         println!("{}", "=".repeat(50));
         if current.is_empty() {
             println!();
@@ -227,7 +227,7 @@ pub fn select_model_from_list(
                 .filter(|m| m.to_lowercase().contains(&q))
                 .collect();
             println!(
-                "🔍 Search results for \"{query}\": ({} found)\n",
+                "Search results for \"{query}\": ({} found)\n",
                 matched.len()
             );
             if matched.is_empty() {
@@ -271,8 +271,8 @@ pub fn select_model_from_list(
                 println!("  {}. {}", i + 1, m);
             }
             println!();
-            println!("  s. 🔍 Search models");
-            println!("  m. ✍️  Enter custom model ID");
+            println!("  s. Search models");
+            println!("  m. Enter custom model ID");
             println!("  0. Cancel\n");
             let input = term::prompt("Enter choice (number / s / m / 0): ");
             let trimmed = input.trim();
@@ -305,8 +305,8 @@ pub fn select_model_from_list(
             println!("  {}. {} ({} models)", i + 1, name, models.len());
         }
         println!();
-        println!("  s. 🔍 Search models");
-        println!("  m. ✍️  Enter custom model ID");
+        println!("  s. Search models");
+        println!("  m. Enter custom model ID");
         println!("  0. Cancel\n");
         let input = term::prompt("Enter choice (number / keyword / s / m): ");
         let trimmed = input.trim();
@@ -330,7 +330,7 @@ pub fn select_model_from_list(
         {
             let (name, models) = &categories[num - 1];
             term::clear_screen();
-            println!("\n🎯 {title} > {name}");
+            println!("\n{title} > {name}");
             println!("{}", "=".repeat(50));
             if current.is_empty() {
                 println!();

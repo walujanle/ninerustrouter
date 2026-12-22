@@ -3,23 +3,6 @@
 // synchronously.
 import { useRegistryStore } from "@/stores/registry";
 
-// Thinking config definitions
-// options: list of selectable modes ("auto" = no override from server)
-// defaultMode: fallback when user hasn't configured
-// extended: claude-style thinking (thinking.type + budget_tokens) — most providers
-// effort: openai-style reasoning_effort — only openai + codex
-export const THINKING_CONFIG = {
-	extended: {
-		options: ["auto", "on", "off"],
-		defaultMode: "auto",
-		defaultBudgetTokens: 10000,
-	},
-	effort: {
-		options: ["auto", "none", "low", "medium", "high"],
-		defaultMode: "auto",
-	},
-};
-
 export const OPENAI_COMPATIBLE_PREFIX = "openai-compatible-";
 export const ANTHROPIC_COMPATIBLE_PREFIX = "anthropic-compatible-";
 export const CUSTOM_EMBEDDING_PREFIX = "custom-embedding-";

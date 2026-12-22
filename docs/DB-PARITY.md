@@ -1,6 +1,6 @@
 # Database Contract
 
-The schema is declared in `crates/router-db/src/schema.rs`. `SCHEMA_VERSION = 2`. The SQLite file is shared with 9router and the schema is byte-identical: same tables, column order, types, defaults, indexes and PRAGMA set. SQLite only.
+The schema is declared in `crates/router-db/src/schema.rs`. `SCHEMA_VERSION = 3`. The SQLite file is shared with 9router and the schema is byte-identical: same tables, column order, types, defaults, indexes and PRAGMA set. SQLite only.
 
 That identity is the contract. A database can move between the two installs with no migration step, so a row ninerustrouter does not recognise is left untouched, never rewritten or deleted. `crates/router-db` is the module that owns every rule on this page.
 
@@ -94,7 +94,12 @@ CREATE TABLE IF NOT EXISTS apiKeys (
   isActive INTEGER DEFAULT 1,
   createdAt TEXT NOT NULL,
   accessRestricted INTEGER DEFAULT 0,
-  accessAllow TEXT
+  accessAllow TEXT,
+  note TEXT,
+  limitType TEXT,
+  limitValue REAL,
+  limitReset TEXT,
+  expiresAt TEXT
 )
 CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)
 
@@ -135,6 +140,7 @@ CREATE INDEX IF NOT EXISTS idx_uh_ts ON usageHistory(timestamp DESC)
 CREATE INDEX IF NOT EXISTS idx_uh_provider ON usageHistory(provider)
 CREATE INDEX IF NOT EXISTS idx_uh_model ON usageHistory(model)
 CREATE INDEX IF NOT EXISTS idx_uh_conn ON usageHistory(connectionId)
+CREATE INDEX IF NOT EXISTS idx_uh_key_ts ON usageHistory(apiKey, timestamp)
 
 CREATE TABLE IF NOT EXISTS usageDaily (
   dateKey TEXT PRIMARY KEY,
@@ -240,7 +246,7 @@ An empty or whitespace-only `oidcClientSecret` in a settings patch is removed be
 
 ## Paths
 
-`DATA_DIR` = env `DATA_DIR`, else Windows `%APPDATA%/9router`, else `~/.9router`. Windows ignores Unix-style `/...` paths. `DB_DIR = DATA_DIR/db`, `DATA_FILE = DATA_DIR/db/data.sqlite`, plus `BACKUPS_DIR`.
+`DATA_DIR` = env `DATA_DIR`, else Windows `%APPDATA%/9router`, else `~/.9router`. Windows ignores Unix-style `/...` paths. `DB_DIR = DATA_DIR/db`, `DATA_FILE = DATA_DIR/db/data.sqlite`, and backups go to `DATA_DIR/db/backups`.
 
 Files ninerustrouter also writes under `DATA_DIR`: `jwt-secret` (generated if absent), `auth/cli-secret`, `auth/thinking-cache.key` (generated if absent, mode 0600), `machine-id`, `model-catalog.json` (and `model-catalog-raw.json`).
 
@@ -258,7 +264,7 @@ Use `BEGIN IMMEDIATE` for read-modify-write paths (`update_settings`, connection
 
 `consistent_machine_id(salt)` = `sha256(raw + saltValue + extra).hex[..16]`, where `extra` is the `auth/cli-secret` contents **only when** the resolved salt is `9r-cli-auth`. The same SQLite file carries the same derived machine id on both sides.
 
-API key format: `sk-${machineId}-${keyId}-${crc8}`, where `crc8 = HMAC-SHA256(API_KEY_SECRET, machineId + keyId).hex[..8]`. `parse_api_key` accepts 4 parts (new format, CRC validated) or 2 parts (legacy `sk-{random8}`). Defaults: `API_KEY_SECRET = "endpoint-proxy-api-key-secret"`, `MACHINE_ID_SALT = "endpoint-proxy-salt"`.
+API key format: `sk-${machineId}-${keyId}-${crc8}`, where `crc8 = HMAC-SHA256(API_KEY_SECRET, machineId + keyId).hex[..8]`. A key is checked against the `apiKeys` table, so older keys in the `sk-{random8}` form keep working. Defaults: `API_KEY_SECRET = "endpoint-proxy-api-key-secret"`, `MACHINE_ID_SALT = "endpoint-proxy-salt"`.
 
 ## Backup
 
@@ -274,8 +280,8 @@ The full dashboard download and `ninerustrouter backup` both use
 `export_backup_json`. It reads a single SQLite snapshot through `export_db`
 and serializes it once as two-space JSON. The dashboard saves that response
 verbatim so both files carry the same bytes for the same database state. An
-export from a pre-v2 database treats API keys without access-control columns as
-unrestricted, matching the default after migration.
+export from an older database reads missing API-key columns as unrestricted and
+unlimited, matching the default after migration.
 
 **Scoped export.** `GET /api/settings/database?providers=a,b` selects
 only API-key connections for those providers. An explicitly empty selector
@@ -289,7 +295,7 @@ key access fields and the provider scope. A scoped row cannot target another
 provider or overwrite an existing OAuth ID. Duplicate database keys abort the
 transaction. Legacy unscoped section-only files remain supported, including
 an explicit empty array to clear that section. Review the backup before import.
-The dashboard accepts up to 8 MiB for the JSON request including the password.
+The request may be up to 8 MiB, including the password.
 
 **Authentication.** Both operations require a valid CLI token or a session
 and the current dashboard password. Export supports `x-9r-password` and the
@@ -297,14 +303,13 @@ dashboard's `x-9r-password-base64` header for UTF-8 values. Base64 is only
 an encoding. Use TLS for remote access. Import takes the password in the
 request body, separate from any hash in the backup's settings.
 
-**Per-key access control.** `accessRestricted` / `accessAllow` are the only
-columns added since v1. They are additive, so `sync_schema_from_tables` adds them
-on boot and every existing row reads `accessRestricted = 0` (unrestricted).
-`SCHEMA_VERSION = 2` marks those columns and `3` marks the `thinkingCache` table.
-The reference makes the same changes while its migration registry still tops out
-at `m001`, so the additive sync is the only actor on both sides; adding a ninerustrouter migration here would stamp a version
-9router never writes. `export_db` / `import_db` carry the pair, because an
-import that dropped them would silently widen a restricted key.
+**API-key columns.** `accessRestricted` and `accessAllow` limit a key to named models and combos.
+`note`, `limitType`, `limitValue`, `limitReset` and `expiresAt` hold its note, usage limit and
+expiry; NULL means none. All are additive: `sync_schema_from_tables` adds them and `idx_uh_key_ts`
+on boot, and existing keys stay unrestricted. `SCHEMA_VERSION` only gates the safety backup and
+follows 9router's own value, so new columns and indexes do not raise it. Do not add a migration for
+them either, because it would stamp a version 9router never writes. Export and import carry every
+column, so a restore cannot widen a restricted key.
 
 **What `import_db` actually clears.** For a full backup the wipe is six tables — `settings`, `providerConnections`, `providerNodes`, `proxyPools`, `apiKeys`, `combos` — plus `kv` rows in the `modelAliases`, `customModels`, `mitmAlias` and `pricing` scopes. A section the payload omits is skipped entirely, so a scoped file touches only what it carries. Replacing connections also drops the saved model lists of their providers. `usageHistory`, `usageDaily`, `requestDetails` and the `disabledModels` scope are not touched, and `export_db` never emits them, so the payload carries configuration only and an import replaces configuration while leaving usage and disabled-model state in place. Only a literal JSON `false` in `isActive` deactivates a row on import; `null`, a missing key, `0` and `""` all import as active. `combos.models` goes through `JSON.stringify(models || [])`, so any falsy value becomes `[]`. `export_db` spreads each row's `data` blob first and then overlays the fixed columns, so a column always wins over a same-named key in the blob and the payload's key order is the order the dashboard sees.
 
@@ -345,7 +350,7 @@ The sql.js adapter slurps the file into memory once, then every write schedules 
 
 `wal_checkpoint(TRUNCATE)` runs on a 60 s timer on the 9router side and is wrapped in `try {} catch {}`. A TRUNCATE checkpoint issued by 9router while ninerustrouter holds a read snapshot returns `SQLITE_BUSY` and is a no-op: annoying, not corrupting. It does briefly contend for the write lock, so ninerustrouter sees occasional `SQLITE_BUSY` bursts at 60 s boundaries; `busy_timeout` covers it. Raising ninerustrouter's `busy_timeout` to 10000 is defensible; 5000 matches the peer.
 
-`VACUUM` appears nowhere. Backups and pruning only ever touch files inside `BACKUPS_DIR`, never `data.sqlite`. `import_db` wipes tables with `DELETE FROM` inside one transaction, at table level, not file level. The only code that replaces the live file wholesale is the sql.js adapter.
+`VACUUM` appears nowhere. Backups and pruning only ever touch files inside `DATA_DIR/db/backups`, never `data.sqlite`. `import_db` wipes tables with `DELETE FROM` inside one transaction, at table level, not file level. The only code that replaces the live file wholesale is the sql.js adapter.
 
 ### Migration race
 
@@ -365,7 +370,7 @@ Schema-identical is necessary but not sufficient. An upgrade of an existing inst
 |---|---|---|
 | `DATA_DIR/jwt-secret` | `identity::jwt_secret` (`crates/router-db/src/identity.rs`), read by `auth/session.rs` | Regenerating invalidates every session cookie |
 | `auth/cli-secret` | `identity::consistent_machine_id` (`load_cli_secret`) | Feeds the CLI-token machine ID |
-| `DATA_DIR/machine-id` | `identity::raw_machine_id` | Same |
+| `DATA_DIR/machine-id` | `identity::load_raw_machine_id` | Same |
 | `auth/thinking-cache.key` | `repos::thinking::ThinkingStore` | A new key makes the stored reasoning unreadable. Conversations continue without it |
 | `DATA_DIR/model-catalog.json` (+ `-raw`) | `services::model_catalog_sync` (`crates/router-sse/src/services/model_catalog_sync.rs`) | Capability overlay |
 | `DATA_DIR/db/backups/` | `backup.rs` | Backup retention |

@@ -1,27 +1,12 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
+import { logOut, stopServer } from "@/utils/session";
 
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
-
-const emit = defineEmits<{ logout: [] }>();
 
 const trigger = ref<HTMLButtonElement | null>(null);
 
 const isOpen = ref(false);
-const shutdownOpen = ref(false);
-const isShuttingDown = ref(false);
 const menuRef = ref<HTMLElement | null>(null);
-
-async function handleShutdown() {
-	isShuttingDown.value = true;
-	try {
-		await fetch("/api/version/shutdown", { method: "POST" });
-	} catch {
-		// Expected to fail as the server shuts down.
-	}
-	isShuttingDown.value = false;
-	shutdownOpen.value = false;
-}
 
 watch(isOpen, (open, _, onCleanup) => {
 	if (!open) return;
@@ -65,31 +50,20 @@ function close() {
       <button
         type="button"
         class="flex items-center gap-3 w-full px-4 py-2.5 text-sm text-danger hover:bg-red-500/10"
-        @click="close(); shutdownOpen = true"
+        @click="close(); stopServer()"
       >
         <AppIcon name="power_settings_new" class="text-[20px]" />
-        <span class="flex-1 text-left">Shutdown</span>
+        <span class="flex-1 text-left">Stop the server</span>
       </button>
       <button
         type="button"
         class="flex items-center gap-3 w-full px-4 py-2.5 text-sm transition-colors text-danger hover:bg-red-500/10"
-        @click="close(); emit('logout')"
+        @click="close(); logOut()"
       >
         <AppIcon name="logout" class="text-[20px]" />
-        <span class="flex-1 text-left">Logout</span>
+        <span class="flex-1 text-left">Log out</span>
       </button>
     </div>
   </div>
 
-  <ConfirmModal
-    :is-open="shutdownOpen"
-    title="Close Proxy"
-    message="Are you sure you want to close the proxy server?"
-    confirm-text="Close"
-    cancel-text="Cancel"
-    variant="danger"
-    :loading="isShuttingDown"
-    @close="shutdownOpen = false"
-    @confirm="handleShutdown"
-  />
 </template>

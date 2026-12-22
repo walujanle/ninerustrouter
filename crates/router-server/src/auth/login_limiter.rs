@@ -57,60 +57,64 @@ impl Limiter {
         }
     }
 
-    /// `checkLock(ip)`.
     pub fn check_lock(&self, ip: &str, now_ms: i64) -> LockStatus {
         let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(e) = get_entry(&mut attempts, ip, now_ms) else {
-            return LockStatus {
-                locked: false,
-                retry_after: 0,
-            };
-        };
-        if e.lock_until == 0 {
-            return LockStatus {
-                locked: false,
-                retry_after: 0,
-            };
-        }
-        let remaining = e.lock_until - now_ms;
-        if remaining <= 0 {
-            return LockStatus {
-                locked: false,
-                retry_after: 0,
-            };
-        }
-        LockStatus {
-            locked: true,
-            // `Math.ceil(remaining / 1000)`.
-            retry_after: (remaining + 999) / 1000,
-        }
+        lock_status(&mut attempts, ip, now_ms)
     }
 
-    /// `recordFail(ip)`.
-    pub fn record_fail(&self, ip: &str, now_ms: i64) -> FailStatus {
+    /// Charge one attempt before the password is verified, and refuse it while
+    /// the client is locked out. bcrypt is slow, so counting failures only
+    /// afterwards would let a burst of parallel guesses through on one budget.
+    /// [`Self::record_success`] refunds a correct password.
+    pub fn begin_attempt(&self, ip: &str, now_ms: i64) -> Result<FailStatus, LockStatus> {
         let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        let mut e = get_entry(&mut attempts, ip, now_ms).unwrap_or_default();
-        e.fails += 1;
-        e.last_fail_at = now_ms;
-        if e.fails >= MAX_FAILS_BEFORE_LOCK {
-            let step = LOCK_STEPS_MS[(e.lock_level as usize).min(LOCK_STEPS_MS.len() - 1)];
-            e.lock_until = now_ms + step;
-            e.lock_level += 1;
-            e.fails = 0;
+        let lock = lock_status(&mut attempts, ip, now_ms);
+        if lock.locked {
+            return Err(lock);
         }
-        if !attempts.contains_key(ip) && attempts.len() >= MAX_TRACKED_IPS {
-            evict_oldest(&mut attempts);
-        }
-        attempts.insert(ip.to_string(), e);
-        FailStatus {
-            remaining_before_lock: MAX_FAILS_BEFORE_LOCK.saturating_sub(e.fails),
-        }
+        Ok(charge(&mut attempts, ip, now_ms))
+    }
+
+    /// Forget every lockout. The dashboard password was reset locally, so old
+    /// failures say nothing about the new one.
+    pub fn clear(&self) {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        attempts.clear();
     }
 
     /// `recordSuccess(ip)`.
     pub fn record_success(&self, ip: &str) {
         let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         attempts.remove(ip);
+    }
+}
+
+fn lock_status(attempts: &mut HashMap<String, Entry>, ip: &str, now_ms: i64) -> LockStatus {
+    let remaining =
+        get_entry(attempts, ip, now_ms).map_or(0, |entry| (entry.lock_until - now_ms).max(0));
+    LockStatus {
+        locked: remaining > 0,
+        // Whole seconds, rounded up.
+        retry_after: (remaining + 999) / 1000,
+    }
+}
+
+fn charge(attempts: &mut HashMap<String, Entry>, ip: &str, now_ms: i64) -> FailStatus {
+    let mut e = get_entry(attempts, ip, now_ms).unwrap_or_default();
+    e.fails += 1;
+    e.last_fail_at = now_ms;
+    if e.fails >= MAX_FAILS_BEFORE_LOCK {
+        let step = LOCK_STEPS_MS[(e.lock_level as usize).min(LOCK_STEPS_MS.len() - 1)];
+        e.lock_until = now_ms + step;
+        e.lock_level += 1;
+        e.fails = 0;
+    }
+    if !attempts.contains_key(ip) && attempts.len() >= MAX_TRACKED_IPS {
+        evict_oldest(attempts);
+    }
+    attempts.insert(ip.to_string(), e);
+    FailStatus {
+        remaining_before_lock: MAX_FAILS_BEFORE_LOCK.saturating_sub(e.fails),
     }
 }
 
@@ -202,6 +206,26 @@ mod tests {
     use super::*;
 
     const T0: i64 = 1_700_000_000_000;
+
+    impl Limiter {
+        /// Charge a failure even while locked, to reach later lock levels.
+        fn record_fail(&self, ip: &str, now_ms: i64) -> FailStatus {
+            charge(&mut self.attempts.lock().unwrap(), ip, now_ms)
+        }
+    }
+
+    #[test]
+    fn parallel_attempts_share_one_budget() {
+        let l = Limiter::new();
+        // All start before any finishes verifying.
+        let admitted = (0..20)
+            .filter(|_| l.begin_attempt("ip", T0).is_ok())
+            .count();
+        assert_eq!(admitted, MAX_FAILS_BEFORE_LOCK as usize);
+        assert!(l.check_lock("ip", T0).locked);
+        l.clear();
+        assert!(l.begin_attempt("ip", T0).is_ok());
+    }
 
     #[test]
     fn locks_on_the_fifth_failure_for_thirty_seconds() {

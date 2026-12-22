@@ -61,16 +61,6 @@ pub const VALID_OPENAI_CONTENT_TYPES: [&str; 6] = [
     openai_block::FILE,
 ];
 
-/// `VALID_OPENAI_MESSAGE_TYPES`. Note the last entry is Claude's `tool_result`,
-/// not an OpenAI type — `filterToOpenAIFormat` keeps tool_result blocks.
-pub const VALID_OPENAI_MESSAGE_TYPES: [&str; 5] = [
-    openai_block::TEXT,
-    openai_block::IMAGE_URL,
-    openai_block::IMAGE,
-    "tool_calls",
-    claude_block::TOOL_RESULT,
-];
-
 /// `OPENAI_FINISH`.
 pub mod openai_finish {
     pub const STOP: &str = "stop";
@@ -90,5 +80,3 @@ pub mod claude_stop {
 
 /// `MODEL_FALLBACK`.
 pub const MODEL_FALLBACK: &str = "unknown";
-/// `DEFAULT_IMAGE_MIME`.
-pub const DEFAULT_IMAGE_MIME: &str = "image/png";

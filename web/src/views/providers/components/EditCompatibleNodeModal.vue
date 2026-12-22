@@ -6,6 +6,7 @@ import Button from "@/components/ui/UiButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Select from "@/components/ui/UiSelect.vue";
+import { post } from "@/utils/api";
 
 const props = withDefaults(
 	defineProps<{
@@ -27,7 +28,6 @@ const formData = ref({
 	apiType: "chat",
 	baseUrl: "https://api.openai.com/v1",
 });
-const saving = ref(false);
 const checkKey = ref("");
 const checkModelId = ref("");
 const validating = ref(false);
@@ -58,43 +58,23 @@ const canSave = computed(
 	() =>
 		!!formData.value.name.trim() &&
 		!!formData.value.prefix.trim() &&
-		!!formData.value.baseUrl.trim() &&
-		!saving.value,
+		!!formData.value.baseUrl.trim(),
 );
 
-async function handleSubmit() {
-	if (!formData.value.name.trim() || !formData.value.prefix.trim() || !formData.value.baseUrl.trim())
-		return;
-	saving.value = true;
-	try {
-		const payload: Record<string, any> = {
-			name: formData.value.name,
-			prefix: formData.value.prefix,
-			baseUrl: formData.value.baseUrl,
-		};
-		if (!props.isAnthropic) {
-			payload.apiType = formData.value.apiType;
-		}
-		emit("save", payload);
-	} finally {
-		saving.value = false;
-	}
+function handleSubmit() {
+	const { apiType, ...fields } = formData.value;
+	emit("save", props.isAnthropic ? fields : { ...fields, apiType });
 }
 
 async function handleValidate() {
 	validating.value = true;
 	try {
-		const res = await fetch("/api/provider-nodes/validate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				baseUrl: formData.value.baseUrl,
-				apiKey: checkKey.value,
-				type: props.isAnthropic ? "anthropic-compatible" : "openai-compatible",
-				modelId: checkModelId.value.trim() || undefined,
-			}),
-		});
-		const data = await res.json();
+		const data = await post("/api/provider-nodes/validate", {
+			baseUrl: formData.value.baseUrl,
+			apiKey: checkKey.value,
+			type: props.isAnthropic ? "anthropic-compatible" : "openai-compatible",
+			modelId: checkModelId.value.trim() || undefined,
+		}) as { valid?: boolean };
 		validationResult.value = data.valid ? "success" : "failed";
 	} catch {
 		validationResult.value = "failed";
@@ -102,6 +82,11 @@ async function handleValidate() {
 		validating.value = false;
 	}
 }
+
+// A result describes what was checked, not what was typed after it.
+watch([() => formData.value.baseUrl, checkKey, checkModelId, () => props.isOpen], () => {
+	validationResult.value = null;
+});
 </script>
 
 <template>
@@ -164,7 +149,7 @@ async function handleValidate() {
       </Badge>
       <div class="flex gap-2">
         <Button :disabled="!canSave" full-width @click="handleSubmit">
-          {{ saving ? "Saving..." : "Save" }}
+          Save
         </Button>
         <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
       </div>

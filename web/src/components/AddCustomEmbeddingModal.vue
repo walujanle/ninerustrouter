@@ -5,6 +5,8 @@ import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
+import { post, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
 
 // Dual-mode add/edit for custom-embedding provider nodes, plus a "Check" that
 // validates a key + model id against `/api/provider-nodes/validate`.
@@ -61,49 +63,30 @@ const canSubmit = computed(
 async function handleSubmit() {
 	if (!canSubmit.value) return;
 	submitting.value = true;
-	try {
-		const url = isEdit.value ? `/api/provider-nodes/${props.node?.id}` : "/api/provider-nodes";
-		const method = isEdit.value ? "PUT" : "POST";
-		const payload: Record<string, any> = {
-			name: formData.value.name,
-			prefix: formData.value.prefix,
-			baseUrl: formData.value.baseUrl,
-		};
-		if (!isEdit.value) payload.type = "custom-embedding";
-
-		const res = await fetch(url, {
-			method,
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(payload),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			if (isEdit.value) emit("saved", data.node);
-			else emit("created", data.node);
+	await attempt("Could not save the provider.", async () => {
+		const payload = { ...formData.value };
+		if (props.node) {
+			const { node } = await put(`/api/provider-nodes/${props.node.id}`, payload) as { node: Record<string, any> };
+			emit("saved", node);
+		} else {
+			const { node } = await post("/api/provider-nodes", { ...payload, type: "custom-embedding" }) as { node: Record<string, any> };
+			emit("created", node);
 		}
-	} catch (error) {
-		console.log("Error saving custom embedding node:", error);
-	} finally {
-		submitting.value = false;
-	}
+	});
+	submitting.value = false;
 }
 
 async function handleValidate() {
 	validating.value = true;
 	try {
-		const res = await fetch("/api/provider-nodes/validate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				baseUrl: formData.value.baseUrl,
-				apiKey: checkKey.value,
-				type: "custom-embedding",
-				modelId: checkModelId.value.trim() || undefined,
-			}),
-		});
-		validationResult.value = await res.json();
-	} catch {
-		validationResult.value = { valid: false, error: "Network error" };
+		validationResult.value = await post("/api/provider-nodes/validate", {
+			baseUrl: formData.value.baseUrl,
+			apiKey: checkKey.value,
+			type: "custom-embedding",
+			modelId: checkModelId.value.trim() || undefined,
+		}) as Record<string, any>;
+	} catch (error) {
+		validationResult.value = { valid: false, error: (error as Error).message };
 	} finally {
 		validating.value = false;
 	}

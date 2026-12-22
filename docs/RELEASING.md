@@ -38,7 +38,7 @@ node scripts/set-version.mjs --check  # exit 1 if any manifest disagrees (CI run
 ## Cut a release
 
 1. Roll the changelog: move whatever sits under `## [Unreleased]` to a new
-   `## [x.y.z] — YYYY-MM-DD` heading. Only release-visible changes are recorded there
+   `## [x.y.z] - YYYY-MM-DD` heading. Only release-visible changes are recorded there
    (security fixes, breaking changes, added or removed capability); everything else is
    documented in `docs/`, so a release with nothing to announce is normal and is a no-op
    here. Leave the `[Unreleased]` heading in place; `scripts/extract-changelog.mjs`
@@ -63,8 +63,7 @@ does not equal `PROJECT_VERSION`, or if any manifest has drifted.
 
 **Creating the Release is re-runnable.** The step skips when a Release for the
 tag already exists (`gh release view` first), so a re-run after a failed publish
-leg does not abort on `release vX.Y.Z already exists` — which it used to, after
-the assets had already been built.
+leg does not abort on `release vX.Y.Z already exists`.
 
 `workflow_dispatch` runs the build matrix without publishing — use it to smoke a
 leg before tagging.

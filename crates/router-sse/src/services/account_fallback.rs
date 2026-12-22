@@ -184,8 +184,6 @@ pub mod cooldown_ms {
     pub const UNAUTHORIZED: u64 = COOLDOWN_LONG_MS;
     pub const PAYMENT_REQUIRED: u64 = COOLDOWN_LONG_MS;
     pub const NOT_FOUND: u64 = COOLDOWN_LONG_MS;
-    pub const TRANSIENT: u64 = TRANSIENT_COOLDOWN_MS;
-    pub const REQUEST_NOT_ALLOWED: u64 = COOLDOWN_SHORT_MS;
 }
 
 /// The `checkFallbackError` result.
@@ -303,12 +301,6 @@ pub fn get_unavailable_until(cooldown_ms: u64) -> String {
     router_db::time::to_iso(until)
 }
 
-/// `getEarliestRateLimitedUntil(accounts)`: the soonest *future* expiry across
-/// the list, or `None` when none is pending.
-pub fn get_earliest_rate_limited_until(accounts: &[Value]) -> Option<String> {
-    earliest_expiry(accounts.iter().filter_map(|a| a.get("rateLimitedUntil")))
-}
-
 /// `getEarliestModelLockUntil(connection)`: same scan over the flat
 /// `modelLock_*` fields.
 pub fn get_earliest_model_lock_until(connection: &Value) -> Option<String> {
@@ -409,91 +401,6 @@ pub fn is_model_lock_active(connection: &Value, model: Option<&str>) -> bool {
 pub fn build_model_lock_update(model: Option<&str>, cooldown_ms: u64) -> Value {
     let key = get_model_lock_key(model);
     json!({ key: get_unavailable_until(cooldown_ms) })
-}
-
-/// `buildClearModelLocksUpdate(connection)`: every `modelLock_*` field set to
-/// null. Only keys already present are touched; absent ones stay absent.
-pub fn build_clear_model_locks_update(connection: &Value) -> Value {
-    let Some(obj) = connection.as_object() else {
-        return json!({});
-    };
-    let mut cleared = serde_json::Map::new();
-    for key in obj.keys().filter(|k| k.starts_with(MODEL_LOCK_PREFIX)) {
-        cleared.insert(key.clone(), Value::Null);
-    }
-    Value::Object(cleared)
-}
-
-/// `filterAvailableAccounts(accounts, excludeId = null)`.
-pub fn filter_available_accounts(accounts: &[Value], exclude_id: Option<&str>) -> Vec<Value> {
-    accounts
-        .iter()
-        .filter(|acc| {
-            if let Some(id) = exclude_id
-                && acc.get("id").and_then(Value::as_str) == Some(id)
-            {
-                return false;
-            }
-            !is_account_unavailable(acc.get("rateLimitedUntil"))
-        })
-        .cloned()
-        .collect()
-}
-
-/// `resetAccountState(account)`: clear cooldown and backoff after a success.
-pub fn reset_account_state(account: &Value) -> Value {
-    let Some(obj) = account.as_object() else {
-        return account.clone();
-    };
-    let mut out = obj.clone();
-    out.insert("rateLimitedUntil".into(), Value::Null);
-    out.insert("backoffLevel".into(), json!(0));
-    out.insert("lastError".into(), Value::Null);
-    out.insert("status".into(), json!("active"));
-    Value::Object(out)
-}
-
-/// `applyErrorState(account, status, errorText)`.
-///
-/// A decision that says "do not fall back" still records the error, and
-/// `rateLimitedUntil` is assigned unconditionally: a request-scoped 400
-/// therefore clears any pending cooldown on the account rather than leaving it
-/// in place. That is deliberate.
-pub fn apply_error_state(
-    account: &Value,
-    status: u16,
-    error_text: Option<&Value>,
-    provider: Option<&str>,
-) -> Value {
-    let Some(obj) = account.as_object() else {
-        return account.clone();
-    };
-    let backoff_level = obj.get("backoffLevel").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let decision = check_fallback_error(status, error_text, backoff_level, provider);
-
-    let mut out = obj.clone();
-    out.insert(
-        "rateLimitedUntil".into(),
-        if decision.cooldown_ms > 0 {
-            json!(get_unavailable_until(decision.cooldown_ms))
-        } else {
-            Value::Null
-        },
-    );
-    out.insert(
-        "backoffLevel".into(),
-        json!(decision.new_backoff_level.unwrap_or(backoff_level)),
-    );
-    out.insert(
-        "lastError".into(),
-        json!({
-            "status": status,
-            "message": error_text.cloned().unwrap_or(Value::Null),
-            "timestamp": router_db::time::now_iso(),
-        }),
-    );
-    out.insert("status".into(), json!("error"));
-    Value::Object(out)
 }
 
 #[cfg(test)]
@@ -627,62 +534,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_update_nulls_only_the_lock_fields() {
-        let conn = json!({"modelLock_a": 1, "modelLock_b": 2, "keep": 3});
-        assert_eq!(
-            build_clear_model_locks_update(&conn),
-            json!({"modelLock_a": null, "modelLock_b": null})
-        );
-    }
-
-    #[test]
-    fn filter_drops_locked_accounts_and_the_excluded_id() {
-        let soon = get_unavailable_until(60_000);
-        let accounts = json!([
-            {"id": "a", "rateLimitedUntil": soon},
-            {"id": "b", "rateLimitedUntil": null},
-            {"id": "c"},
-        ]);
-        let accounts = accounts.as_array().unwrap().clone();
-        let kept = filter_available_accounts(&accounts, None);
-        assert_eq!(kept.len(), 2);
-        let kept = filter_available_accounts(&accounts, Some("b"));
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0]["id"], json!("c"));
-    }
-
-    #[test]
-    fn reset_state_clears_everything_the_error_state_set() {
-        let account = json!({"id": "a", "rateLimitedUntil": "2030-01-01T00:00:00.000Z", "backoffLevel": 7, "lastError": {"x": 1}, "status": "error"});
-        let out = reset_account_state(&account);
-        assert_eq!(out["rateLimitedUntil"], Value::Null);
-        assert_eq!(out["backoffLevel"], json!(0));
-        assert_eq!(out["lastError"], Value::Null);
-        assert_eq!(out["status"], json!("active"));
-        assert_eq!(out["id"], json!("a"));
-    }
-
-    #[test]
-    fn apply_error_state_records_the_backoff_and_the_error() {
-        let account = json!({"id": "a", "backoffLevel": 2});
-        let out = apply_error_state(&account, 429, Some(&json!("rate limit")), None);
-        assert_eq!(out["backoffLevel"], json!(3));
-        assert_eq!(out["status"], json!("error"));
-        assert_eq!(out["lastError"]["status"], json!(429));
-        assert_eq!(out["lastError"]["message"], json!("rate limit"));
-        assert!(out["rateLimitedUntil"].is_string());
-    }
-
-    #[test]
-    fn apply_error_state_on_a_request_scoped_400_clears_the_cooldown() {
-        let account =
-            json!({"id": "a", "backoffLevel": 2, "rateLimitedUntil": "2030-01-01T00:00:00.000Z"});
-        let out = apply_error_state(&account, 400, Some(&json!("bad body")), None);
-        assert_eq!(out["rateLimitedUntil"], Value::Null);
-        assert_eq!(out["backoffLevel"], json!(2));
-    }
-
-    #[test]
     fn retry_after_formats_human_units() {
         assert_eq!(format_retry_after(None), "");
         assert_eq!(format_retry_after(Some("")), "");
@@ -696,22 +547,6 @@ mod tests {
             format_retry_after(Some("1970-01-01T00:00:00.000Z")),
             "reset after 0s"
         );
-    }
-
-    #[test]
-    fn earliest_expiry_ignores_past_and_malformed_entries() {
-        let past = "1970-01-01T00:00:00.000Z";
-        let soon = get_unavailable_until(60_000);
-        let later = get_unavailable_until(600_000);
-        let accounts = json!([
-            {"rateLimitedUntil": past},
-            {"rateLimitedUntil": "not a date"},
-            {"rateLimitedUntil": null},
-            {"rateLimitedUntil": later},
-            {"rateLimitedUntil": soon},
-        ]);
-        let earliest = get_earliest_rate_limited_until(accounts.as_array().unwrap()).unwrap();
-        assert_eq!(earliest, soon);
     }
 
     #[test]

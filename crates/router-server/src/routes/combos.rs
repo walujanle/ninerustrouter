@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use router_sse::services::combo::reset_combo_rotation;
 use router_sse::services::combo_presets::{build_preset_items, is_preset_source};
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
 /// `VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/`.
@@ -95,13 +95,7 @@ pub async fn list(State(state): State<AppState>) -> Response {
 }
 
 /// `POST /api/combos`.
-pub async fn create(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to create combo").into_response();
-    };
+pub async fn create(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let Some(name) = payload.get("name").and_then(Value::as_str) else {
         return ApiError::bad_request("Name is required").into_response();
     };
@@ -163,12 +157,8 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update combo").into_response();
-    };
-
     if let Some(name) = payload.get("name").and_then(Value::as_str) {
         if !is_valid_name(name) {
             return ApiError::bad_request(INVALID_NAME).into_response();
@@ -233,8 +223,25 @@ pub async fn update(
         }
     }
 
+    let prev_name = prev
+        .as_ref()
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let Ok(combo) = state
-        .write(move |tx| router_db::repos::combos::update_combo(tx, &id, &payload))
+        .write({
+            let prev_name = prev_name.clone();
+            move |tx| {
+                let combo = router_db::repos::combos::update_combo(tx, &id, &payload)?;
+                if let Some(from) = &prev_name
+                    && let Some(to) = combo.as_ref().and_then(|c| c["name"].as_str())
+                    && from != to
+                {
+                    router_db::repos::settings::move_combo_strategy(tx, from, Some(to))?;
+                }
+                Ok(combo)
+            }
+        })
         .await
     else {
         return ApiError::internal("Failed to update combo").into_response();
@@ -243,10 +250,7 @@ pub async fn update(
         return ApiError::not_found("Combo not found").into_response();
     };
 
-    let prev_name = prev
-        .as_ref()
-        .and_then(|p| p.get("name"))
-        .and_then(Value::as_str);
+    let prev_name = prev_name.as_deref();
     let new_name = combo.get("name").and_then(Value::as_str);
     if let Some(prev_name) = prev_name {
         reset_combo_rotation(Some(prev_name));
@@ -271,16 +275,27 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
         .ok()
         .flatten();
 
+    let name = prev
+        .as_ref()
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
     match state
-        .write(move |tx| router_db::repos::combos::delete_combo(tx, &id))
+        .write({
+            let name = name.clone();
+            move |tx| {
+                let deleted = router_db::repos::combos::delete_combo(tx, &id)?;
+                if deleted && let Some(name) = &name {
+                    router_db::repos::settings::move_combo_strategy(tx, name, None)?;
+                }
+                Ok(deleted)
+            }
+        })
         .await
     {
         Ok(true) => {
-            if let Some(name) = prev
-                .as_ref()
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-            {
+            if let Some(name) = &name {
                 reset_combo_rotation(Some(name));
             }
             Json(json!({ "success": true })).into_response()
@@ -339,9 +354,8 @@ pub async fn presets(
 /// `POST /api/combos/presets`.
 pub async fn create_presets(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let payload = body.map(|Json(v)| v).unwrap_or(json!({}));
     let Some(source) = payload.get("source").and_then(Value::as_str) else {
         return invalid_source();
     };

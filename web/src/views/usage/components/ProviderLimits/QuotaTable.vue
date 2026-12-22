@@ -193,7 +193,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
             aria-hidden="true"
           />
           <span class="sr-only">{{ getColorClasses(quota.remaining).status }}</span>
-          <span :class="`${nameText} font-medium text-text-primary truncate`">
+          <span :class="`${nameText} font-medium text-text-main truncate`">
             {{ quota.name }}
           </span>
         </div>
@@ -252,7 +252,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
           <template v-if="formatResetTime(quota.resetAt) !== '-' || formatResetTimeDisplay(quota.resetAt)">
             <template v-if="props.compact">
               <div
-                :class="`${resetPrimary} text-text-primary font-medium truncate`"
+                :class="`${resetPrimary} text-text-main font-medium truncate`"
                 :title="formatResetTimeDisplay(quota.resetAt) || ''"
               >
                 {{
@@ -268,7 +268,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
               <div class="min-w-0 space-y-0.5">
                 <div
                   v-if="formatResetTime(quota.resetAt) !== '-'"
-                  :class="`${resetPrimary} text-text-primary font-medium truncate`"
+                  :class="`${resetPrimary} text-text-main font-medium truncate`"
                 >
                   {{
                     quota.recurring !== false
@@ -292,7 +292,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         <button
           v-if="hasHideAction"
           type="button"
-          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-black/5 hover:text-text-primary dark:hover:bg-white/5"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-black/5 hover:text-text-main dark:hover:bg-white/5"
           title="Hide this quota row"
           :aria-label="`Hide quota ${quota.name}`"
           @click="props.onHideQuota?.(quota)"
@@ -314,7 +314,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         <button
           type="button"
           :disabled="page === 1"
-          class="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+          class="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
           @click="page = Math.max(1, page - 1)"
         >
           Prev
@@ -322,7 +322,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         <button
           type="button"
           :disabled="page === totalPages"
-          class="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+          class="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
           @click="page = Math.min(totalPages, page + 1)"
         >
           Next

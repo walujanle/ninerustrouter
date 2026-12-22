@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
 use axum::response::{IntoResponse, Response};
 use dashmap::DashMap;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 
 /// The exa MCP server entry the Claude writer installs. Cowork is dropped, so
 /// the one entry is inlined rather than carrying the whole plugin catalogue.
@@ -58,24 +57,22 @@ fn parse_jsonc(text: &str) -> Option<Value> {
     })
 }
 
-/// Drop a comma that is followed only by whitespace and a closing brace/bracket.
+/// Drop a comma that is followed only by whitespace and a closing brace or
+/// bracket. Text inside a JSON string is copied as is.
 fn strip_trailing_commas(text: &str) -> String {
-    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b',' {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && (bytes[j] == b'}' || bytes[j] == b']') {
-                i += 1;
-                continue;
-            }
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = c == '\\' && !escaped;
+        } else if c == '"' {
+            in_string = true;
+        } else if c == ',' && text[i + 1..].trim_start().starts_with(['}', ']']) {
+            continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        out.push(c);
     }
     out
 }
@@ -93,26 +90,69 @@ fn read_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn write_text(path: &Path, contents: &str) -> Result<(), std::io::Error> {
-    if let Some(dir) = path.parent() {
+/// The file's text, or `None` when it does not exist. A file that exists but
+/// cannot be read is an error, so a writer never mistakes it for an empty one.
+fn read_existing(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn unparsable(path: &Path, reason: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} was left unchanged because it could not be parsed: {reason}",
+        path.display()
+    ))
+}
+
+/// The JSON object in a user's config file, empty when there is no file yet.
+fn read_json_object(path: &Path) -> std::io::Result<serde_json::Map<String, Value>> {
+    match read_existing(path)? {
+        Some(text) if !text.trim().is_empty() => match parse_jsonc(&text) {
+            Some(Value::Object(map)) => Ok(map),
+            _ => Err(unparsable(path, "expected a JSON object")),
+        },
+        _ => Ok(serde_json::Map::new()),
+    }
+}
+
+/// Replace a config file in one step, so a crash cannot leave half of it.
+///
+/// A symlinked dotfile keeps its link, and the file keeps its permissions. A new
+/// file is private to the user because these files hold API keys.
+fn write_text(path: &Path, contents: &str) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, contents)
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".ninerustrouter.tmp");
+    let tmp = target.with_file_name(name);
+    let written = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&tmp)?;
+        std::io::Write::write_all(&mut file, contents.as_bytes())?;
+        if let Ok(existing) = std::fs::metadata(&target) {
+            file.set_permissions(existing.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Pretty-print a value as 2-space-indented JSON.
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_string())
-}
-
-async fn parse_body(
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Map<String, Value>, ApiError> {
-    match body {
-        Ok(Json(Value::Object(map))) => Ok(map),
-        Ok(_) => Err(ApiError::bad_request("Invalid request body")),
-        Err(_) => Err(ApiError::bad_request("Invalid JSON body")),
-    }
 }
 
 // ── Claude Code ───────────────────────────────────────────────────────────
@@ -121,6 +161,7 @@ async fn parse_body(
 const CLAUDE_RESET_ENV_KEYS: &[&str] = &[
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -142,10 +183,7 @@ fn write_claude_json_mcp(mcp_servers: Option<Value>) -> std::io::Result<()> {
     let Some(path) = claude_json_path() else {
         return Ok(());
     };
-    let mut data = read_text(&path)
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let mut data = read_json_object(&path)?;
 
     match mcp_servers.and_then(|v| v.as_object().cloned()) {
         Some(servers) if !servers.is_empty() => {
@@ -161,9 +199,9 @@ fn write_claude_json_mcp(mcp_servers: Option<Value>) -> std::io::Result<()> {
         }
         _ => {
             if let Some(servers) = data.get_mut("mcpServers").and_then(Value::as_object_mut) {
-                servers.remove("exa");
+                servers.shift_remove("exa");
                 if servers.is_empty() {
-                    data.remove("mcpServers");
+                    data.shift_remove("mcpServers");
                 }
             }
         }
@@ -209,11 +247,43 @@ pub async fn claude_get() -> Response {
     .into_response()
 }
 
+/// Merge a posted `env` into Claude Code's settings. An empty value removes its
+/// key, and a setting that was not posted keeps its value.
+fn merge_claude_env(
+    settings: &mut serde_json::Map<String, Value>,
+    env: serde_json::Map<String, Value>,
+    compact_window: Option<&Value>,
+) {
+    const COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+    let mut merged = settings
+        .get("env")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let window = compact_window.map(|window| (COMPACT_WINDOW.to_string(), window.clone()));
+    for (key, value) in env.into_iter().chain(window) {
+        if !is_truthy(&value) {
+            merged.shift_remove(&key);
+            continue;
+        }
+        let value = match value {
+            Value::String(base) if key == "ANTHROPIC_BASE_URL" => {
+                Value::String(normalize_base_url(&base))
+            }
+            // Claude Code reads environment values as text.
+            Value::Number(number) => Value::String(number.to_string()),
+            other => other,
+        };
+        merged.insert(key, value);
+    }
+    settings.insert("hasCompletedOnboarding".into(), Value::Bool(true));
+    settings.insert("env".into(), Value::Object(merged));
+}
+
 /// `POST /api/cli-tools/claude-settings`.
-pub async fn claude_post(body: Result<Json<Value>, JsonRejection>) -> Response {
-    let body = match parse_body(body).await {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
+pub async fn claude_post(JsonBody(body): JsonBody) -> Response {
+    let Value::Object(body) = body else {
+        return ApiError::bad_request("Invalid request body").into_response();
     };
     let Some(env) = body.get("env").and_then(Value::as_object).cloned() else {
         return ApiError::bad_request("Invalid env object").into_response();
@@ -223,66 +293,27 @@ pub async fn claude_post(body: Result<Json<Value>, JsonRejection>) -> Response {
     };
     let _guard = lock_for(&settings_path).await;
 
-    let mut env = env;
-    if let Some(base) = env.get("ANTHROPIC_BASE_URL").and_then(Value::as_str) {
-        env.insert(
-            "ANTHROPIC_BASE_URL".into(),
-            Value::String(normalize_base_url(base)),
-        );
-    }
-
-    // A stored token wins: an incoming one is dropped so Reset is the only way
-    // to clear it.
-    let mut current = read_text(&settings_path)
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    if current
-        .get("env")
-        .and_then(|e| e.get("ANTHROPIC_AUTH_TOKEN"))
-        .is_some()
-    {
-        env.remove("ANTHROPIC_AUTH_TOKEN");
-    }
-
-    let mut merged_env = current
-        .get("env")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for (k, v) in env {
-        merged_env.insert(k, v);
-    }
-    match body.get("autoCompactWindow").filter(|v| is_truthy(v)) {
-        Some(w) => {
-            merged_env.insert(
-                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(),
-                Value::String(match w {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                }),
-            );
+    let mut current = match read_json_object(&settings_path) {
+        Ok(current) => current,
+        Err(e) => {
+            return ApiError::internal(format!("Failed to update claude settings: {e}"))
+                .into_response();
         }
-        None => {
-            merged_env.remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
-        }
-    }
-
-    current.insert("hasCompletedOnboarding".into(), Value::Bool(true));
-    current.insert("env".into(), Value::Object(merged_env));
+    };
+    merge_claude_env(&mut current, env, body.get("autoCompactWindow"));
 
     if let Err(e) = write_text(&settings_path, &pretty(&Value::Object(current))) {
         return ApiError::internal(format!("Failed to update claude settings: {e}"))
             .into_response();
     }
-    let mcp = if is_truthy(body.get("exaMcpEnabled").unwrap_or(&Value::Null)) {
-        Some(json!({ "exa": { "type": "http", "url": EXA_MCP_URL } }))
-    } else {
-        None
-    };
-    if let Err(e) = write_claude_json_mcp(mcp) {
-        return ApiError::internal(format!("Failed to update claude settings: {e}"))
-            .into_response();
+    // Absent means "leave it": the terminal menu sends only the model it changed.
+    if let Some(enabled) = body.get("exaMcpEnabled") {
+        let mcp =
+            is_truthy(enabled).then(|| json!({ "exa": { "type": "http", "url": EXA_MCP_URL } }));
+        if let Err(e) = write_claude_json_mcp(mcp) {
+            return ApiError::internal(format!("Failed to update claude settings: {e}"))
+                .into_response();
+        }
     }
     Json(json!({ "success": true, "message": "Settings updated successfully" })).into_response()
 }
@@ -294,20 +325,23 @@ pub async fn claude_delete() -> Response {
     };
     let _guard = lock_for(&settings_path).await;
 
-    let Some(text) = read_text(&settings_path) else {
+    if !settings_path.exists() {
         return Json(json!({ "success": true, "message": "No settings file to reset" }))
             .into_response();
+    }
+    let mut current = match read_json_object(&settings_path) {
+        Ok(current) => current,
+        Err(e) => {
+            return ApiError::internal(format!("Failed to reset claude settings: {e}"))
+                .into_response();
+        }
     };
-    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-        return ApiError::internal("Failed to reset claude settings").into_response();
-    };
-    let mut current = parsed.as_object().cloned().unwrap_or_default();
     if let Some(env) = current.get_mut("env").and_then(Value::as_object_mut) {
         for key in CLAUDE_RESET_ENV_KEYS {
-            env.remove(*key);
+            env.shift_remove(*key);
         }
         if env.is_empty() {
-            current.remove("env");
+            current.shift_remove("env");
         }
     }
     if let Err(e) = write_text(&settings_path, &pretty(&Value::Object(current))) {
@@ -337,28 +371,30 @@ fn codex_has_9router(config: &str) -> bool {
 }
 
 /// Set `a.b.c = value` in a `toml_edit` document, creating tables as needed.
+/// Inline tables (`a = { b = 1 }`) are extended rather than replaced.
 fn set_dotted(doc: &mut toml_edit::DocumentMut, dotted: &str, value: toml_edit::Item) {
-    let parts: Vec<&str> = dotted.split('.').collect();
-    let mut table = doc.as_table_mut();
-    for part in &parts[..parts.len() - 1] {
-        if !table.contains_key(part) || !table[part].is_table() {
-            table[part] = toml_edit::Item::Table(toml_edit::Table::new());
+    let (parents, key) = dotted.rsplit_once('.').unwrap_or(("", dotted));
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for part in parents.split('.').filter(|p| !p.is_empty()) {
+        let item = table.entry(part).or_insert_with(toml_edit::table);
+        if !item.is_table_like() {
+            *item = toml_edit::table();
         }
-        table = table[part].as_table_mut().expect("just ensured a table");
+        table = item.as_table_like_mut().expect("just ensured a table");
     }
-    table[parts[parts.len() - 1]] = value;
+    table.insert(key, value);
 }
 
 fn remove_dotted(doc: &mut toml_edit::DocumentMut, dotted: &str) {
-    let parts: Vec<&str> = dotted.split('.').collect();
-    let mut table = doc.as_table_mut();
-    for part in &parts[..parts.len() - 1] {
-        match table.get_mut(part).and_then(|i| i.as_table_mut()) {
+    let (parents, key) = dotted.rsplit_once('.').unwrap_or(("", dotted));
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for part in parents.split('.').filter(|p| !p.is_empty()) {
+        match table.get_mut(part).and_then(|i| i.as_table_like_mut()) {
             Some(t) => table = t,
             None => return,
         }
     }
-    table.remove(parts[parts.len() - 1]);
+    table.remove(key);
 }
 
 /// `GET /api/cli-tools/codex-settings`.
@@ -389,10 +425,9 @@ pub async fn codex_get() -> Response {
 }
 
 /// `POST /api/cli-tools/codex-settings`.
-pub async fn codex_post(body: Result<Json<Value>, JsonRejection>) -> Response {
-    let body = match parse_body(body).await {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
+pub async fn codex_post(JsonBody(body): JsonBody) -> Response {
+    let Value::Object(body) = body else {
+        return ApiError::bad_request("Invalid request body").into_response();
     };
     let str_of = |k: &str| {
         body.get(k)
@@ -410,9 +445,18 @@ pub async fn codex_post(body: Result<Json<Value>, JsonRejection>) -> Response {
     };
     let _guard = lock_for(&config_path).await;
 
-    let mut doc = read_text(&config_path)
-        .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
-        .unwrap_or_default();
+    let parsed = read_existing(&config_path).and_then(|text| {
+        text.unwrap_or_default()
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| unparsable(&config_path, e))
+    });
+    let mut doc = match parsed {
+        Ok(doc) => doc,
+        Err(e) => {
+            return ApiError::internal(format!("Failed to update codex settings: {e}"))
+                .into_response();
+        }
+    };
 
     doc["model"] = toml_edit::value(model);
     doc["model_provider"] = toml_edit::value("9router");
@@ -485,8 +529,8 @@ pub async fn codex_delete() -> Response {
             .ok()
             .and_then(|v| v.as_object().cloned())
     {
-        auth.remove("OPENAI_API_KEY");
-        auth.remove("auth_mode");
+        auth.shift_remove("OPENAI_API_KEY");
+        auth.shift_remove("auth_mode");
         let _ = if auth.is_empty() {
             std::fs::remove_file(&auth_path)
         } else {
@@ -514,7 +558,7 @@ fn hermes_env_path() -> Option<PathBuf> {
 /// Editing stays regex-based on purpose: routing the user's hand-edited YAML
 /// through a serializer would reorder keys and drop comments.
 mod yaml {
-    use regex::Regex;
+    use regex::{NoExpand, Regex};
     use std::sync::LazyLock;
 
     pub static MODEL_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -632,7 +676,7 @@ mod yaml {
 
     pub fn upsert_model(yaml: &str, block: &str) -> String {
         if MODEL_BLOCK.is_match(yaml) {
-            MODEL_BLOCK.replace(yaml, block).into_owned()
+            MODEL_BLOCK.replace(yaml, NoExpand(block)).into_owned()
         } else if yaml.is_empty() {
             block.to_string()
         } else {
@@ -642,7 +686,7 @@ mod yaml {
 
     pub fn upsert_delegation(yaml: &str, block: &str) -> String {
         if DELEGATION_BLOCK.is_match(yaml) {
-            DELEGATION_BLOCK.replace(yaml, block).into_owned()
+            DELEGATION_BLOCK.replace(yaml, NoExpand(block)).into_owned()
         } else if yaml.is_empty() || yaml.ends_with('\n') {
             format!("{yaml}{block}")
         } else {
@@ -673,12 +717,12 @@ mod yaml {
             Some(caps) => {
                 let body = caps.get(1).map(|m| m.as_str()).unwrap_or("");
                 let new_body = if role_re.is_match(body) {
-                    role_re.replace(body, block).into_owned()
+                    role_re.replace(body, NoExpand(block)).into_owned()
                 } else {
                     format!("{body}{block}")
                 };
                 AUX_BLOCK
-                    .replace(yaml, format!("auxiliary:\n{new_body}"))
+                    .replace(yaml, NoExpand(&format!("auxiliary:\n{new_body}")))
                     .into_owned()
             }
         }
@@ -694,7 +738,7 @@ mod yaml {
             AUX_BLOCK.replace(yaml, "").into_owned()
         } else {
             AUX_BLOCK
-                .replace(yaml, format!("auxiliary:\n{new_body}"))
+                .replace(yaml, NoExpand(&format!("auxiliary:\n{new_body}")))
                 .into_owned()
         }
     }
@@ -755,10 +799,9 @@ pub async fn hermes_get(
 }
 
 /// `POST /api/cli-tools/hermes-settings`.
-pub async fn hermes_post(body: Result<Json<Value>, JsonRejection>) -> Response {
-    let body = match parse_body(body).await {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
+pub async fn hermes_post(JsonBody(body): JsonBody) -> Response {
+    let Value::Object(body) = body else {
+        return ApiError::bad_request("Invalid request body").into_response();
     };
     let Some(base_url) = body
         .get("baseUrl")
@@ -801,13 +844,30 @@ pub async fn hermes_post(body: Result<Json<Value>, JsonRejection>) -> Response {
         return ApiError::bad_request("invalid role").into_response();
     }
 
+    let api_key = body
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
+    // A newline would append further variables to the user's `.env`. Reject it
+    // rather than strip it: a folded value stores a different key than the one
+    // shown.
+    if api_key.is_some_and(|key| key.contains(['\n', '\r'])) {
+        return ApiError::bad_request("API key must not contain a newline").into_response();
+    }
+
     let (Some(config_path), Some(env_path)) = (hermes_config_path(), hermes_env_path()) else {
         return ApiError::internal("No home directory").into_response();
     };
     let _guard = lock_for(&config_path).await;
     let normalized = normalize_base_url(base_url);
 
-    let mut new_yaml = read_text(&config_path).unwrap_or_default();
+    let mut new_yaml = match read_existing(&config_path) {
+        Ok(existing) => existing.unwrap_or_default(),
+        Err(e) => {
+            return ApiError::internal(format!("Failed to update hermes settings: {e}"))
+                .into_response();
+        }
+    };
     for (role, model) in &selections {
         new_yaml = match role.as_str() {
             "default" => yaml::upsert_model(&new_yaml, &yaml::model_block(model, &normalized)),
@@ -826,21 +886,18 @@ pub async fn hermes_post(body: Result<Json<Value>, JsonRejection>) -> Response {
             .into_response();
     }
 
-    if let Some(api_key) = body.get("apiKey").and_then(Value::as_str)
-        && !api_key.is_empty()
-    {
-        // The key is pasted from the dashboard, so it can carry a newline. An
-        // unescaped newline would end the line and append further variables to
-        // the operator's `.env`, so reject rather than sanitise: a folded value
-        // would silently store a different key than the one shown.
-        if api_key.contains(['\n', '\r']) {
-            return ApiError::bad_request("API key must not contain a newline").into_response();
-        }
-        let existing = read_text(&env_path).unwrap_or_default();
+    if let Some(api_key) = api_key {
+        let existing = match read_existing(&env_path) {
+            Ok(existing) => existing.unwrap_or_default(),
+            Err(e) => {
+                return ApiError::internal(format!("Failed to update hermes settings: {e}"))
+                    .into_response();
+            }
+        };
         let re = regex::Regex::new(r"(?m)^OPENAI_API_KEY=.*$").expect("static pattern");
         let line = format!("OPENAI_API_KEY={api_key}");
         let updated = if re.is_match(&existing) {
-            re.replace(&existing, line.as_str()).into_owned()
+            re.replace(&existing, regex::NoExpand(&line)).into_owned()
         } else if !existing.is_empty() && !existing.ends_with('\n') {
             format!("{existing}\n{line}\n")
         } else {
@@ -904,15 +961,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_env_changes_only_what_was_posted() {
+        let mut settings = json!({
+            "theme": "dark",
+            "env": {
+                "ANTHROPIC_AUTH_TOKEN": "sk-old",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "cx/old",
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "198000",
+                "MINE": "kept",
+            },
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let env = json!({
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:20129",
+            "ANTHROPIC_AUTH_TOKEN": "sk-new",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "",
+        });
+        merge_claude_env(&mut settings, env.as_object().cloned().unwrap(), None);
+        assert_eq!(settings["theme"], "dark");
+        assert_eq!(
+            settings["env"],
+            json!({
+                "ANTHROPIC_AUTH_TOKEN": "sk-new",
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "198000",
+                "MINE": "kept",
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:20129/v1",
+            })
+        );
+
+        merge_claude_env(&mut settings, Default::default(), Some(&json!("")));
+        assert!(
+            settings["env"]
+                .get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn trailing_commas_are_stripped() {
         let cleaned = strip_trailing_commas(r#"{"a":1,"b":[1,2,],}"#);
         assert_eq!(cleaned, r#"{"a":1,"b":[1,2]}"#);
         let parsed: Value = serde_json::from_str(&cleaned).unwrap();
         assert_eq!(parsed["b"][1], json!(2));
-        // The regex does not parse strings, so a comma before a brace inside
-        // one is stripped too. Only reachable when the strict parse already
-        // failed, and kept for parity.
-        assert_eq!(strip_trailing_commas(r#"{"a":"x,}"}"#), r#"{"a":"x}"}"#);
+        // Strings keep their commas, escaped quotes and non-ASCII text.
+        assert_eq!(
+            strip_trailing_commas(r#"{"a":"\"é,}",}"#),
+            r#"{"a":"\"é,}"}"#
+        );
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_parsed_is_an_error_not_an_empty_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(read_json_object(&path).unwrap().is_empty());
+        std::fs::write(&path, "{ // comment\n \"a\": 1 }").unwrap();
+        assert!(read_json_object(&path).is_err());
+        write_text(&path, r#"{"a":1,}"#).unwrap();
+        assert_eq!(read_json_object(&path).unwrap()["a"], json!(1));
+        // The temporary file does not stay behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -946,6 +1056,20 @@ mod tests {
         remove_dotted(&mut doc, "model_providers.9router");
         assert!(!codex_has_9router(&doc.to_string()));
         assert!(doc.to_string().contains("keep = 1"));
+
+        let mut inline: toml_edit::DocumentMut = "model_providers = { mine = { name = \"x\" } }\n"
+            .parse()
+            .unwrap();
+        set_dotted(
+            &mut inline,
+            "model_providers.9router",
+            toml_edit::Item::Table(toml_edit::Table::new()),
+        );
+        assert!(inline["model_providers"].get("9router").is_some());
+        assert_eq!(
+            inline["model_providers"]["mine"]["name"].as_str(),
+            Some("x")
+        );
     }
 
     #[test]
@@ -956,6 +1080,8 @@ mod tests {
         let replaced = yaml::upsert_model(&with_model, &yaml::model_block("m2", "http://x/v1"));
         assert!(replaced.contains("m2"));
         assert_eq!(replaced.matches("model:").count(), 1);
+        // The key reference is literal text, not a regex capture to expand.
+        assert!(replaced.contains("api_key: ${OPENAI_API_KEY}"));
         let removed = yaml::remove_model(&replaced);
         assert!(!removed.contains("default: \"m2\""));
         assert!(removed.contains("other: 1"));

@@ -177,7 +177,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
     ));
 
     menu::show_menu_with_back(
-        "🔌 Providers Management",
+        "Providers Management",
         breadcrumb,
         "← Back",
         0,
@@ -224,7 +224,7 @@ fn show_provider_detail(
     is_oauth: bool,
     breadcrumb: &[String],
 ) {
-    let title = format!("🔌 {name} ({})", if is_oauth { "OAUTH" } else { "API" });
+    let title = format!("{name} ({})", if is_oauth { "OAUTH" } else { "API" });
     let header = {
         let registry = ctx.api.get_registry();
         let row = Row {
@@ -376,7 +376,7 @@ fn show_connection_actions(ctx: &Ctx, conn: &Value, breadcrumb: &[String]) {
     let mut crumb = breadcrumb.to_vec();
     crumb.push(name.clone());
     menu::show_menu_with_back(
-        &format!("🔌 {name}"),
+        &name,
         &crumb,
         "← Back",
         0,
@@ -389,7 +389,7 @@ fn show_connection_actions(ctx: &Ctx, conn: &Value, breadcrumb: &[String]) {
 /// `handleAddApiKeyConnection`.
 fn handle_add_api_key(ctx: &Ctx, provider_id: &str, provider_name: &str) {
     term::clear_screen();
-    println!("\n➕ Add {provider_name} API Key Connection\n");
+    println!("\n+ Add {provider_name} API Key Connection\n");
 
     let name = term::prompt("Connection Name: ");
     if name.is_empty() {
@@ -409,9 +409,9 @@ fn handle_add_api_key(ctx: &Ctx, provider_id: &str, provider_name: &str) {
         &json!({ "provider": provider_id, "name": name, "apiKey": api_key }),
     );
     if result.success {
-        term::show_status("✓ Connection created successfully!", StatusKind::Success);
+        term::show_status("Connection created successfully!", StatusKind::Success);
     } else {
-        term::show_status(&format!("✗ Failed: {}", result.error), StatusKind::Error);
+        term::show_status(&format!("Failed: {}", result.error), StatusKind::Error);
     }
     term::pause("Press Enter to continue...");
 }
@@ -455,7 +455,7 @@ fn handle_add_auth_code(ctx: &Ctx, provider_id: &str, provider_name: &str) {
 
     term::clear_screen();
     term::show_header(
-        "🔐 OAuth Login",
+        "OAuth Login",
         &format!("Providers > {provider_name} > Add Connection"),
     );
     println!(
@@ -589,7 +589,7 @@ fn handle_add_device_code(ctx: &Ctx, provider_id: &str, provider_name: &str) {
     term::clear_screen();
     let device_url = complete.unwrap_or(verification_uri);
     term::show_header(
-        "📱 Device Login",
+        "Device Login",
         &format!("Providers > {provider_name} > Add Connection"),
     );
     println!(
@@ -673,7 +673,7 @@ fn show_custom_providers(ctx: &Ctx, breadcrumb: &[String]) {
     let create = || handle_add_custom_node(ctx);
 
     let mut list = ListMenu {
-        title: "🔧 Custom Providers",
+        title: "Custom Providers",
         breadcrumb,
         back_label: "← Back to Providers",
         header: Box::new(|_| String::new()),
@@ -697,7 +697,7 @@ fn show_custom_providers(ctx: &Ctx, breadcrumb: &[String]) {
             format!("[{prefix}] {name} ({kind})")
         }),
         on_select: Box::new(move |node| on_select(node)),
-        create_action: Some(("➕ Add Custom Provider".to_string(), Box::new(create))),
+        create_action: Some(("+ Add Custom Provider".to_string(), Box::new(create))),
     };
     menu::show_list_menu(&mut list);
 }
@@ -764,7 +764,7 @@ fn show_custom_node_detail(ctx: &Ctx, node: &Value, breadcrumb: &[String]) {
     let mut crumb = breadcrumb.to_vec();
     crumb.push(name.clone());
     menu::show_menu_with_back(
-        &format!("🔧 {name}"),
+        &name,
         &crumb,
         "← Back",
         0,
@@ -786,7 +786,7 @@ fn show_custom_node_connections(ctx: &Ctx, node: &Value, breadcrumb: &[String]) 
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let title = format!("🔌 {name} – Connections");
+    let title = format!("{name} – Connections");
 
     let on_select = |conn: &Value| show_connection_actions(ctx, conn, breadcrumb);
     let create = {
@@ -835,7 +835,7 @@ fn handle_add_custom_node_connection(ctx: &Ctx, node: &Value) {
     let name = node.get("name").and_then(Value::as_str).unwrap_or("");
     let node_id = node.get("id").and_then(Value::as_str).unwrap_or("");
     term::clear_screen();
-    println!("\n➕ Add Connection to {name}\n");
+    println!("\n+ Add Connection to {name}\n");
 
     let conn_name = term::prompt("Connection Name: ");
     if conn_name.is_empty() {
@@ -855,9 +855,9 @@ fn handle_add_custom_node_connection(ctx: &Ctx, node: &Value) {
         &json!({ "provider": node_id, "name": conn_name, "apiKey": api_key }),
     );
     if res.success {
-        term::show_status("✓ Connection created!", StatusKind::Success);
+        term::show_status("Connection created!", StatusKind::Success);
     } else {
-        term::show_status(&format!("✗ Failed: {}", res.error), StatusKind::Error);
+        term::show_status(&format!("Failed: {}", res.error), StatusKind::Error);
     }
     term::pause("Press Enter to continue...");
 }
@@ -865,7 +865,7 @@ fn handle_add_custom_node_connection(ctx: &Ctx, node: &Value) {
 /// `handleAddCustomNode`.
 fn handle_add_custom_node(ctx: &Ctx) {
     term::clear_screen();
-    println!("\n➕ Add Custom Provider\n");
+    println!("\n+ Add Custom Provider\n");
 
     for (i, kind) in CUSTOM_NODE_TYPES.iter().enumerate() {
         println!("  {}. {kind}", i + 1);
@@ -922,9 +922,9 @@ fn handle_add_custom_node(ctx: &Ctx) {
     term::show_status("Creating provider node...", StatusKind::Info);
     let res = ctx.api.create_provider_node(&body);
     if res.success {
-        term::show_status("✓ Provider created!", StatusKind::Success);
+        term::show_status("Provider created!", StatusKind::Success);
     } else {
-        term::show_status(&format!("✗ Failed: {}", res.error), StatusKind::Error);
+        term::show_status(&format!("Failed: {}", res.error), StatusKind::Error);
     }
     term::pause("Press Enter to continue...");
 }
@@ -935,7 +935,7 @@ fn handle_edit_custom_node(ctx: &Ctx, node: &Value) {
     let base_url = node.get("baseUrl").and_then(Value::as_str).unwrap_or("");
     let prefix = node.get("prefix").and_then(Value::as_str).unwrap_or("");
     term::clear_screen();
-    println!("\n✏️  Edit {name}\n");
+    println!("\nEdit {name}\n");
     println!(
         "{}Leave blank to keep current value{}\n",
         colors::DIM,
@@ -966,9 +966,9 @@ fn handle_edit_custom_node(ctx: &Ctx, node: &Value) {
     let id = node.get("id").and_then(Value::as_str).unwrap_or("");
     let res = ctx.api.update_provider_node(id, &Value::Object(updates));
     if res.success {
-        term::show_status("✓ Updated!", StatusKind::Success);
+        term::show_status("Updated!", StatusKind::Success);
     } else {
-        term::show_status(&format!("✗ Failed: {}", res.error), StatusKind::Error);
+        term::show_status(&format!("Failed: {}", res.error), StatusKind::Error);
     }
     term::pause("Press Enter to continue...");
 }

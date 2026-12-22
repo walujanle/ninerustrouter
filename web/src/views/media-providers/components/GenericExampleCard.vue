@@ -4,20 +4,17 @@ import { computed, onMounted, ref } from "vue";
 import Card from "@/components/ui/UiCard.vue";
 import { getModelKind, useModels } from "@/constants/models";
 import { useProviders } from "@/constants/providers";
-import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import { get } from "@/utils/api";
+import ExampleRequest from "./ExampleRequest.vue";
 import { KIND_EXAMPLE_CONFIG } from "./exampleShared";
 import Row from "./MediaRow.vue";
-
-// Pruned to the kept kinds (webSearch, webFetch, systemone). Dropped with their
-// modalities: the whole image path (edit/mask defaults, binary output, codex SSE
-// progress previews), the tunnel toggle, and imageToText (no routed endpoint).
+import { useExampleRun } from "./useExampleRun";
 
 const props = defineProps<{ providerId: string; kind: string }>();
 
 const { getProviderAlias, resolveProviderId, MEDIA_PROVIDER_KINDS } = useProviders();
 const { getModelsByProviderId } = useModels();
-const { copied: copiedCurl, copy: copyCurl } = useCopyToClipboard();
-const { copied: copiedRes, copy: copyRes } = useCopyToClipboard();
+const { apiKey, running, error, result, run } = useExampleRun();
 
 const kindConfig = computed(() => MEDIA_PROVIDER_KINDS.find((k) => k.id === props.kind));
 const exConfig = computed(() => KIND_EXAMPLE_CONFIG[props.kind] || null);
@@ -41,15 +38,9 @@ const selectedModel = ref("");
 const input = ref("");
 const question = ref("Does this request require urgent attention?");
 const extraValues = ref<Record<string, any>>({});
-const apiKey = ref("");
-const localEndpoint = ref("");
-const result = ref<Record<string, any> | null>(null);
-const running = ref(false);
-const error = ref("");
 const connections = ref<Array<Record<string, any>>>([]);
 const pinnedConnectionId = ref("");
 
-const endpoint = computed(() => localEndpoint.value);
 const apiPath = computed(() => kindConfig.value?.endpoint?.path || "");
 const modelFull = computed(() => {
 	if (!needsModel.value) return safeProviderAlias.value;
@@ -86,77 +77,32 @@ const requestBody = computed<Record<string, any>>(() => {
 	};
 });
 
-const curlSnippet = computed(() => {
-	const headers = `-H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${apiKey.value || "YOUR_KEY"}"${
-		pinnedConnectionId.value ? ` \\\n  -H "x-connection-id: ${pinnedConnectionId.value}"` : ""
-	}`;
-	return `curl -X POST ${endpoint.value}${apiPath.value} \\\n  ${headers} \\\n  -d '${JSON.stringify(requestBody.value)}'`;
+const requestHeaders = computed((): Record<string, string> => {
+	if (!pinnedConnectionId.value) return {};
+	return { "x-connection-id": pinnedConnectionId.value };
 });
 
 onMounted(() => {
-	localEndpoint.value = window.location.origin;
 	selectedModel.value = kindModels.value[0]?.id ?? "";
 	input.value = exConfig.value?.defaultInput || "";
 	extraValues.value = (exConfig.value?.extraFields || []).reduce<Record<string, any>>((acc, f) => {
 		acc[f.key] = f.default ?? "";
 		return acc;
 	}, {});
-	fetch("/api/keys")
-		.then((r) => r.json())
-		.then((d) => {
-			apiKey.value = (d.keys || []).find((k: Record<string, any>) => k.isActive !== false)?.key || "";
-		})
-		.catch(() => {});
-	fetch("/api/providers/client")
-		.then((r) => r.json())
-		.then((d) => {
-			connections.value = (d.connections || []).filter(
+	get("/api/providers/client")
+		.then((data) => {
+			connections.value = ((data as Record<string, any>).connections || []).filter(
 				(c: Record<string, any>) => c.provider === props.providerId && c.isActive !== false,
 			);
 		})
-		.catch(() => {});
+		.catch(() => {
+			// Without the list the request goes to the account with the best priority.
+		});
 });
 
-async function handleRun() {
-	if (!input.value.trim() || !modelFull.value) return;
-	running.value = true;
-	error.value = "";
-	result.value = null;
-	const start = Date.now();
-	try {
-		const headers: Record<string, string> = { "Content-Type": "application/json" };
-		if (apiKey.value) headers.Authorization = `Bearer ${apiKey.value}`;
-		if (pinnedConnectionId.value) headers["x-connection-id"] = pinnedConnectionId.value;
-		const res = await fetch(`/api${apiPath.value}`, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(requestBody.value),
-		});
-		if (!res.ok) {
-			const data = await res.json().catch(() => ({}));
-			error.value = data?.error?.message || data?.error || `HTTP ${res.status}`;
-			return;
-		}
-		const data = await res.json();
-		result.value = { data, latencyMs: Date.now() - start };
-	} catch (e) {
-		error.value = e instanceof Error ? e.message : "Network error";
-	} finally {
-		running.value = false;
-	}
-}
-
-function maskB64(obj: any): any {
-	if (!obj || typeof obj !== "object") return obj;
-	if (Array.isArray(obj)) return obj.map(maskB64);
-	const out: Record<string, any> = {};
-	for (const [k, v] of Object.entries(obj)) {
-		out[k] = k === "b64_json" && typeof v === "string" && v.length > 100 ? `<${v.length} chars base64>` : maskB64(v);
-	}
-	return out;
-}
-
-const resultJson = computed(() => (result.value ? JSON.stringify(maskB64(result.value.data), null, 2) : ""));
+const response = computed(() =>
+	result.value ? JSON.stringify(result.value.data, null, 2) : (exConfig.value?.defaultResponse ?? ""),
+);
 
 // Extra fields are filtered by the selected model's declared params, if any.
 const visibleExtraFields = computed(() => {
@@ -187,22 +133,6 @@ const visibleExtraFields = computed(() => {
           placeholder="Enter model id (provider-specific)"
           class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary font-mono"
         />
-      </Row>
-
-      <Row label="Endpoint" readonly-value>
-        <span class="w-full min-w-0 flex-1 px-3 py-1.5 text-sm font-mono text-text-main bg-sidebar rounded-lg truncate">
-          {{ endpoint }}{{ apiPath }}
-        </span>
-      </Row>
-
-      <Row label="API Key" readonly-value>
-        <span class="px-3 py-1.5 text-sm font-mono text-text-main bg-sidebar rounded-lg truncate block">
-          {{
-            apiKey
-              ? `${apiKey.slice(0, 8)}${"•".repeat(Math.min(20, Math.max(0, apiKey.length - 8)))}`
-              : "No key configured"
-          }}
-        </span>
       </Row>
 
       <Row v-slot="{ id }" v-if="connections.length > 0" label="Connection">
@@ -282,51 +212,18 @@ const visibleExtraFields = computed(() => {
         />
       </Row>
 
-      <div class="mt-1">
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-1.5">
-          <span class="text-xs font-semibold text-text-muted uppercase tracking-wider">Request</span>
-          <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
-              @click="copyCurl(curlSnippet)"
-            >
-              <AppIcon :name="copiedCurl ? 'check' : 'content_copy'" class="text-[14px]" />
-              {{ copiedCurl ? "Copied" : "Copy" }}
-            </button>
-            <button
-              type="button"
-              :disabled="running || !input.trim() || !modelFull"
-              class="flex w-full sm:w-auto items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-brand-700 text-white text-xs font-medium hover:bg-brand-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              @click="handleRun"
-            >
-              <AppIcon name="play_arrow" class="text-[14px]" />
-              {{ running ? "Running..." : "Run" }}
-            </button>
-          </div>
-        </div>
-        <pre class="bg-sidebar rounded-lg px-3 py-2.5 text-xs font-mono text-text-main overflow-x-auto whitespace-pre-wrap break-all">{{ curlSnippet }}</pre>
-      </div>
-
-      <p v-if="error" class="text-xs text-red-500 break-words">{{ error }}</p>
-
-      <div>
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-1.5">
-          <span class="text-xs font-semibold text-text-muted uppercase tracking-wider">
-            Response <span v-if="result" class="font-normal normal-case">&#9889; {{ result.latencyMs }}ms</span>
-          </span>
-          <button
-            v-if="result"
-            type="button"
-            class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary transition-colors"
-            @click="copyRes(resultJson)"
-          >
-            <AppIcon :name="copiedRes ? 'check' : 'content_copy'" class="text-[14px]" />
-            {{ copiedRes ? "Copied" : "Copy" }}
-          </button>
-        </div>
-        <pre class="bg-sidebar rounded-lg px-3 py-2.5 text-xs font-mono text-text-main overflow-x-auto whitespace-pre-wrap break-all opacity-70">{{ result ? resultJson : exConfig.defaultResponse }}</pre>
-      </div>
+      <ExampleRequest
+        :path="apiPath"
+        :body="requestBody"
+        :headers="requestHeaders"
+        :api-key="apiKey"
+        :can-run="!!input.trim() && !!modelFull"
+        :running="running"
+        :error="error"
+        :response="response"
+        :latency-ms="result?.latencyMs"
+        @run="run(apiPath, requestBody, requestHeaders)"
+      />
     </div>
   </Card>
 </template>

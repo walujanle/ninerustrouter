@@ -223,17 +223,6 @@ export function getConnectionsEmptyMessage(
 	};
 }
 
-export function sortRequestFromExpiringFirst(expiringFirst: boolean): string {
-	return expiringFirst ? "expiring" : "priority";
-}
-
-export function getPageSizeLabel(
-	pageSize: number,
-	isCustomPageSize: boolean,
-): string {
-	return isCustomPageSize ? `Custom: ${pageSize} / page` : `${pageSize} / page`;
-}
-
 export function getConnectionsPaginationSummary(
 	pagination: Pagination,
 ): string {
@@ -285,13 +274,6 @@ export function getProviderOptions(
 	dataProviderOptions: string[] | null | undefined,
 ): string[] {
 	return dataProviderOptions || [];
-}
-
-export async function reconcileConnectionsPage(
-	fetchConnections: (page: number) => Promise<Connection[]>,
-	targetPage: number,
-): Promise<Connection[]> {
-	return await fetchConnections(targetPage);
 }
 
 /**
@@ -521,8 +503,8 @@ export function parseQuotaData(provider: string, data: any): QuotaRow[] {
 					);
 				}
 		}
-	} catch (error) {
-		console.error(`Error parsing quota data for ${provider}:`, error);
+	} catch {
+		// A provider changed its answer. The card then shows no quota.
 		return [];
 	}
 

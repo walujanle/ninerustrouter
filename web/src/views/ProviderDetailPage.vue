@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import EditConnectionModal from "@/components/EditConnectionModal.vue";
 import NoAuthProxyCard from "@/components/NoAuthProxyCard.vue";
 import OAuthModal from "@/components/OAuthModal.vue";
 import CardSkeleton from "@/components/ui/CardSkeleton.vue";
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Modal from "@/components/ui/UiModal.vue";
@@ -14,6 +13,13 @@ import { getModelKind, useModels } from "@/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider, useProviders } from "@/constants/providers";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/hooks/useModelCaps";
+import { useProviderConnections } from "@/hooks/useProviderConnections";
+import { useProviderModels } from "@/hooks/useProviderModels";
+import { useNotificationStore } from "@/stores/notification";
+import { useSettingsStore } from "@/stores/settings";
+import { del, get, post, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 import { liveModelCaps } from "@/utils/liveModels";
 import { getProviderCustomModelRows } from "@/utils/providerCustomModels";
 import { getProviderIconSrc, markProviderIconMissing } from "@/utils/providerIcon";
@@ -30,16 +36,14 @@ import ModelRow from "./providers/components/ModelRow.vue";
 
 const ONE_BY_ONE_DELAY_MS = 1000;
 
-const AUTO_PING_SETTINGS_KEYS: Record<string, string> = {
-	codex: "codexAutoPing",
-};
-
 function sleep(ms: number) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 const route = useRoute();
 const router = useRouter();
+const notify = useNotificationStore();
+const settingsStore = useSettingsStore();
 const providerId = String(route.params.id || "");
 
 const { getCaps } = useModelCaps();
@@ -52,11 +56,36 @@ const {
 	getProviderAlias,
 } = useProviders();
 const { copied, copy } = useCopyToClipboard();
+const {
+	connections,
+	proxyPools,
+	loading: connectionsLoading,
+	roundRobin,
+	stickyLimit,
+	load: loadConnections,
+	addConnection,
+	updateConnection,
+	removeConnections,
+	moveUp,
+	setRoundRobin,
+	setStickyLimit,
+} = useProviderConnections(() => providerId);
+const {
+	modelAliases,
+	customModels,
+	testResults,
+	testError,
+	testingModelIds,
+	load: loadCustomModels,
+	addModels,
+	removeModel,
+	removeAlias,
+	testModel,
+} = useProviderModels(() => providerStorageAlias.value);
 
-const connections = ref<Array<Record<string, any>>>([]);
-const loading = ref(true);
+const nodesLoading = ref(true);
+const loading = computed(() => connectionsLoading.value || nodesLoading.value);
 const providerNode = ref<Record<string, any> | null>(null);
-const proxyPools = ref<Array<Record<string, any>>>([]);
 const showOAuthModal = ref(false);
 const showAddApiKeyModal = ref(false);
 const addConnectionError = ref("");
@@ -65,30 +94,16 @@ const showEditModal = ref(false);
 const showEditNodeModal = ref(false);
 const showBulkProxyModal = ref(false);
 const selectedConnection = ref<Record<string, any> | null>(null);
-const modelAliases = ref<Record<string, string>>({});
-const customModels = ref<Array<Record<string, any>>>([]);
 const headerImgError = ref(false);
-const modelTestResults = ref<Record<string, "ok" | "error">>({});
-const modelsTestError = ref("");
-const testingModelIds = ref<Set<string>>(new Set());
 const showAddCustomModel = ref(false);
 const selectedConnectionIds = ref<string[]>([]);
 const bulkUpdatingProxy = ref(false);
-const providerStrategy = ref<string | null>(null);
-const providerStickyLimit = ref("");
 const stickyLimitId = useId();
-const thinkingMode = ref("auto");
-const autoPing = ref<{ enabled: boolean; connections: Record<string, boolean> }>({
-	enabled: false,
-	connections: {},
-});
+const thinkingMode = computed<string>(
+	() => settingsStore.settings?.providerThinking?.[providerId]?.mode ?? "auto",
+);
 const suggestedModels = ref<Array<Record<string, any>>>([]);
 const disabledModelIds = ref<string[]>([]);
-const confirmState = ref<{
-	title: string;
-	message: string;
-	onConfirm: () => void;
-} | null>(null);
 const oneByOneRunning = ref(false);
 const oneByOneStopping = ref(false);
 const oneByOneCurrentConnectionId = ref<string | null>(null);
@@ -154,8 +169,6 @@ const isCompatible = computed(() => isOpenAICompatible.value || isAnthropicCompa
 const hasDualAuthModes = computed(
 	() => !isCompatible.value && isOAuth.value && supportsApiKeyAuth.value,
 );
-const oauthConnectionLabel = computed(() => "OAuth");
-const apiKeyConnectionLabel = computed(() => "API Key");
 const providerStorageAlias = computed(() => (isCompatible.value ? providerId : providerAlias.value));
 const providerDisplayAlias = computed(() =>
 	isCompatible.value ? providerNode.value?.prefix || providerId : providerAlias.value,
@@ -209,121 +222,40 @@ const thinkingOptions = computed(() =>
 
 const activePools = computed(() => proxyPools.value.filter((p) => p.isActive === true));
 
-function openOAuthConnection() {
-	showOAuthModal.value = true;
-}
-
-function triggerOAuthConnection() {
-	if (isOAuth.value) {
-		openOAuthConnection();
-		return;
-	}
-	addConnectionError.value = "";
-	showAddApiKeyModal.value = true;
-}
-
-function triggerApiKeyConnection() {
-	addConnectionError.value = "";
-	showAddApiKeyModal.value = true;
-}
-
 function triggerAddConnection() {
-	if (isOAuth.value) {
-		triggerOAuthConnection();
-		return;
-	}
-	triggerApiKeyConnection();
+	if (isOAuth.value) showOAuthModal.value = true;
+	else openAddApiKeyModal();
 }
 
 async function fetchDisabledModels() {
-	try {
-		const res = await fetch(
-			`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias.value)}`,
-			{ cache: "no-store" },
-		);
-		const data = await res.json();
-		if (res.ok) disabledModelIds.value = data.ids || [];
-	} catch (error) {
-		console.log("Error fetching disabled models:", error);
-	}
+	await attempt("Could not load the disabled models.", async () => {
+		const query = new URLSearchParams({ providerAlias: providerStorageAlias.value });
+		const data = (await get(`/api/models/disabled?${query}`, { cache: "no-store" })) as { ids?: string[] };
+		disabledModelIds.value = data.ids || [];
+	});
 }
 
-async function handleDisableModel(modelId: string) {
-	try {
-		const res = await fetch("/api/models/disabled", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ providerAlias: providerStorageAlias.value, ids: [modelId] }),
-		});
-		if (res.ok) await fetchDisabledModels();
-	} catch (error) {
-		console.log("Error disabling model:", error);
-	}
+async function disableModels(ids: string[]) {
+	const saved = await attempt("Could not disable the model.", () =>
+		post("/api/models/disabled", { providerAlias: providerStorageAlias.value, ids }),
+	);
+	if (saved) await fetchDisabledModels();
 }
 
-async function handleEnableModel(modelId: string) {
-	try {
-		const res = await fetch(
-			`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias.value)}&id=${encodeURIComponent(modelId)}`,
-			{ method: "DELETE" },
-		);
-		if (res.ok) await fetchDisabledModels();
-	} catch (error) {
-		console.log("Error enabling model:", error);
-	}
+/** Enable one model, or every model when no id is given. */
+async function enableModels(id?: string) {
+	const query = new URLSearchParams({ providerAlias: providerStorageAlias.value, ...(id && { id }) });
+	const saved = await attempt("Could not enable the model.", () => del(`/api/models/disabled?${query}`));
+	if (saved) await fetchDisabledModels();
 }
 
-function handleDisableAll(ids: string[]) {
-	if (!ids.length) return;
-	confirmState.value = {
-		title: "Disable All Models",
-		message: `Disable all ${ids.length} model(s)?`,
-		onConfirm: async () => {
-			confirmState.value = null;
-			try {
-				const res = await fetch("/api/models/disabled", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ providerAlias: providerStorageAlias.value, ids }),
-				});
-				if (res.ok) await fetchDisabledModels();
-			} catch (error) {
-				console.log("Error disabling all models:", error);
-			}
-		},
-	};
-}
-
-async function handleEnableAll() {
-	try {
-		const res = await fetch(
-			`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias.value)}`,
-			{ method: "DELETE" },
-		);
-		if (res.ok) await fetchDisabledModels();
-	} catch (error) {
-		console.log("Error enabling all models:", error);
-	}
-}
-
-async function fetchAliases() {
-	try {
-		const res = await fetch("/api/models/alias");
-		const data = await res.json();
-		if (res.ok) modelAliases.value = data.aliases || {};
-	} catch (error) {
-		console.log("Error fetching aliases:", error);
-	}
-}
-
-async function fetchCustomModels() {
-	try {
-		const res = await fetch("/api/models/custom", { cache: "no-store" });
-		const data = await res.json();
-		if (res.ok) customModels.value = data.models || [];
-	} catch (error) {
-		console.log("Error fetching custom models:", error);
-	}
+async function handleDisableAll(ids: string[]) {
+	const confirmed = await confirmAction({
+		title: "Disable all models",
+		message: `Disable all ${ids.length} models?`,
+		confirmText: "Disable",
+	});
+	if (confirmed) await disableModels(ids);
 }
 
 // Any of the provider's accounts can answer; the server picks one that works.
@@ -378,256 +310,45 @@ async function loadSuggestedModels() {
 	if (!catalogConnection.value) suggestedModels.value = list;
 }
 
-async function fetchConnections() {
-	try {
-		const [connectionsRes, nodesRes, proxyPoolsRes, settingsRes] = await Promise.all([
-			fetch("/api/providers", { cache: "no-store" }),
-			fetch("/api/provider-nodes", { cache: "no-store" }),
-			fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
-			fetch("/api/settings", { cache: "no-store" }),
-		]);
-		const connectionsData = await connectionsRes.json();
-		const nodesData = await nodesRes.json();
-		const proxyPoolsData = await proxyPoolsRes.json();
-		const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-		if (connectionsRes.ok) {
-			connections.value = (connectionsData.connections || []).filter(
-				(c: Record<string, any>) => c.provider === providerId,
-			);
-		}
-		if (proxyPoolsRes.ok) {
-			proxyPools.value = proxyPoolsData.proxyPools || [];
-		}
-		// Load per-provider strategy override
-		const override = settingsData.providerStrategies?.[providerId] || {};
-		providerStrategy.value = override.fallbackStrategy || null;
-		providerStickyLimit.value =
-			override.stickyRoundRobinLimit != null ? String(override.stickyRoundRobinLimit) : "1";
-		// Load per-provider thinking config
-		const thinkingCfg = settingsData.providerThinking?.[providerId] || {};
-		thinkingMode.value = thinkingCfg.mode || "auto";
-		const autoPingSettingsKey = AUTO_PING_SETTINGS_KEYS[providerId];
-		const apCfg = autoPingSettingsKey ? settingsData[autoPingSettingsKey] || {} : {};
-		autoPing.value = { enabled: apCfg.enabled === true, connections: apCfg.connections || {} };
-		if (nodesRes.ok) {
-			let node =
-				(nodesData.nodes || []).find((entry: Record<string, any>) => entry.id === providerId) ||
-				null;
-
-			// Newly created compatible nodes can be briefly unavailable on one worker.
-			// Retry a few times before showing "Provider not found".
-			if (!node && isCompatible.value) {
-				for (let attempt = 0; attempt < 3; attempt += 1) {
-					await new Promise((resolve) => setTimeout(resolve, 150));
-					const retryRes = await fetch("/api/provider-nodes", { cache: "no-store" });
-					if (!retryRes.ok) continue;
-					const retryData = await retryRes.json();
-					node =
-						(retryData.nodes || []).find(
-							(entry: Record<string, any>) => entry.id === providerId,
-						) || null;
-					if (node) break;
-				}
-			}
-
-			providerNode.value = node;
-		}
-	} catch (error) {
-		console.log("Error fetching connections:", error);
-	} finally {
-		loading.value = false;
-	}
+async function loadNode() {
+	await attempt("Could not load this provider.", async () => {
+		const data = (await get("/api/provider-nodes", { cache: "no-store" })) as {
+			nodes?: Array<Record<string, any>>;
+		};
+		providerNode.value = data.nodes?.find((node) => node.id === providerId) || null;
+	});
+	nodesLoading.value = false;
 }
 
 async function handleUpdateNode(formData: Record<string, any>) {
-	try {
-		const res = await fetch(`/api/provider-nodes/${providerId}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(formData),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			providerNode.value = data.node;
-			await fetchConnections();
-			showEditNodeModal.value = false;
-		}
-	} catch (error) {
-		console.log("Error updating provider node:", error);
-	}
+	const saved = await attempt("Could not save the provider.", () =>
+		put(`/api/provider-nodes/${providerId}`, formData),
+	);
+	if (!saved) return;
+	showEditNodeModal.value = false;
+	await Promise.all([loadNode(), loadConnections()]);
 }
 
-function handleDeleteNode() {
-	confirmState.value = {
-		title: "Delete Compatible Node",
-		message: `Delete this ${isAnthropicCompatible.value ? "Anthropic" : "OpenAI"} Compatible node?`,
-		onConfirm: async () => {
-			confirmState.value = null;
-			try {
-				const res = await fetch(`/api/provider-nodes/${providerId}`, { method: "DELETE" });
-				if (res.ok) {
-					router.push("/dashboard/providers");
-				}
-			} catch (error) {
-				console.log("Error deleting provider node:", error);
-			}
-		},
-	};
-}
-
-async function saveProviderStrategy(strategy: string | null, stickyLimit: string) {
-	try {
-		const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-		const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-		const current = settingsData.providerStrategies || {};
-
-		// Build override: null strategy means remove override, use global
-		const override: Record<string, any> = {};
-		if (strategy) override.fallbackStrategy = strategy;
-		if (strategy === "round-robin" && stickyLimit !== "") {
-			override.stickyRoundRobinLimit = Number(stickyLimit) || 3;
-		}
-
-		const updated = { ...current };
-		if (Object.keys(override).length === 0) {
-			delete updated[providerId];
-		} else {
-			updated[providerId] = override;
-		}
-
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ providerStrategies: updated }),
-		});
-	} catch (error) {
-		console.log("Error saving provider strategy:", error);
-	}
-}
-
-function handleRoundRobinToggle(enabled: boolean) {
-	const strategy = enabled ? "round-robin" : null;
-	const sticky = enabled ? providerStickyLimit.value || "1" : providerStickyLimit.value;
-	if (enabled && !providerStickyLimit.value) providerStickyLimit.value = "1";
-	providerStrategy.value = strategy;
-	saveProviderStrategy(strategy, sticky);
-}
-
-function handleStickyLimitChange(value: string) {
-	providerStickyLimit.value = value;
-	saveProviderStrategy("round-robin", value);
-}
-
-async function saveThinkingConfig(mode: string) {
-	try {
-		const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-		const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-		const current = settingsData.providerThinking || {};
-		const updated = { ...current };
-		if (!mode || mode === "auto") {
-			delete updated[providerId];
-		} else {
-			updated[providerId] = { mode };
-		}
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ providerThinking: updated }),
-		});
-	} catch (error) {
-		console.log("Error saving thinking config:", error);
-	}
-}
-
-function handleThinkingModeChange(mode: string) {
-	thinkingMode.value = mode;
-	saveThinkingConfig(mode);
-}
-
-async function saveAutoPing(next: { enabled: boolean; connections: Record<string, boolean> }) {
-	const autoPingSettingsKey = AUTO_PING_SETTINGS_KEYS[providerId];
-	if (!autoPingSettingsKey) return;
-
-	autoPing.value = next;
-	try {
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ [autoPingSettingsKey]: next }),
-		});
-	} catch (error) {
-		console.log("Error saving auto-ping config:", error);
-	}
-}
-
-function handleAutoPingConnection(connectionId: string, on: boolean) {
-	saveAutoPing({
-		...autoPing.value,
-		connections: { ...autoPing.value.connections, [connectionId]: on },
+async function handleDeleteNode() {
+	const confirmed = await confirmAction({
+		title: "Delete provider",
+		message: `Delete this ${isAnthropicCompatible.value ? "Anthropic" : "OpenAI"} compatible provider and its connections?`,
+		confirmText: "Delete",
 	});
+	if (!confirmed) return;
+	const deleted = await attempt("Could not delete the provider.", () =>
+		del(`/api/provider-nodes/${providerId}`),
+	);
+	if (deleted) router.push("/dashboard/providers");
 }
 
-async function handleDeleteAlias(alias: string) {
-	try {
-		const res = await fetch(`/api/models/alias?alias=${encodeURIComponent(alias)}`, {
-			method: "DELETE",
-		});
-		if (res.ok) {
-			await fetchAliases();
-		}
-	} catch (error) {
-		console.log("Error deleting alias:", error);
-	}
-}
-
-async function handleAddCustomModel(
-	modelId: string,
-	type = "llm",
-	providerAliasOverride: string = providerStorageAlias.value,
-	caps?: Record<string, any>,
-) {
-	try {
-		const res = await fetch("/api/models/custom", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				providerAlias: providerAliasOverride,
-				id: modelId,
-				type,
-				...(caps ? { caps } : {}),
-			}),
-		});
-		if (res.ok) {
-			await fetchCustomModels();
-			window.dispatchEvent(new CustomEvent("customModelChanged"));
-		} else {
-			const data = await res.json();
-			alert(data.error || "Failed to add custom model");
-		}
-	} catch (error) {
-		console.log("Error adding custom model:", error);
-	}
-}
-
-async function handleDeleteCustomModel(
-	modelId: string,
-	type = "llm",
-	providerAliasOverride: string = providerStorageAlias.value,
-) {
-	try {
-		const params = new URLSearchParams({
-			providerAlias: providerAliasOverride,
-			id: modelId,
-			type,
-		});
-		const res = await fetch(`/api/models/custom?${params}`, { method: "DELETE" });
-		if (res.ok) {
-			await fetchCustomModels();
-			window.dispatchEvent(new CustomEvent("customModelChanged"));
-		}
-	} catch (error) {
-		console.log("Error deleting custom model:", error);
-	}
+async function handleThinkingModeChange(event: Event) {
+	const select = event.target as HTMLSelectElement;
+	const mode = select.value;
+	const saved = await settingsStore.patchSettingsEntry("providerThinking", providerId, () =>
+		mode === "auto" ? {} : { mode },
+	);
+	if (!saved) select.value = thinkingMode.value;
 }
 
 async function handleRunOneByOneTest() {
@@ -729,167 +450,44 @@ function handleStopOneByOneTest() {
 	oneByOneStopping.value = true;
 }
 
-function handleDelete(id: string) {
-	confirmState.value = {
-		title: "Delete Connection",
+async function handleDelete(id: string) {
+	const confirmed = await confirmAction({
+		title: "Delete connection",
 		message: "Delete this connection?",
-		onConfirm: async () => {
-			confirmState.value = null;
-			try {
-				const res = await fetch(`/api/providers/${id}`, { method: "DELETE" });
-				if (res.ok) {
-					connections.value = connections.value.filter((c) => c.id !== id);
-				}
-			} catch (error) {
-				console.log("Error deleting connection:", error);
-			}
-		},
-	};
+		confirmText: "Delete",
+	});
+	if (confirmed) await removeConnections([id]);
 }
 
-function handleBulkDelete() {
-	const count = selectedConnectionIds.value.length;
-	if (count === 0) return;
-	confirmState.value = {
-		title: `Delete ${count} Connection${count > 1 ? "s" : ""}`,
-		message: `Delete ${count} connection${count > 1 ? "s" : ""}? This cannot be undone.`,
-		onConfirm: async () => {
-			confirmState.value = null;
-			let failed = 0;
-			const idsToDelete = [...selectedConnectionIds.value];
-			for (const id of idsToDelete) {
-				try {
-					const res = await fetch(`/api/providers/${id}`, { method: "DELETE" });
-					if (!res.ok) failed += 1;
-				} catch (error) {
-					console.log("Error deleting connection:", error);
-					failed += 1;
-				}
-			}
-			connections.value = connections.value.filter((c) => !idsToDelete.includes(c.id));
-			selectedConnectionIds.value = [];
-			if (failed > 0)
-				alert(`Deleted ${idsToDelete.length - failed} connection(s), ${failed} failed.`);
-		},
-	};
+async function handleBulkDelete() {
+	const ids = [...selectedConnectionIds.value];
+	const noun = `${ids.length} ${ids.length === 1 ? "connection" : "connections"}`;
+	const confirmed = await confirmAction({
+		title: `Delete ${noun}`,
+		message: `Delete ${noun}? This cannot be undone.`,
+		confirmText: "Delete",
+	});
+	if (confirmed) await removeConnections(ids);
 }
 
 function handleOAuthSuccess() {
-	fetchConnections();
 	showOAuthModal.value = false;
+	void loadConnections();
 }
 
 async function handleSaveApiKey(formData: Record<string, any>) {
 	addConnectionError.value = "";
 	try {
-		const res = await fetch("/api/providers", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ provider: providerId, ...formData }),
-		});
-
-		let data: Record<string, any> | null = null;
-		try {
-			data = await res.json();
-		} catch {
-			data = null;
-		}
-
-		if (res.ok) {
-			await fetchConnections();
-			showAddApiKeyModal.value = false;
-			return;
-		}
-
-		addConnectionError.value = data?.error || "Failed to save connection";
+		await addConnection(formData);
+		showAddApiKeyModal.value = false;
 	} catch (error) {
-		console.log("Error saving connection:", error);
-		addConnectionError.value = "Failed to save connection";
+		addConnectionError.value = (error as Error).message;
 	}
 }
 
 async function handleUpdateConnection(formData: Record<string, any>) {
-	try {
-		const res = await fetch(`/api/providers/${selectedConnection.value?.id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(formData),
-		});
-		if (res.ok) {
-			await fetchConnections();
-			showEditModal.value = false;
-		}
-	} catch (error) {
-		console.log("Error updating connection:", error);
-	}
-}
-
-async function handleUpdateConnectionStatus(id: string, isActive: boolean) {
-	try {
-		const res = await fetch(`/api/providers/${id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ isActive }),
-		});
-		if (res.ok) {
-			connections.value = connections.value.map((c) => (c.id === id ? { ...c, isActive } : c));
-		}
-	} catch (error) {
-		console.log("Error updating connection status:", error);
-	}
-}
-
-async function handleUpdateProxy(connectionId: string, proxyPoolId: string | null) {
-	try {
-		const res = await fetch(`/api/providers/${connectionId}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ proxyPoolId: proxyPoolId || null }),
-		});
-		if (res.ok) {
-			connections.value = connections.value.map((c) =>
-				c.id === connectionId
-					? {
-							...c,
-							providerSpecificData: {
-								...c.providerSpecificData,
-								proxyPoolId: proxyPoolId || null,
-							},
-						}
-					: c,
-			);
-		}
-	} catch (error) {
-		console.log("Error updating proxy:", error);
-	}
-}
-
-async function handleSwapPriority(index1: number, index2: number) {
-	// Optimistic update state
-	const newConnections = [...connections.value];
-	[newConnections[index1], newConnections[index2]] = [
-		newConnections[index2],
-		newConnections[index1],
-	];
-	connections.value = newConnections;
-
-	try {
-		await Promise.all([
-			fetch(`/api/providers/${newConnections[index1].id}`, {
-				method: "PUT",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ priority: index1 }),
-			}),
-			fetch(`/api/providers/${newConnections[index2].id}`, {
-				method: "PUT",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ priority: index2 }),
-			}),
-		]);
-	} catch (error) {
-		console.log("Error swapping priority:", error);
-		await fetchConnections();
-	}
+	const id = selectedConnection.value?.id;
+	if (id && (await updateConnection(id, formData))) showEditModal.value = false;
 }
 
 const allSelected = computed(
@@ -921,27 +519,11 @@ async function applyProxyAssignments(
 	assignments: Array<{ connectionId: string; proxyPoolId: string | null }>,
 ) {
 	bulkUpdatingProxy.value = true;
-	try {
-		let failed = 0;
-		for (const { connectionId, proxyPoolId } of assignments) {
-			try {
-				const res = await fetch(`/api/providers/${connectionId}`, {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ proxyPoolId }),
-				});
-				if (!res.ok) failed += 1;
-			} catch (e) {
-				console.log("Error applying proxy for", connectionId, e);
-				failed += 1;
-			}
-		}
-		if (failed > 0) alert(`Updated with ${failed} failed request(s).`);
-		await fetchConnections();
-		showBulkProxyModal.value = false;
-	} finally {
-		bulkUpdatingProxy.value = false;
+	for (const { connectionId, proxyPoolId } of assignments) {
+		await updateConnection(connectionId, { proxyPoolId });
 	}
+	bulkUpdatingProxy.value = false;
+	showBulkProxyModal.value = false;
 }
 
 function handleApplySinglePool(proxyPoolId: string | null) {
@@ -951,7 +533,7 @@ function handleApplySinglePool(proxyPoolId: string | null) {
 
 function handleApplyOneToOne() {
 	if (activePools.value.length === 0) {
-		alert("No active proxy pools available.");
+		notify.warning("Add an active proxy pool first.");
 		return;
 	}
 	const targets = connections.value.map((c, i) => ({
@@ -959,10 +541,6 @@ function handleApplyOneToOne() {
 		proxyPoolId: activePools.value[i % activePools.value.length].id,
 	}));
 	return applyProxyAssignments(targets);
-}
-
-function isSelected(connectionId: string) {
-	return selectedConnectionIds.value.includes(connectionId);
 }
 
 function openEditModal(connection: Record<string, any>) {
@@ -978,28 +556,6 @@ function openAddApiKeyModal() {
 function closeAddApiKeyModal() {
 	addConnectionError.value = "";
 	showAddApiKeyModal.value = false;
-}
-
-async function handleTestModel(modelId: string) {
-	if (testingModelIds.value.has(modelId)) return;
-	testingModelIds.value = new Set(testingModelIds.value).add(modelId);
-	try {
-		const res = await fetch("/api/models/test", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ model: `${providerStorageAlias.value}/${modelId}` }),
-		});
-		const data = await res.json();
-		modelTestResults.value = { ...modelTestResults.value, [modelId]: data.ok ? "ok" : "error" };
-		modelsTestError.value = data.ok ? "" : data.error || "Model not reachable";
-	} catch {
-		modelTestResults.value = { ...modelTestResults.value, [modelId]: "error" };
-		modelsTestError.value = "Network error";
-	} finally {
-		const next = new Set(testingModelIds.value);
-		next.delete(modelId);
-		testingModelIds.value = next;
-	}
 }
 
 const allLlmModels = computed<Array<Record<string, any>>>(() =>
@@ -1040,43 +596,17 @@ const suggestedNotAdded = computed(() => {
 });
 
 const chinaLinkUrl = computed(() => {
-	const str =
-		typeof modelsTestError.value === "string"
-			? modelsTestError.value
-			: JSON.stringify(modelsTestError.value);
-	const linkMatch = str.match(/https:\/\/opencode\.ai\/workspace\/[^\s"')]+/);
-	const wrkMatch = str.match(/wrk_[0-9A-Za-z]+/);
-	if (linkMatch) return linkMatch[0].endsWith("/go") ? linkMatch[0] : `${linkMatch[0]}/go`;
-	if (wrkMatch) return `https://opencode.ai/workspace/${wrkMatch[0]}/go`;
-	return "https://opencode.ai";
+	const link = testError.value.match(/https:\/\/opencode\.ai\/workspace\/[^\s"')]+/)?.[0];
+	if (link) return link.endsWith("/go") ? link : `${link}/go`;
+	const workspace = testError.value.match(/wrk_[0-9A-Za-z]+/)?.[0];
+	return workspace ? `https://opencode.ai/workspace/${workspace}/go` : "https://opencode.ai";
 });
 const showChinaLink = computed(() =>
-	/RegionError|hosted in China|regionNotAllowed/i.test(String(modelsTestError.value)),
+	/RegionError|hosted in China|regionNotAllowed/i.test(testError.value),
 );
 
 function getHeaderIconPath(): string | null {
-	if (isOpenAICompatible.value && providerInfo.value?.apiType) {
-		return providerInfo.value.apiType === "responses"
-			? "/providers/oai-r.png"
-			: "/providers/oai-cc.png";
-	}
-	if (isAnthropicCompatible.value) {
-		return "/providers/anthropic-m.png";
-	}
-	return getProviderIconSrc(providerInfo.value?.id) || "";
-}
-
-function existingAliasFor(modelId: string): string | undefined {
-	const fullModel = `${providerStorageAlias.value}/${modelId}`;
-	const oldFormatModel = `${providerId}/${modelId}`;
-	return Object.entries(modelAliases.value).find(
-		([, m]) => m === fullModel || m === oldFormatModel,
-	)?.[0];
-}
-
-function handleDeleteExistingAlias(modelId: string) {
-	const alias = existingAliasFor(modelId);
-	if (alias) handleDeleteAlias(alias);
+	return getProviderIconSrc(providerInfo.value?.id);
 }
 
 function onHeaderImgError() {
@@ -1084,16 +614,19 @@ function onHeaderImgError() {
 	headerImgError.value = true;
 }
 
-async function onAddCustomModelSave(modelId: string, caps?: Record<string, any>) {
-	await handleAddCustomModel(modelId, "llm", providerStorageAlias.value, caps);
-	showAddCustomModel.value = false;
+async function handleAddModel(modelId: string, caps: Record<string, any>) {
+	if (await addModels([modelId], caps)) showAddCustomModel.value = false;
 }
 
 onMounted(() => {
-	fetchConnections();
-	fetchAliases();
-	fetchCustomModels();
-	fetchDisabledModels();
+	void loadConnections();
+	void loadNode();
+	void loadCustomModels();
+	void fetchDisabledModels();
+});
+
+onBeforeUnmount(() => {
+	stopOneByOne = true;
 });
 
 // Runs once the connections are in, and again when the account behind the list
@@ -1162,7 +695,7 @@ watch(connections, () => {
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-3 flex-wrap">
-            <h1 class="truncate text-2xl font-semibold tracking-tight sm:text-3xl">{{ providerInfo.name }}</h1>
+            <h2 class="truncate text-2xl font-semibold tracking-tight sm:text-3xl">{{ providerInfo.name }}</h2>
             <a
               v-if="providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website"
               :href="providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website"
@@ -1289,19 +822,19 @@ watch(connections, () => {
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs text-text-muted font-medium">Round Robin</span>
             <Toggle aria-label="Round-robin account selection"
-              :model-value="providerStrategy === 'round-robin'"
-              @update:model-value="handleRoundRobinToggle"
+              :model-value="roundRobin"
+              @update:model-value="setRoundRobin"
             />
-            <div v-if="providerStrategy === 'round-robin'" class="flex items-center gap-1.5">
+            <div v-if="roundRobin" class="flex items-center gap-1.5">
               <label :for="stickyLimitId" class="text-xs text-text-muted">Sticky:</label>
               <input
                 :id="stickyLimitId"
                 type="number"
                 min="1"
-                :value="providerStickyLimit"
+                :value="stickyLimit"
                 placeholder="1"
                 class="w-14 px-2 py-1 text-xs border border-border rounded-md bg-surface focus:outline-none focus:border-primary"
-                @change="handleStickyLimitChange(($event.target as HTMLInputElement).value)"
+                @change="setStickyLimit(($event.target as HTMLInputElement).value)"
               />
             </div>
           </div>
@@ -1319,17 +852,17 @@ watch(connections, () => {
           <div class="min-w-0">
             <p class="text-sm text-text-muted">No connections yet</p>
             <p v-if="hasDualAuthModes" class="text-xs text-text-muted">
-              Choose {{ oauthConnectionLabel }} or {{ apiKeyConnectionLabel }}.
+              Choose OAuth or API Key.
             </p>
           </div>
         </div>
         <div class="flex gap-2">
           <template v-if="hasDualAuthModes">
-            <Button size="sm" icon="lock" variant="secondary" @click="triggerOAuthConnection">
-              {{ oauthConnectionLabel }}
+            <Button size="sm" icon="lock" variant="secondary" @click="showOAuthModal = true">
+              OAuth
             </Button>
-            <Button size="sm" icon="key" @click="triggerApiKeyConnection">
-              {{ apiKeyConnectionLabel }}
+            <Button size="sm" icon="key" @click="openAddApiKeyModal">
+              API Key
             </Button>
           </template>
           <template v-else>
@@ -1385,7 +918,7 @@ watch(connections, () => {
             <div class="flex shrink-0 items-center pl-1 sm:pl-2">
               <input
                 type="checkbox"
-                :checked="isSelected(conn.id)"
+                :checked="selectedConnectionIds.includes(conn.id)"
                 :aria-label="`Select ${conn.name || 'connection'}`"
                 class="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
                 @change="toggleSelectConnection(conn.id)"
@@ -1399,15 +932,10 @@ watch(connections, () => {
                 :is-first="index === 0"
                 :is-last="index === connections.length - 1"
                 :one-by-one-status="oneByOneResults[conn.id] || null"
-                :auto-ping="AUTO_PING_SETTINGS_KEYS[providerId] && conn.authType === 'oauth' ? {
-                  on: autoPing.connections[conn.id] === true,
-                  onToggle: (on: boolean) => handleAutoPingConnection(conn.id, on),
-                  provider: providerId,
-                } : null"
-                @move-up="handleSwapPriority(index, index - 1)"
-                @move-down="handleSwapPriority(index, index + 1)"
-                @toggle-active="(isActive: boolean) => handleUpdateConnectionStatus(conn.id, isActive)"
-                @update-proxy="(proxyPoolId: string | null) => handleUpdateProxy(conn.id, proxyPoolId)"
+                @move-up="moveUp(index)"
+                @move-down="moveUp(index + 1)"
+                @toggle-active="(isActive: boolean) => updateConnection(conn.id, { isActive })"
+                @update-proxy="(proxyPoolId: string | null) => updateConnection(conn.id, { proxyPoolId })"
                 @edit="openEditModal(conn)"
                 @delete="handleDelete(conn.id)"
               />
@@ -1433,12 +961,12 @@ watch(connections, () => {
               icon="lock"
               variant="secondary"
               class="w-full sm:w-auto"
-              @click="triggerOAuthConnection"
+              @click="showOAuthModal = true"
             >
-              {{ oauthConnectionLabel }}
+              OAuth
             </Button>
-            <Button size="sm" icon="key" class="w-full sm:w-auto" @click="triggerApiKeyConnection">
-              {{ apiKeyConnectionLabel }}
+            <Button size="sm" icon="key" class="w-full sm:w-auto" @click="openAddApiKeyModal">
+              API Key
             </Button>
           </template>
           <Button v-else size="sm" icon="add" class="w-full sm:w-auto" @click="triggerAddConnection">
@@ -1462,7 +990,7 @@ watch(connections, () => {
             aria-label="Thinking mode"
             title="Appends (level) suffix to copied model names"
             class="rounded-md border border-border bg-surface px-2 py-1 text-xs focus:border-primary focus:outline-none"
-            @change="handleThinkingModeChange(($event.target as HTMLSelectElement).value)"
+            @change="handleThinkingModeChange"
           >
             <option v-for="opt in thinkingOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
@@ -1481,9 +1009,9 @@ watch(connections, () => {
             size="sm"
             variant="secondary"
             icon="restart_alt"
-            @click="handleEnableAll"
+            @click="enableModels()"
           >
-            Active All
+            Enable All
           </Button>
           <Button
             v-if="activeModelIds.length > 0"
@@ -1497,8 +1025,8 @@ watch(connections, () => {
         </div>
       </div>
       <p v-if="modelSyncError" role="status" class="mb-3 text-xs text-red-500 wrap-break-word">{{ modelSyncError }}</p>
-      <div v-if="modelsTestError" class="mb-3">
-        <p class="text-xs text-red-500 wrap-break-word">{{ modelsTestError }}</p>
+      <div v-if="testError" class="mb-3">
+        <p class="text-xs text-red-500 wrap-break-word">{{ testError }}</p>
         <div v-if="showChinaLink" class="mt-1.5">
           <a
             :href="chinaLinkUrl"
@@ -1522,9 +1050,12 @@ watch(connections, () => {
         :connections="connections"
         :is-anthropic="isAnthropicCompatible"
         @copy="copy"
-        @delete-alias="handleDeleteAlias"
-        @add-custom-model="(modelId: string) => handleAddCustomModel(modelId, 'llm', providerStorageAlias)"
-        @delete-custom-model="(modelId: string) => handleDeleteCustomModel(modelId, 'llm', providerStorageAlias)"
+        :test-results="testResults"
+        :testing-model-ids="testingModelIds"
+        @delete-alias="removeAlias"
+        @add-models="addModels"
+        @delete-custom-model="removeModel"
+        @test-model="testModel"
       />
 
       <div v-else class="flex flex-wrap gap-3">
@@ -1534,17 +1065,16 @@ watch(connections, () => {
           :key="`${model.source}-${model.fullModel}`"
           :model="{ id: model.id, name: model.name }"
           :full-model="`${providerDisplayAlias}/${model.id}`"
-          :alias="model.alias"
           :copied="copied"
-          :test-status="modelTestResults[model.id]"
+          :test-status="testResults[model.id]"
           :is-testing="testingModelIds.has(model.id)"
           :caps="getCaps(`${providerId}/${model.id}`)"
           :thinking-suffix="resolveThinkingSuffix(model.id)"
           is-custom
           :is-free="false"
           @copy="copy"
-          @delete-alias="model.source === 'custom' ? handleDeleteCustomModel(model.id, 'llm', providerStorageAlias) : handleDeleteAlias(model.alias)"
-          @test="() => handleTestModel(model.id)"
+          @remove="model.source === 'custom' ? removeModel(model.id) : removeAlias(model.alias)"
+          @test="testModel(model.id)"
         />
 
         <ModelRow
@@ -1552,18 +1082,16 @@ watch(connections, () => {
           :key="model.id"
           :model="model"
           :full-model="`${providerDisplayAlias}/${model.id}`"
-          :alias="existingAliasFor(model.id)"
           :copied="copied"
-          :test-status="modelTestResults[model.id]"
+          :test-status="testResults[model.id]"
           :is-testing="testingModelIds.has(model.id)"
           :is-free="model.isFree"
           :has-disable="true"
           :caps="capsFor(model.id)"
           :thinking-suffix="resolveThinkingSuffix(model.id)"
           @copy="copy"
-          @delete-alias="handleDeleteExistingAlias(model.id)"
-          @test="() => handleTestModel(model.id)"
-          @disable="() => handleDisableModel(model.id)"
+          @test="testModel(model.id)"
+          @disable="disableModels([model.id])"
         />
 
         <!-- Add model button — inline, same style as model chips -->
@@ -1578,7 +1106,7 @@ watch(connections, () => {
 
         <!-- Suggested models from provider API — show only models not yet added -->
         <div v-if="suggestedNotAdded.length > 0" class="w-full mt-2">
-          <p class="text-xs text-text-muted mb-2">Suggested free models (≥200k context):</p>
+          <p class="text-xs text-text-muted mb-2">Free models with at least 200k context:</p>
           <div class="flex flex-wrap gap-2">
             <button
               v-for="m in suggestedNotAdded"
@@ -1586,7 +1114,7 @@ watch(connections, () => {
               type="button"
               class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
               :title="`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`"
-              @click="handleAddCustomModel(m.id, 'llm', providerStorageAlias)"
+              @click="addModels([m.id])"
             >
               <AppIcon name="add" class="text-[13px]" />
               {{ m.id.split("/").pop() }}
@@ -1604,7 +1132,7 @@ watch(connections, () => {
               type="button"
               class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
               title="Restore model"
-              @click="handleEnableModel(m.id)"
+              @click="enableModels(m.id)"
             >
               <AppIcon name="add" class="text-[13px]" />
               {{ m.id }}
@@ -1681,7 +1209,7 @@ watch(connections, () => {
       :error="addConnectionError"
       :existing-names="connections.map((c) => c.name).filter(Boolean)"
       @save="handleSaveApiKey"
-      @bulk-done="fetchConnections"
+      @bulk-done="loadConnections"
       @close="closeAddApiKeyModal"
     />
     <EditConnectionModal
@@ -1704,7 +1232,7 @@ watch(connections, () => {
       :is-open="showAddCustomModel"
       :provider-alias="providerStorageAlias"
       :provider-display-alias="providerDisplayAlias"
-      @save="onAddCustomModelSave"
+      @save="handleAddModel"
       @close="showAddCustomModel = false"
     />
 
@@ -1712,17 +1240,8 @@ watch(connections, () => {
       v-if="providerId === 'codex'"
       :is-open="showBulkImportCodex"
       @close="showBulkImportCodex = false"
-      @success="fetchConnections"
+      @success="loadConnections"
     />
 
-    <!-- Confirm Modal -->
-    <ConfirmModal
-      :is-open="!!confirmState"
-      :title="confirmState?.title || 'Confirm'"
-      :message="confirmState?.message"
-      variant="danger"
-      @close="confirmState = null"
-      @confirm="confirmState?.onConfirm()"
-    />
   </div>
 </template>

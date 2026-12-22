@@ -20,7 +20,7 @@ use router_sse::providers::ui::{
     is_anthropic_compatible_provider, is_openai_compatible_provider,
 };
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
 const OPENAI_COMPATIBLE_DEFAULT_BASE: &str = "https://api.openai.com/v1";
@@ -57,13 +57,7 @@ pub(crate) fn sanitize_anthropic_base(raw: &str) -> String {
 }
 
 /// `POST /api/provider-nodes`.
-pub async fn create(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to create provider node").into_response();
-    };
+pub async fn create(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let str_at = |k: &str| payload.get(k).and_then(Value::as_str);
     let name = str_at("name").unwrap_or("").trim();
     if name.is_empty() {
@@ -137,11 +131,8 @@ pub async fn create(
 pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update provider node").into_response();
-    };
     let node = match state
         .read({
             let id = id.clone();
@@ -319,11 +310,8 @@ pub(crate) fn probe_client() -> Option<reqwest::Client> {
 pub async fn validate(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Validation failed").into_response();
-    };
     let base_url = payload
         .get("baseUrl")
         .and_then(Value::as_str)

@@ -1,4 +1,7 @@
-// Compare parsed hosts so a hostname containing "localhost" cannot match.
+/**
+ * Whether a config file points at this server. Parsed hosts are compared, so a
+ * hostname that merely contains "localhost" does not match.
+ */
 export function matchKnownEndpoint(currentUrl: string): boolean {
 	try {
 		const { protocol, hostname, origin } = new URL(currentUrl);

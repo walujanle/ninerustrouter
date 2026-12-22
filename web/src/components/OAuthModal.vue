@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 
 import Button from "@/components/ui/UiButton.vue";
 import Input from "@/components/ui/UiInput.vue";
@@ -37,15 +37,8 @@ const flow = { proxyStarted: false, proxyProvider: null as string | null, stopSe
 
 const { copied, copy } = useCopyToClipboard();
 
-// Client-only values, to avoid a hydration mismatch.
-const isLocalhost = ref(false);
-const placeholderUrl = ref("/callback?code=...");
-
-onMounted(() => {
-	isLocalhost.value =
-		window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-	placeholderUrl.value = `${window.location.origin}/callback?code=...`;
-});
+const isLocalhost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+const placeholderUrl = `${window.location.origin}/callback?code=...`;
 
 // Exchange tokens
 async function exchangeTokens(code: string, state: string | null) {
@@ -103,10 +96,7 @@ async function startPolling(
 	// Honor the upstream's expires_in when supplied so we don't time out earlier
 	// than the device code itself. Default 120s for providers that surface none.
 	const startedAt = Date.now();
-	// `typeof` narrows `number | undefined` before the comparisons; `Number.isFinite`
-	// alone does not, which is why this previously needed non-null assertions.
-	const deadline =
-		startedAt + (typeof deadlineMs === "number" && Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs : 120_000);
+	const deadline = startedAt + (deadlineMs ?? 120_000);
 
 	while (!signal.aborted && Date.now() < deadline) {
 		await waitForPoll(Math.min(interval * 1000, deadline - Date.now()), signal);
@@ -148,7 +138,7 @@ async function startPolling(
 	}
 
 	if (signal.aborted) return;
-	error.value = "Authorization timeout";
+	error.value = "Nobody approved the login in time. Try again.";
 	step.value = "error";
 	polling.value = false;
 }
@@ -260,7 +250,7 @@ async function startOAuthFlow() {
 			// Proxy active: callback handled server-side (auto-exchange) or via channels (fallback)
 			step.value = "waiting";
 			if (!window.open(data.authUrl, "oauth_popup", "width=600,height=700")) step.value = "input";
-		} else if (!isLocalhost.value || props.provider === "codex") {
+		} else if (!isLocalhost || props.provider === "codex") {
 			// Non-localhost or proxy failed: manual input mode
 			step.value = "input";
 			window.open(data.authUrl, "_blank");
@@ -366,7 +356,7 @@ watch(
 			if (signal.aborted || callbackProcessed) return;
 			if (attempts >= MAX_ATTEMPTS) {
 				callbackProcessed = true;
-				error.value = "Authentication timeout";
+				error.value = "Nobody approved the login in time. Try again.";
 				step.value = "error";
 				return;
 			}
@@ -415,7 +405,7 @@ function handleStorage(event: StorageEvent) {
 			handleCallback(data);
 			localStorage.removeItem("oauth_callback");
 		} catch {
-			console.log("Failed to parse localStorage data");
+			// Another tab wrote something else under this key.
 		}
 	}
 }
@@ -438,7 +428,7 @@ watch(
 			channel = new BroadcastChannel("oauth_callback");
 			channel.onmessage = (event) => handleCallback(event.data);
 		} catch {
-			console.log("BroadcastChannel not supported");
+			// The storage event below covers a browser without channels.
 		}
 
 		window.addEventListener("storage", handleStorage);
@@ -626,7 +616,7 @@ function copyAuthUrl() {
         <div class="size-16 mx-auto mb-4 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
           <AppIcon name="check_circle" class="text-3xl text-green-600" />
         </div>
-        <h3 class="text-lg font-semibold mb-2">Connected Successfully!</h3>
+        <h3 class="text-lg font-semibold mb-2">Connected</h3>
         <p class="text-sm text-text-muted mb-4">
           Your {{ props.providerInfo.name }} account has been connected.
         </p>
@@ -638,7 +628,7 @@ function copyAuthUrl() {
         <div class="size-16 mx-auto mb-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
           <AppIcon name="error" class="text-3xl text-red-600" />
         </div>
-        <h3 class="text-lg font-semibold mb-2">Connection Failed</h3>
+        <h3 class="text-lg font-semibold mb-2">Could not connect</h3>
         <p class="text-sm text-red-600 mb-4">{{ error }}</p>
         <div class="flex gap-2">
           <Button variant="secondary" full-width @click="startOAuthFlow">Try Again</Button>

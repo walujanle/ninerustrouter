@@ -15,12 +15,12 @@ pub enum Interface {
 /// Draw the menu and return the choice. On a non-TTY this returns `Exit`.
 pub fn choose(addr: std::net::SocketAddr, version: &str) -> Interface {
     let items = vec![
-        MenuItem::new("🌐 Web UI (Open in Browser)"),
-        MenuItem::new("💻 Terminal UI (Interactive CLI)"),
-        MenuItem::new("🚪 Exit"),
+        MenuItem::new("Web UI (Open in Browser)"),
+        MenuItem::new("Terminal UI (Interactive CLI)"),
+        MenuItem::new("Exit"),
     ];
     let title = format!("Choose Interface (v{version})");
-    let subtitle = format!("🚀 Server: {}http://{addr}{}", colors::GREEN, colors::RESET);
+    let subtitle = format!("Server: {}http://{addr}{}", colors::GREEN, colors::RESET);
     match term::select_menu(&title, &items, 0, &subtitle, "", &[]) {
         MenuChoice::Index(0) => Interface::Web,
         MenuChoice::Index(1) => Interface::Terminal,

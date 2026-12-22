@@ -12,27 +12,20 @@ pub mod http_status {
     pub const PAYMENT_REQUIRED: u16 = 402;
     pub const FORBIDDEN: u16 = 403;
     pub const NOT_FOUND: u16 = 404;
-    pub const NOT_ACCEPTABLE: u16 = 406;
     pub const REQUEST_TIMEOUT: u16 = 408;
     pub const RATE_LIMITED: u16 = 429;
-    pub const SERVER_ERROR: u16 = 500;
     pub const BAD_GATEWAY: u16 = 502;
     pub const SERVICE_UNAVAILABLE: u16 = 503;
     pub const GATEWAY_TIMEOUT: u16 = 504;
 }
 
 /// `CACHE_TTL`, in seconds.
-pub mod cache_ttl {
-    pub const USER_INFO: u64 = 300;
-    pub const MODEL_ALIAS: u64 = 3600;
-}
+pub mod cache_ttl {}
 
 /// `MEMORY_CONFIG`, in milliseconds.
 pub mod memory_config {
     pub const SESSION_TTL_MS: i64 = 2 * 60 * 60 * 1000;
-    pub const SESSION_CLEANUP_INTERVAL_MS: i64 = 30 * 60 * 1000;
     pub const DNS_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
-    pub const PROXY_DISPATCHERS_MAX_SIZE: usize = 20;
 }
 
 /// `STREAM_STALL_TIMEOUT_MS`: inter-chunk stall once tokens flow.

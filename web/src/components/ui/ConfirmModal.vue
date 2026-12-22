@@ -1,35 +1,18 @@
 <script setup lang="ts">
+import { pendingQuestion } from "@/utils/confirm";
 import Button from "./UiButton.vue";
 import Modal from "./UiModal.vue";
-
-const props = withDefaults(
-	defineProps<{
-		isOpen: boolean;
-		title?: string;
-		message?: string;
-		confirmText?: string;
-		cancelText?: string;
-		variant?: "primary" | "danger" | "success";
-		loading?: boolean;
-	}>(),
-	{
-		title: "Confirm",
-		confirmText: "Confirm",
-		cancelText: "Cancel",
-		variant: "danger",
-		loading: false,
-	},
-);
-
-const emit = defineEmits<{ close: []; confirm: [] }>();
 </script>
 
 <template>
-  <Modal :is-open="props.isOpen" :title="props.title" size="sm" @close="emit('close')">
-    <p class="text-text-muted">{{ props.message }}</p>
+  <!-- v-if, so the dialog mounts last and sits above any modal already open. -->
+  <Modal v-if="pendingQuestion" is-open :title="pendingQuestion.title" size="sm" @close="pendingQuestion?.answer(false)">
+    <p class="whitespace-pre-line text-text-muted">{{ pendingQuestion.message }}</p>
     <template #footer>
-      <Button variant="ghost" :disabled="props.loading" @click="emit('close')">{{ props.cancelText }}</Button>
-      <Button :variant="props.variant" :loading="props.loading" @click="emit('confirm')">{{ props.confirmText }}</Button>
+      <Button variant="ghost" @click="pendingQuestion?.answer(false)">Cancel</Button>
+      <Button :variant="pendingQuestion.variant ?? 'danger'" @click="pendingQuestion?.answer(true)">
+        {{ pendingQuestion.confirmText ?? "Confirm" }}
+      </Button>
     </template>
   </Modal>
 </template>

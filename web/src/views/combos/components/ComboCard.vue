@@ -129,6 +129,7 @@ function onSelectJudge(m: { value?: string } | null) {
           <Select
             :options="STRATEGY_OPTIONS"
             :model-value="current"
+            :aria-label="`Strategy for ${props.combo.name}`"
             select-class-name="py-1.5 text-xs"
             @update:model-value="emit('set-strategy', { fallbackStrategy: $event })"
           />

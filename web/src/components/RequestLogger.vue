@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import Card from "@/components/ui/UiCard.vue";
+import Toggle from "@/components/ui/UiToggle.vue";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { get } from "@/utils/api";
 
 const logs = shallowRef<string[]>([]);
 const loading = ref(true);
+const failed = ref(false);
 const autoRefresh = ref(true);
 const visible = usePageVisible();
 let pending: AbortController | null = null;
@@ -18,8 +20,9 @@ async function fetchLogs(showLoading = true) {
 	try {
 		const next = (await get("/api/usage/request-logs", { signal })) as string[];
 		if (!signal.aborted && Array.isArray(next)) logs.value = next;
-	} catch (error) {
-		if (!signal.aborted) console.error("Failed to fetch logs:", error);
+		failed.value = false;
+	} catch {
+		if (!signal.aborted) failed.value = true;
 	} finally {
 		pending = null;
 		if (showLoading && !signal.aborted) loading.value = false;
@@ -65,34 +68,22 @@ const parsedLogs = computed<ParsedLog[]>(() => {
 <template>
   <div class="flex flex-col gap-4">
     <div class="flex flex-wrap gap-2 items-center justify-between">
-      <h2 class="text-xl font-semibold">Request Logs</h2>
-      <div class="flex items-center gap-2">
-        <span class="text-sm font-medium text-text-muted flex items-center gap-2">
-          <span>Auto Refresh (3s)</span>
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="autoRefresh"
-            aria-label="Auto refresh request logs"
-            :class="`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${autoRefresh ? 'bg-brand-700' : 'bg-surface-2 border border-border'}`"
-            @click="autoRefresh = !autoRefresh"
-          >
-            <span
-              :class="`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${autoRefresh ? 'translate-x-5' : 'translate-x-1'}`"
-            />
-          </button>
-        </span>
-      </div>
+      <h2 class="text-xl font-semibold">Request log</h2>
+      <Toggle v-model="autoRefresh" label="Refresh every 3 seconds" />
     </div>
 
+    <p v-if="failed" role="alert" class="text-sm text-danger">
+      Could not load the request log.
+      <button type="button" class="underline" @click="fetchLogs()">Retry</button>
+    </p>
     <Card class="overflow-hidden bg-black/5 dark:bg-black/20">
       <div class="p-0 overflow-x-auto max-h-150 overflow-y-auto font-mono text-xs">
-        <div v-if="loading && logs.length === 0" class="p-8 text-center text-text-muted">Loading logs...</div>
-        <div v-else-if="logs.length === 0" class="p-8 text-center text-text-muted">No logs recorded yet.</div>
+        <div v-if="loading && logs.length === 0" class="p-8 text-center text-text-muted">Loading…</div>
+        <div v-else-if="logs.length === 0" class="p-8 text-center text-text-muted">{{ failed ? "Nothing to show." : "No requests yet." }}</div>
         <table v-else class="w-full text-left border-collapse whitespace-nowrap">
           <thead class="sticky top-0 bg-surface-2 border-b border-border z-10">
             <tr>
-              <th class="px-3 py-2 border-r border-border">DateTime</th>
+              <th class="px-3 py-2 border-r border-border">Time</th>
               <th class="px-3 py-2 border-r border-border">Model</th>
               <th class="px-3 py-2 border-r border-border">Provider</th>
               <th class="px-3 py-2 border-r border-border">Account</th>
@@ -118,7 +109,7 @@ const parsedLogs = computed<ParsedLog[]>(() => {
               <td class="px-3 py-1.5 border-r border-border text-right text-primary">{{ log.parts[4] }}</td>
               <td class="px-3 py-1.5 border-r border-border text-right text-success">{{ log.parts[5] }}</td>
               <td
-                :class="`px-3 py-1.5 font-bold ${log.isSuccess ? 'text-success' : log.isFailed ? 'text-error' : 'text-primary animate-pulse'}`"
+                :class="`px-3 py-1.5 font-bold ${log.isSuccess ? 'text-success' : log.isFailed ? 'text-danger' : 'text-primary animate-pulse'}`"
               >
                 {{ log.status }}
               </td>
@@ -127,8 +118,5 @@ const parsedLogs = computed<ParsedLog[]>(() => {
         </table>
       </div>
     </Card>
-    <div class="text-[10px] text-text-muted italic">
-      Logs are loaded from the request history database.
-    </div>
   </div>
 </template>

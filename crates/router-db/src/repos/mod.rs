@@ -4,6 +4,7 @@ pub mod aliases;
 pub mod api_keys;
 pub mod combos;
 pub mod connections;
+pub mod key_limits;
 pub mod nodes;
 pub mod pricing;
 pub mod provider_catalogs;

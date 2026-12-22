@@ -14,7 +14,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
     let create = || handle_create_key(ctx);
 
     let mut list = ListMenu {
-        title: "🔑 API Keys Management",
+        title: "API Keys Management",
         breadcrumb,
         back_label: "← Back",
         header: Box::new({
@@ -82,7 +82,7 @@ fn show_key_actions(ctx: &Ctx, key: &Value, breadcrumb: &[String]) {
     let mut crumb = breadcrumb.to_vec();
     crumb.push(name.clone());
     menu::show_menu_with_back(
-        &format!("🔑 {name}"),
+        &name,
         &crumb,
         "← Back",
         0,
@@ -93,7 +93,7 @@ fn show_key_actions(ctx: &Ctx, key: &Value, breadcrumb: &[String]) {
 }
 
 fn handle_create_key(ctx: &Ctx) {
-    println!("\n📝 Create New API Key");
+    println!("\nCreate New API Key");
     println!("{}", "─".repeat(30));
 
     let name = term::prompt("Enter key name: ");
@@ -114,8 +114,7 @@ fn handle_create_key(ctx: &Ctx) {
     }
 
     let key = result.data.get("key").and_then(Value::as_str).unwrap_or("");
-    println!("\n✅ API Key created successfully!");
-    println!("\n⚠️  IMPORTANT: Save this key now. You won't be able to see it again!");
+    println!("\nAPI key created.");
     println!("\nKey: {key}");
     println!(
         "Name: {}",
@@ -157,7 +156,7 @@ fn handle_copy_key(key: &Value) {
 fn handle_delete_key(ctx: &Ctx, key: &Value) {
     let name = key.get("name").and_then(Value::as_str).unwrap_or("");
     let id = key.get("id").and_then(Value::as_str).unwrap_or("");
-    println!("\n⚠️  Delete API Key: {name}");
+    println!("\n! Delete API Key: {name}");
     println!("{}", "─".repeat(30));
     println!(
         "Key: {}",

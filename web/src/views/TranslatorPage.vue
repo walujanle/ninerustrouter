@@ -4,16 +4,17 @@ import { defineComponent, h, ref } from "vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
+import { get, post } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
 
-// 7 steps matching requestLogger files exactly
 const STEPS = [
-	{ id: 1, label: "Client Request", file: "1_req_client.json", desc: "Raw request from client" },
-	{ id: 2, label: "Source Body", file: "2_req_source.json", desc: "After initial conversion" },
-	{ id: 3, label: "OpenAI Intermediate", file: "3_req_openai.json", desc: "source → openai" },
-	{ id: 4, label: "Target Request", file: "4_req_target.json", desc: "openai → target + URL + headers" },
-	{ id: 5, label: "Provider Response", file: "5_res_provider.txt", desc: "Raw SSE from provider" },
-	{ id: 6, label: "OpenAI Response", file: "6_res_openai.txt", desc: "target → openai (response)" },
-	{ id: 7, label: "Client Response", file: "7_res_client.txt", desc: "Final response to client" },
+	{ id: 1, label: "Client Request", file: "1_req_client.json" },
+	{ id: 2, label: "Source Body", file: "2_req_source.json" },
+	{ id: 3, label: "OpenAI Intermediate", file: "3_req_openai.json" },
+	{ id: 4, label: "Target Request", file: "4_req_target.json" },
+	{ id: 5, label: "Provider Response", file: "5_res_provider.txt" },
+	{ id: 6, label: "OpenAI Response", file: "6_res_openai.txt" },
+	{ id: 7, label: "Client Response", file: "7_res_client.txt" },
 ];
 
 const META_COLORS: Record<string, string> = {
@@ -57,8 +58,10 @@ const loading = ref<Record<string, boolean>>({});
 // Detected from step 1: { provider, model, sourceFormat, targetFormat }
 const meta = ref<TranslatorMeta | null>(null);
 
-function setLoad(key: string, val: boolean) {
-	loading.value = { ...loading.value, [key]: val };
+async function run(key: string, failure: string, action: () => Promise<unknown>) {
+	loading.value[key] = true;
+	await attempt(failure, action);
+	loading.value[key] = false;
 }
 function setContent(id: number, val: string) {
 	contents.value = { ...contents.value, [id]: val };
@@ -80,172 +83,92 @@ function contentOf(id: number): string {
 	return contents.value[id] || "";
 }
 
-// Load file from logs/translator/
-async function handleLoad(stepId: number) {
+/** Read a step back from logs/translator. */
+function handleLoad(stepId: number) {
 	const step = STEPS.find((s) => s.id === stepId);
 	if (!step) return;
-	setLoad(`load-${stepId}`, true);
-	try {
-		const res = await fetch(`/api/translator/load?file=${step.file}`);
-		const data = await res.json();
-		if (data.success) {
-			setContent(stepId, data.content);
-			if (stepId === 1) await detectMeta(data.content);
-		} else {
-			alert(data.error || "File not found");
-		}
-	} catch (e) {
-		alert((e as Error).message);
-	}
-	setLoad(`load-${stepId}`, false);
+	return run(`load-${stepId}`, `Could not load ${step.file}.`, async () => {
+		const { content } = await get(`/api/translator/load?file=${step.file}`, { cache: "no-store" }) as { content: string };
+		setContent(stepId, content);
+		if (stepId === 1) await detectMeta(content);
+	});
 }
 
-// Step 1: detect provider/format from model field
-async function detectMeta(rawContent: string) {
+/** Work out the provider and the formats from the client request. */
+async function detectMeta(text: string) {
 	try {
-		const body = typeof rawContent === "string" ? JSON.parse(rawContent) : rawContent;
-		const res = await fetch("/api/translator/translate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ step: 1, body }),
-		});
-		const data = await res.json();
-		if (data.success) meta.value = data.result;
+		meta.value = await translate(1, JSON.parse(text)) as TranslatorMeta;
 	} catch {
-		/* ignore */
+		// The text is still being edited, or names no known model.
+		meta.value = null;
 	}
 }
 
-function save(file: string, content: string) {
-	return fetch("/api/translator/save", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ file, content }),
-	}).catch(() => {});
+async function translate(step: number, body: unknown): Promise<Record<string, any>> {
+	const { result } = await post("/api/translator/translate", { step, body }) as { result: Record<string, any> };
+	return result;
 }
 
-// Step 1 → Step 3: source OpenAI intermediate
-async function handleToOpenAI() {
-	setLoad("toOpenAI", true);
-	try {
-		const raw = contents.value[1];
+/** Keep a copy on the server. The page works without it. */
+function save(file: string, content: string) {
+	post("/api/translator/save", { file, content }).catch(() => {});
+}
+
+function handleToOpenAI() {
+	return run("toOpenAI", "Could not translate the request.", async () => {
+		const raw = contentOf(1);
 		const body = JSON.parse(raw);
-		// Save input: 1_req_client.json + 2_req_source.json (body only)
 		save("1_req_client.json", raw);
 		save(
 			"2_req_source.json",
 			JSON.stringify({ timestamp: new Date().toISOString(), headers: {}, body: body.body || body }, null, 2),
 		);
-
-		const res = await fetch("/api/translator/translate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ step: 2, body }),
-		});
-		const data = await res.json();
-		if (!data.success) {
-			alert(data.error);
-			return;
-		}
-		const str = JSON.stringify(data.result.body, null, 2);
-		setContent(3, str);
+		const result = await translate(2, body);
+		setContent(3, JSON.stringify(result.body, null, 2));
 		openNext(3);
-	} catch (e) {
-		alert((e as Error).message);
-	}
-	setLoad("toOpenAI", false);
+	});
 }
 
-// Step 3 → Step 4: OpenAI → target + build URL/headers
-async function handleToTarget() {
-	setLoad("toTarget", true);
-	try {
-		const raw = contents.value[3];
-		const openaiBody = JSON.parse(raw);
-		// Save input: 3_req_openai.json
+function handleToTarget() {
+	return run("toTarget", "Could not build the provider request.", async () => {
+		const raw = contentOf(3);
+		// Kept in step 4, so Send works on a loaded file too.
+		const target = { provider: meta.value?.provider, model: meta.value?.model };
+		const body = { ...JSON.parse(raw), ...target };
 		save("3_req_openai.json", raw);
-
-		const res = await fetch("/api/translator/translate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				step: 3,
-				body: { ...openaiBody, provider: meta.value?.provider, model: meta.value?.model },
-			}),
-		});
-		const data = await res.json();
-		if (!data.success) {
-			alert(data.error);
-			return;
-		}
-		// Embed provider + model so Send works even without meta
-		const step4Content = { ...data.result, provider: meta.value?.provider, model: meta.value?.model };
-		setContent(4, JSON.stringify(step4Content, null, 2));
+		const result = await translate(3, body);
+		setContent(4, JSON.stringify({ ...result, ...target }, null, 2));
 		openNext(4);
-	} catch (e) {
-		alert((e as Error).message);
-	}
-	setLoad("toTarget", false);
+	});
 }
 
-// Step 4 → Step 5: send to provider via executor
-async function handleSend() {
-	setLoad("send", true);
-	try {
-		const raw = contents.value[4];
+function handleSend() {
+	return run("send", "Could not send the request.", async () => {
+		const raw = contentOf(4);
 		const step4 = JSON.parse(raw);
-		// Save input: 4_req_target.json
 		save("4_req_target.json", raw);
-
-		// Read provider/model from step4 content (embedded during build), fallback to meta
 		const provider = step4.provider || meta.value?.provider;
 		const model = step4.model || meta.value?.model;
-
-		if (!provider || !model) {
-			alert("Missing provider or model. Please run step 1 first to detect them.");
-			return;
-		}
+		if (!provider || !model) throw new Error("Fill in step 1 first, so the provider and model are known.");
 
 		const res = await fetch("/api/translator/send", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ provider, model, body: step4.body || step4 }),
 		});
-
+		const text = await res.text();
 		if (!res.ok) {
-			const err = await res.json().catch(() => ({ error: res.statusText }));
-			alert(err.error || "Send failed");
-			return;
+			let reason = text;
+			try { reason = JSON.parse(text).error || text; } catch { /* plain text */ }
+			throw new Error(reason || `The server answered ${res.status}.`);
 		}
-
-		// Accumulate streaming response
-		const reader = res.body?.getReader();
-		if (!reader) return;
-		const decoder = new TextDecoder();
-		let full = "";
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			full += decoder.decode(value, { stream: true });
-		}
-
-		setContent(5, full);
+		setContent(5, text);
 		openNext(5);
-
-		// Save to logs/translator/5_res_provider.txt
-		await fetch("/api/translator/save", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ file: "5_res_provider.txt", content: full }),
-		});
-	} catch (e) {
-		alert((e as Error).message);
-	} finally {
-		setLoad("send", false);
-	}
+		save("5_res_provider.txt", text);
+	});
 }
 
-const { copy } = useCopyToClipboard();
+const { copied, copy } = useCopyToClipboard();
 
 function handleCopy(id: number) {
 	const content = contents.value[id];
@@ -258,7 +181,7 @@ function handleFormat(id: number) {
 		const obj = JSON.parse(contents.value[id]);
 		setContent(id, JSON.stringify(obj, null, 2));
 	} catch {
-		/* not JSON, skip */
+		// Not JSON, so there is nothing to format.
 	}
 }
 
@@ -359,7 +282,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               Load
             </Button>
             <Button size="sm" variant="outline" icon="data_object" @click="handleFormat(step.id)">Format</Button>
-            <Button size="sm" variant="outline" icon="content_copy" @click="handleCopy(step.id)">Copy</Button>
+            <Button size="sm" variant="outline" :icon="copied === `translator-step-${step.id}` ? 'check' : 'content_copy'" @click="handleCopy(step.id)">Copy</Button>
             <Button
               v-if="step.id === 1"
               size="sm"

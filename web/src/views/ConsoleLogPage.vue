@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { CONSOLE_LOG_CONFIG } from "@/constants/config";
 import { usePageVisible } from "@/hooks/usePageVisible";
+import { del } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
 import { type ConsoleEntry, splitConsoleLine } from "@/utils/consoleLine";
 
 const LEVEL_COLORS: Record<string, string> = {
@@ -27,13 +29,9 @@ const connected = ref(false);
 const logRef = ref<HTMLElement | null>(null);
 const visible = usePageVisible();
 
-async function handleClear() {
-	try {
-		await fetch("/api/translator/console-logs", { method: "DELETE" });
-		// UI cleared via SSE "clear" event
-	} catch (err) {
-		console.error("Failed to clear console logs:", err);
-	}
+/** The stream's "clear" event empties the list. */
+function handleClear() {
+	return attempt("Could not clear the log.", () => del("/api/translator/console-logs"));
 }
 
 watch(visible, (shown, _, onCleanup) => {
@@ -68,11 +66,14 @@ watch(visible, (shown, _, onCleanup) => {
 	};
 }, { immediate: true });
 
-// Auto-scroll to bottom on new logs
-watch(logs, () => {
-	if (!logRef.value) return;
-	logRef.value.scrollTop = logRef.value.scrollHeight;
-}, { flush: "post" });
+// Follow new lines only while the reader is at the bottom.
+watch(logs, async () => {
+	const el = logRef.value;
+	if (!el) return;
+	const following = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+	await nextTick();
+	if (following) el.scrollTop = el.scrollHeight;
+});
 </script>
 
 <template>
@@ -84,20 +85,23 @@ watch(logs, () => {
           :class="connected ? 'text-green-800 dark:text-green-400' : 'text-red-800 dark:text-red-400'"
         >
           <span class="size-2 rounded-full" :class="connected ? 'bg-green-500' : 'bg-red-500'" />
-          {{ connected ? "Connected" : "Disconnected" }}
+          {{ connected ? "Connected" : "Reconnecting…" }}
         </span>
         <Button size="sm" variant="outline" icon="delete" @click="handleClear">
           Clear
         </Button>
       </div>
+      <!-- Focusable, because a keyboard scrolls only what has focus. -->
       <div
         ref="logRef"
+        :tabindex="0"
+        role="log"
+        aria-label="Console log"
+        aria-live="off"
         class="bg-[#38383A] rounded-b-lg p-4 text-xs font-mono wrap-anywhere h-[max(10rem,calc(100dvh-14rem))] overflow-y-auto"
       >
-        <span v-if="logs.length === 0 && connected" class="text-gray-300">No console logs yet.</span>
-        <span v-else-if="logs.length === 0" class="text-red-400">
-          Log stream disconnected. Reload the page to reconnect.
-        </span>
+        <span v-if="logs.length === 0 && connected" class="text-gray-300">Nothing logged yet.</span>
+        <span v-else-if="logs.length === 0" class="text-gray-300">Connecting to the log…</span>
         <div v-else class="space-y-0.5">
           <div v-for="(row, i) in rows" :key="i" class="whitespace-pre-wrap" :class="row.color">
             <!-- Colour alone would hide the level from a screen reader. -->

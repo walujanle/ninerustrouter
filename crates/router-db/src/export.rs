@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::error::{DbError, DbResult};
 use crate::json_col::{parse_json, stringify_json, take_rest};
 use crate::kv_store::SCOPE_PROVIDER_MODELS;
+use crate::repos::key_limits::{KeyLimit, expiry_from_json};
 use crate::repos::settings;
 use crate::time::now_iso;
 
@@ -87,24 +88,9 @@ pub fn export_db(conn: &Connection) -> DbResult<Value> {
     let mut keys = Vec::new();
     {
         let mut stmt = conn.prepare("SELECT * FROM apiKeys")?;
-        let has_access = stmt.column_index("accessRestricted").is_ok();
-        let rows = stmt.query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, String>("id")?,
-                "key": r.get::<_, String>("key")?,
-                "name": r.get::<_, Option<String>>("name")?,
-                "machineId": r.get::<_, Option<String>>("machineId")?,
-                "isActive": r.get::<_, i64>("isActive")? == 1,
-                "createdAt": r.get::<_, String>("createdAt")?,
-                // Per-key access control. Without these two an imported
-                // restricted key silently becomes unrestricted.
-                "access": if has_access {
-                    crate::repos::api_keys::row_access(r)?
-                } else {
-                    crate::repos::api_keys::access_from_columns(None, None)
-                },
-            }))
-        })?;
+        // The whole dashboard shape: a restore that dropped the access list, the
+        // limit or the expiry would quietly widen what the key may do.
+        let rows = stmt.query_map([], crate::repos::api_keys::row_to_key)?;
         for row in rows {
             keys.push(row?);
         }
@@ -239,6 +225,11 @@ fn validate_backup(payload: &Map<String, Value>) -> DbResult<()> {
             {
                 return Err(DbError::Invalid("Invalid API key access settings".into()));
             }
+            if key == "apiKeys" {
+                let invalid = |error| DbError::Invalid(format!("Invalid API key: {error}"));
+                KeyLimit::from_json(&row["limit"]).map_err(invalid)?;
+                expiry_from_json(&row["expiresAt"]).map_err(invalid)?;
+            }
         }
     }
     if sections == 0 {
@@ -302,19 +293,12 @@ fn kv_values(conn: &Connection, scope: &str) -> DbResult<Value> {
     ))
 }
 
-/// `importDb(payload)`.
+/// Restore a backup payload.
 ///
 /// Wipes every table the payload names and re-inserts it. A section it does not
-/// name is left alone, so a scoped file restores additively; a full backup names
-/// every section, so a full restore is unchanged. The whole thing runs in one
-/// transaction, so a malformed payload leaves the database untouched. Must run
-/// inside a transaction.
-pub fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
-    restore_config(conn, payload)?;
-    export_db(conn)
-}
-
-/// Restore in the caller's write transaction without rebuilding a full export.
+/// name is left alone, so a scoped file restores additively and a full backup
+/// restores everything. Run it inside one transaction, so a malformed payload
+/// leaves the database untouched.
 pub fn restore_config(conn: &Connection, payload: &Value) -> DbResult<()> {
     let payload = payload
         .as_object()
@@ -432,33 +416,7 @@ pub fn restore_config(conn: &Connection, payload: &Value) -> DbResult<()> {
 
     if let Some(Value::Array(items)) = payload.get("apiKeys") {
         for k in items {
-            let access = k.get("access").cloned().unwrap_or(Value::Null);
-            let restricted = access.get("restricted") == Some(&Value::Bool(true));
-            let allow = access
-                .get("allow")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let allow_json = Value::Array(
-                crate::repos::api_keys::normalize_allow_list(&allow)
-                    .into_iter()
-                    .map(Value::String)
-                    .collect(),
-            )
-            .to_string();
-            conn.execute(
-                "INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    str_field(k, "id"),
-                    str_field(k, "key"),
-                    opt_str(k, "name"),
-                    opt_str(k, "machineId"),
-                    i64::from(k.get("isActive") != Some(&Value::Bool(false))),
-                    str_field_or(k, "createdAt", &now_iso()),
-                    i64::from(restricted),
-                    allow_json,
-                ],
-            )?;
+            crate::repos::api_keys::insert_api_key(conn, k)?;
         }
     }
 
@@ -573,6 +531,13 @@ fn falsy_to_array(v: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restore, then read everything back.
+    fn import_db(conn: &Connection, payload: &Value) -> DbResult<Value> {
+        restore_config(conn, payload)?;
+        export_db(conn)
+    }
+
     use crate::kv_store;
 
     fn db() -> Connection {
@@ -854,6 +819,8 @@ mod tests {
             json!({}),
             json!({"providerConnections":null}),
             json!({"apiKeys":[{"id":"x","key":"key","access":{"restricted":"yes"}}]}),
+            json!({"apiKeys":[{"id":"x","key":"key","limit":{"type":"eur","value":1,"reset":"daily"}}]}),
+            json!({"apiKeys":[{"id":"x","key":"key","expiresAt":"soon"}]}),
             json!({"Scope":scope,"providerConnections":[]}),
             json!({"apiKeys":[{"id":"a","key":"same"},{"id":"b","key":"same"}]}),
             json!({"combos":[{"id":"a","name":"same"},{"id":"b","name":"same"}]}),

@@ -130,7 +130,7 @@ const chartOptions = computed(() => {
         v-for="m in VIEW_MODES"
         :key="m.value"
         type="button"
-        :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === m.value ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text hover:bg-surface-3'}`"
+        :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === m.value ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text-main hover:bg-surface-3'}`"
         :aria-pressed="viewMode === m.value"
         @click="viewMode = m.value"
       >

@@ -358,74 +358,6 @@ fn counter_map<'a>(
     }
 }
 
-/// One row of the usage history payload.
-pub fn get_usage_history(
-    conn: &Connection,
-    provider: Option<&str>,
-    model: Option<&str>,
-    start_date: Option<&str>,
-    end_date: Option<&str>,
-) -> DbResult<Vec<Value>> {
-    let mut sql = String::from(
-        "SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, status, tokens FROM usageHistory",
-    );
-    let mut conds = Vec::new();
-    let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-    if let Some(p) = provider {
-        conds.push("provider = ?");
-        params.push(Box::new(p.to_string()));
-    }
-    if let Some(m) = model {
-        conds.push("model = ?");
-        params.push(Box::new(m.to_string()));
-    }
-    if let Some(s) = start_date {
-        conds.push("timestamp >= ?");
-        params.push(Box::new(normalize_date_bound(s)));
-    }
-    if let Some(e) = end_date {
-        conds.push("timestamp <= ?");
-        params.push(Box::new(normalize_date_bound(e)));
-    }
-    if !conds.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&conds.join(" AND "));
-    }
-    sql.push_str(" ORDER BY id ASC");
-
-    let mut stmt = conn.prepare(&sql)?;
-    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let rows = stmt.query_map(refs.as_slice(), |r| {
-        let tokens: Option<String> = r.get("tokens")?;
-        let api_key: Option<String> = r.get("apiKey")?;
-        Ok(json!({
-            "timestamp": r.get::<_, String>("timestamp")?,
-            "provider": r.get::<_, Option<String>>("provider")?,
-            "model": r.get::<_, Option<String>>("model")?,
-            "connectionId": r.get::<_, Option<String>>("connectionId")?,
-            "apiKeyMasked": mask_api_key(api_key.as_deref()),
-            "endpoint": r.get::<_, Option<String>>("endpoint")?,
-            "cost": r.get::<_, Option<f64>>("cost")?,
-            "status": r.get::<_, Option<String>>("status")?,
-            "tokens": parse_json_opt(tokens.as_deref(), json!({})),
-        }))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
-}
-
-/// `new Date(x).toISOString()`: a date bound is re-serialized to UTC millis
-/// before the lexicographic compare, so an offset-bearing or non-ISO input
-/// still orders correctly against the stored timestamps.
-fn normalize_date_bound(s: &str) -> String {
-    parse_iso(s)
-        .map(crate::time::to_iso)
-        .unwrap_or_else(|| s.to_string())
-}
-
 /// Load daily aggregates, optionally limited to the last `max_days`.
 pub fn load_days_in_range(
     conn: &Connection,
@@ -1759,63 +1691,6 @@ mod tests {
         let day: Value = serde_json::from_str(&data).unwrap();
         assert!(day["byModel"].get("m").is_some());
         assert!(day["byProvider"].as_object().unwrap().is_empty());
-    }
-
-    #[test]
-    fn history_masks_the_api_key() {
-        let conn = db();
-        insert_usage(&conn, "2026-09-26T10:00:00.000Z", "p", "m", 1, 1);
-        conn.execute("UPDATE usageHistory SET apiKey = 'sk-abcdefghijkl'", [])
-            .unwrap();
-        let rows = get_usage_history(&conn, None, None, None, None).unwrap();
-        assert_eq!(rows[0]["apiKeyMasked"], json!("sk-abcde***ijkl"));
-    }
-
-    #[test]
-    fn history_normalizes_date_bounds() {
-        let conn = db();
-        insert_usage(&conn, "2026-09-14T17:00:00.000Z", "a", "m1", 1, 1);
-        insert_usage(&conn, "2026-09-14T20:00:00.000Z", "b", "m2", 1, 1);
-        // `2026-09-15T00:00:00+08:00` is really `2026-09-14T16:00:00.000Z`, so
-        // both rows qualify. Compared raw (the old behaviour) the literal string
-        // sorts after `2026-09-14T…` and nothing would match.
-        assert_eq!(
-            get_usage_history(&conn, None, None, Some("2026-09-15T00:00:00+08:00"), None)
-                .unwrap()
-                .len(),
-            2
-        );
-    }
-
-    #[test]
-    fn history_filters_apply() {
-        let conn = db();
-        insert_usage(&conn, "2026-09-01T00:00:00.000Z", "a", "m1", 1, 1);
-        insert_usage(&conn, "2026-09-20T00:00:00.000Z", "b", "m2", 1, 1);
-        assert_eq!(
-            get_usage_history(&conn, Some("a"), None, None, None)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            get_usage_history(&conn, None, Some("m2"), None, None)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            get_usage_history(&conn, None, None, Some("2026-09-10T00:00:00.000Z"), None)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            get_usage_history(&conn, None, None, None, Some("2026-09-10T00:00:00.000Z"))
-                .unwrap()
-                .len(),
-            1
-        );
     }
 
     #[test]

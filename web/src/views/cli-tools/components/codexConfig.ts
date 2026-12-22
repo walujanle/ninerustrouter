@@ -1,106 +1,38 @@
-const parseTomlString = (line: string, key: string): string => {
-	const match = line.match(
-		new RegExp(`^\\s*${key}\\s*=\\s*(["'])([^\\n]*?)\\1\\s*(?:#.*)?$`),
-	);
-	return match ? match[2] : "";
-};
-
-export interface CodexProviderSettings {
+export interface CodexConfig {
+	model: string;
+	subagentModel: string;
 	baseUrl: string;
 	apiKey: string;
 }
 
-// Only inspect the active provider tables so other providers cannot affect the form.
-export function getCurrentCodexProviderSettings(
-	config: unknown,
-): CodexProviderSettings {
-	if (typeof config !== "string") return { baseUrl: "", apiKey: "" };
-
-	const lines = config.split(/\r?\n/);
-	let modelProvider = "";
-	let inRootTable = true;
-
-	for (const line of lines) {
-		if (/^\s*\[/.test(line)) {
-			inRootTable = false;
+/**
+ * The few values the form shows, read from Codex's `config.toml`. Only the
+ * provider named by `model_provider` counts. The server edits the file with a
+ * real TOML parser; this is display only.
+ */
+export function readCodexConfig(config: unknown): CodexConfig {
+	const tables = new Map<string, Map<string, string>>();
+	let table = new Map<string, string>();
+	tables.set("", table);
+	for (const line of typeof config === "string" ? config.split(/\r?\n/) : []) {
+		const header = line.match(/^\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/);
+		if (header) {
+			table = new Map();
+			tables.set(header[1].replaceAll('"', ""), table);
 			continue;
 		}
-		if (inRootTable) {
-			modelProvider = parseTomlString(line, "model_provider") || modelProvider;
-		}
+		const pair = line.match(/^\s*([\w-]+)\s*=\s*(["'])([^\n]*?)\2\s*(?:#.*)?$/);
+		if (pair) table.set(pair[1], pair[3]);
 	}
 
-	if (!modelProvider) return { baseUrl: "", apiKey: "" };
-
-	const activeTable = `model_providers.${modelProvider}`;
-	let inActiveProviderTable = false;
-	let inActiveHeadersTable = false;
-	let baseUrl = "";
-	let apiKey = "";
-
-	for (const line of lines) {
-		const tableMatch = line.match(/^\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/);
-		if (tableMatch) {
-			inActiveProviderTable = tableMatch[1] === activeTable;
-			inActiveHeadersTable = tableMatch[1] === `${activeTable}.http_headers`;
-			continue;
-		}
-		if (inActiveProviderTable) {
-			baseUrl = parseTomlString(line, "base_url") || baseUrl;
-		}
-		if (inActiveHeadersTable) {
-			const authorization = parseTomlString(line, "Authorization");
-			const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
-			apiKey = bearerMatch ? bearerMatch[1] : apiKey;
-		}
-	}
-
-	return { baseUrl, apiKey };
-}
-
-export function getCurrentCodexProviderBaseUrl(config: unknown): string {
-	return getCurrentCodexProviderSettings(config).baseUrl;
-}
-
-export function deriveProfileNameFromModel(
-	modelId: unknown,
-	existingNames: string[] = [],
-): string {
-	if (!modelId || typeof modelId !== "string") return "model";
-	let base = "";
-	const trimmed = modelId.trim();
-	if (trimmed.includes("/")) {
-		base = trimmed
-			.split("/")[0]
-			.toLowerCase()
-			.replace(/[^a-z0-9_-]/g, "");
-	} else {
-		base = trimmed.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-	}
-	base = base.replace(/^[-_]+|[-_]+$/g, "") || "model";
-	if (base === "config") base = "model-config";
-
-	let candidate = base;
-	let counter = 2;
-	while (existingNames.includes(candidate)) {
-		candidate = `${base}-${counter}`;
-		counter++;
-	}
-	return candidate;
-}
-
-export function buildCodexProfileToml({
-	name,
-	model,
-}: {
-	name: string;
-	model: string;
-}): string {
-	return `# codex -p ${name}\nmodel = "${model}"\nmodel_provider = "9router"\n`;
-}
-
-export function parseCodexProfileModel(content: unknown): string {
-	if (typeof content !== "string") return "";
-	const match = content.match(/^\s*model\s*=\s*(["'])([^"\n]+)\1/m);
-	return match ? match[2] : "";
+	const root = tables.get("");
+	const provider = `model_providers.${root?.get("model_provider")}`;
+	const authorization =
+		tables.get(`${provider}.http_headers`)?.get("Authorization") ?? "";
+	return {
+		model: root?.get("model") ?? "",
+		subagentModel: tables.get("agents")?.get("default_subagent_model") ?? "",
+		baseUrl: tables.get(provider)?.get("base_url") ?? "",
+		apiKey: authorization.match(/^Bearer\s+(.+)$/i)?.[1] ?? "",
+	};
 }

@@ -2,7 +2,7 @@
 //!
 //! Every log call in the process should land in the buffer, so the boundary
 //! hook is [`ConsoleLogLayer`]: a `tracing` layer that captures every event's
-//! `message` field and pushes it through [`append_line`]. It is registered in
+//! message and fields and pushes it through [`append_line`]. It is registered in
 //! the binary's `init_tracing` under its own filter, independent of the terminal
 //! log level, so a request shows up on the Console Log page without any code in
 //! the request path calling the logger explicitly.
@@ -10,14 +10,16 @@
 //! The buffer is a process-global so the SSE stream and the GET/DELETE routes
 //! see the same one.
 
+use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::Value;
 use tokio::sync::broadcast;
 
 /// Lines kept in the ring buffer; older ones are dropped.
 const MAX_LINES: usize = 200;
+/// An upstream error can echo a whole request back; keep the buffer small.
+const MAX_LINE_CHARS: usize = 4_000;
 /// How often the ticker drains the pending batch.
 const FLUSH_INTERVAL_MS: u64 = 100;
 /// Pending lines that force an immediate flush.
@@ -34,11 +36,9 @@ pub struct ConsoleLine {
     pub level: &'static str,
 }
 
-/// What the buffer fans out. Nothing emits a single line today, but the stream
-/// route still listens for it, so the variant is kept for that contract.
+/// What the buffer fans out.
 #[derive(Debug, Clone)]
 pub enum ConsoleEvent {
-    Line(ConsoleLine),
     Lines(Vec<ConsoleLine>),
     Clear,
 }
@@ -140,21 +140,14 @@ fn strip_ansi(text: &str) -> String {
     }
 }
 
-/// Renders one argument: a string is kept verbatim, anything else is
-/// JSON-encoded.
-pub fn format_arg(value: &Value) -> String {
-    match value {
-        Value::String(s) => strip_ansi(s),
-        other => strip_ansi(&other.to_string()),
-    }
-}
-
-/// Appends a line with its ANSI codes stripped.
+/// Appends a line with its ANSI codes stripped, cut to [`MAX_LINE_CHARS`].
 pub fn append_line(level: &'static str, message: &str) {
-    buffer().append(ConsoleLine {
-        line: strip_ansi(message),
-        level,
-    });
+    let mut line = strip_ansi(message);
+    if let Some((end, _)) = line.char_indices().nth(MAX_LINE_CHARS) {
+        line.truncate(end);
+        line.push('\u{2026}');
+    }
+    buffer().append(ConsoleLine { line, level });
 }
 
 /// A snapshot of the buffered lines.
@@ -183,16 +176,19 @@ pub fn subscribe() -> broadcast::Receiver<ConsoleEvent> {
     buffer().tx.subscribe()
 }
 
-/// Collects the rendered `message` field of one tracing event.
+/// Collects one event's message, and its other fields as ` key=value`.
 #[derive(Default)]
 struct MessageVisitor {
     message: String,
+    fields: String,
 }
 
 impl tracing::field::Visit for MessageVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         if field.name() == "message" {
             self.message = format!("{value:?}");
+        } else {
+            let _ = write!(self.fields, " {}={value:?}", field.name());
         }
     }
 }
@@ -221,7 +217,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleLogLayer {
                 tracing::Level::INFO => "info",
                 _ => "debug",
             };
-            append_line(level, &visitor.message);
+            append_line(level, &format!("{}{}", visitor.message, visitor.fields));
         }
     }
 }
@@ -229,13 +225,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleLogLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn format_arg_keeps_strings_and_jsonifies_the_rest() {
-        assert_eq!(format_arg(&serde_json::json!("plain")), "plain");
-        assert_eq!(format_arg(&serde_json::json!({"a": 1})), r#"{"a":1}"#);
-        assert_eq!(format_arg(&serde_json::json!(null)), "null");
-    }
 
     #[test]
     fn ansi_codes_are_stripped() {
@@ -251,10 +240,13 @@ mod tests {
         clear();
         let subscriber = tracing_subscriber::registry().with(ConsoleLogLayer);
         tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(target: "router_sse::chat", "🟢 ▶ POST deepseek/x");
-            tracing::warn!("refresh failed");
+            tracing::info!(target: "router_sse::chat", "[REQ1] POST deepseek/x");
+            tracing::warn!(error = %"timeout", "refresh failed");
         });
-        let expected = [("🟢 ▶ POST deepseek/x", "info"), ("refresh failed", "warn")];
+        let expected = [
+            ("[REQ1] POST deepseek/x", "info"),
+            ("refresh failed error=timeout", "warn"),
+        ];
         assert_eq!(
             logs(),
             expected.map(|(line, level)| ConsoleLine {

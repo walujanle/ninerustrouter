@@ -228,7 +228,7 @@ pub fn save_usage_stats(
         // stream now, so the text is emitted without them.
         tracing::info!(
             target: "router_sse::chat_core",
-            "[{}] 📊 [{}] {} | in={} | out={}{}",
+            "[{}] [{}] {} | in={} | out={}{}",
             time,
             label,
             provider.to_uppercase(),

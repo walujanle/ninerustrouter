@@ -16,3 +16,12 @@ export function sortProviderCards<T extends SortableCard>(cards: T[]): T[] {
 			(a.info.name || "").localeCompare(b.info.name || ""),
 	);
 }
+
+/** Extract error code from an error message (401, 429, 503…). */
+export function getErrorCode(
+	lastError: string | null | undefined,
+): string | null {
+	if (!lastError) return null;
+	const match = lastError.match(/\b([45]\d{2})\b/);
+	return match ? match[1] : "ERR";
+}

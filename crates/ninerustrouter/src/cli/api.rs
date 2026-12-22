@@ -1,6 +1,6 @@
 //! The HTTP client the TUI drives the server with.
 //!
-//! Same contract: every call returns `{ success, data | error, status_code }`,
+//! Same contract: every call returns `{ success, data | error }`,
 //! the `x-9r-cli-token` header carries the CLI token, and a body is only sent on
 //! POST/PUT/PATCH. The token is the machine id under the CLI salt — the same
 //! derivation the server's guard checks against — so no login is involved.
@@ -20,27 +20,22 @@ pub struct ApiResult {
     pub success: bool,
     pub data: Value,
     pub error: String,
-    /// The HTTP status. Kept on the result shape; no menu reads it today.
-    #[allow(dead_code)]
-    pub status_code: u16,
 }
 
 impl ApiResult {
-    fn ok(data: Value, status_code: u16) -> Self {
+    fn ok(data: Value) -> Self {
         Self {
             success: true,
             data,
             error: String::new(),
-            status_code,
         }
     }
 
-    fn err(error: impl Into<String>, status_code: u16) -> Self {
+    fn err(error: impl Into<String>) -> Self {
         Self {
             success: false,
             data: Value::Null,
             error: error.into(),
-            status_code,
         }
     }
 }
@@ -80,7 +75,7 @@ impl Api {
             "PUT" => self.client.put(&url),
             "PATCH" => self.client.patch(&url),
             "DELETE" => self.client.delete(&url),
-            _ => return ApiResult::err(format!("Unsupported method {method}"), 0),
+            _ => return ApiResult::err(format!("Unsupported method {method}")),
         }
         .header("content-type", "application/json")
         .header(CLI_TOKEN_HEADER, &self.token);
@@ -90,7 +85,7 @@ impl Api {
 
         let response = match req.send() {
             Ok(r) => r,
-            Err(e) => return ApiResult::err(format!("Network error: {e}"), 0),
+            Err(e) => return ApiResult::err(format!("Network error: {e}")),
         };
         let status = response.status().as_u16();
         let text = response.text().unwrap_or_default();
@@ -99,7 +94,7 @@ impl Api {
         } else {
             match serde_json::from_str(&text) {
                 Ok(v) => v,
-                Err(e) => return ApiResult::err(format!("Failed to parse response: {e}"), status),
+                Err(e) => return ApiResult::err(format!("Failed to parse response: {e}")),
             }
         };
 
@@ -113,9 +108,9 @@ impl Api {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("HTTP {status}"));
-            return ApiResult::err(message, status);
+            return ApiResult::err(message);
         }
-        ApiResult::ok(parsed, status)
+        ApiResult::ok(parsed)
     }
 
     fn get(&self, path: &str) -> ApiResult {

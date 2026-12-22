@@ -25,7 +25,7 @@ use crate::auth::session::{
     clear_cookie_header, password_job, set_cookie_header, should_use_secure_cookie,
     uses_default_password, verify_dashboard_password,
 };
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
 const RESET_HINT: &str = "Forgot password? Reset to default via NineRustRouter CLI \u{2192} Settings \u{2192} Reset Password to Default.";
@@ -46,25 +46,10 @@ pub async fn login(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let ip = client_ip(
-        peer.ip(),
-        header(&headers, "x-forwarded-for"),
-        header(&headers, "x-real-ip"),
-    );
-    let now = router_db::time::now_ms();
-
-    let lock = state.limiter.check_lock(&ip, now);
-    if lock.locked {
-        return lockout_response(lock.retry_after);
-    }
-
     // A non-JSON body fails the JSON extractor. That is the client's error, so
     // answer 400 rather than blaming the server with a 500.
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
-    };
 
     let settings = match state.read(settings::get_settings).await {
         Ok(s) => s,
@@ -81,33 +66,10 @@ pub async fn login(
         .filter(|s| !s.is_empty());
 
     let default_login = password == crate::auth::session::DEFAULT_PASSWORD;
-    let stored_hash = stored_hash.map(str::to_owned);
-    let password = password.to_owned();
-    let Some(valid) =
-        password_job(move || verify_dashboard_password(stored_hash.as_deref(), &password)).await
-    else {
-        return ApiError::internal("Unable to verify password").into_response();
-    };
-    if !valid {
-        let fail = state.limiter.record_fail(&ip, now);
-        let post = state.limiter.check_lock(&ip, router_db::time::now_ms());
-        if post.locked {
-            return lockout_response(post.retry_after);
-        }
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": format!(
-                    "Invalid password. {} attempt(s) left before lockout.",
-                    fail.remaining_before_lock
-                ),
-                "remainingBeforeLock": fail.remaining_before_lock,
-            })),
-        )
-            .into_response();
+    let client = login_client(peer, &headers);
+    if let Err(response) = verify_password(&state, &client, stored_hash, password).await {
+        return response;
     }
-
-    state.limiter.record_success(&ip);
 
     // A legacy database can contain a hash of the built-in password.
     let local = crate::middleware::facts_from(&headers, peer).is_local();
@@ -136,6 +98,57 @@ pub async fn login(
     }
     no_store(&mut response);
     response
+}
+
+/// The address a client's failed passwords are counted against.
+pub(crate) fn login_client(peer: SocketAddr, headers: &HeaderMap) -> String {
+    client_ip(
+        peer.ip(),
+        header(headers, "x-forwarded-for"),
+        header(headers, "x-real-ip"),
+    )
+}
+
+/// Check the dashboard password under the login lockout. Every route that
+/// accepts the password goes through here, or it would be an unlimited oracle.
+#[allow(clippy::result_large_err)] // `Response` is the natural error here.
+pub(crate) async fn verify_password(
+    state: &AppState,
+    client: &str,
+    stored_hash: Option<&str>,
+    password: &str,
+) -> Result<(), Response> {
+    let attempt = match state
+        .limiter
+        .begin_attempt(client, router_db::time::now_ms())
+    {
+        Ok(attempt) => attempt,
+        Err(lock) => return Err(lockout_response(lock.retry_after)),
+    };
+    let stored_hash = stored_hash.map(str::to_owned);
+    let password = password.to_owned();
+    let Some(valid) =
+        password_job(move || verify_dashboard_password(stored_hash.as_deref(), &password)).await
+    else {
+        return Err(ApiError::internal("Unable to verify password").into_response());
+    };
+    if valid {
+        state.limiter.record_success(client);
+        return Ok(());
+    }
+    let lock = state.limiter.check_lock(client, router_db::time::now_ms());
+    if lock.locked {
+        return Err(lockout_response(lock.retry_after));
+    }
+    let remaining = attempt.remaining_before_lock;
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": format!("Invalid password. {remaining} attempt(s) left before lockout."),
+            "remainingBeforeLock": remaining,
+        })),
+    )
+        .into_response())
 }
 
 fn lockout_response(retry_after: i64) -> Response {
@@ -258,7 +271,10 @@ pub async fn reset_password(State(state): State<AppState>) -> Response {
         .write(|tx| settings::update_settings(tx, json!({ "password": Value::Null })))
         .await
     {
-        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Ok(_) => {
+            state.limiter.clear();
+            Json(json!({ "success": true })).into_response()
+        }
         Err(e) => ApiError::internal(e.to_string()).into_response(),
     }
 }

@@ -1,17 +1,9 @@
-//! The OpenAI SSE → Ollama NDJSON bridge for `POST /v1/api/chat`.
+//! OpenAI chat output in Ollama's wire format, for `POST /v1/api/chat`.
 //!
-//! Two behaviours are load-bearing:
-//!
-//! * `[DONE]` **abandons the rest of the chunk** (`return` inside the
-//!   `transform` callback, not `continue`), and the `flush` that follows emits
-//!   a second `done` line. A stream that ends with `[DONE]` therefore carries
-//!   two.
-//! * Tool calls accumulate across chunks by `index` and are flushed only on a
-//!   `tool_calls` or `stop` finish reason; `tool_calls` with nothing
-//!   accumulated emits nothing, while `stop` always emits the `done` line.
-//!
-//! The decode is incremental, so a multi-byte character split across a chunk
-//! boundary survives; the line framing above is unchanged.
+//! A stream becomes NDJSON: one line per text delta, one line with the complete
+//! tool calls, then exactly one `done` line. A non-streaming completion becomes
+//! a single object. The decode is incremental, so a multi-byte character split
+//! across a chunk boundary survives.
 
 use std::collections::BTreeMap;
 
@@ -20,171 +12,102 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 use crate::executors::executor::ByteStream;
+use crate::translator::concerns::primitives::js_truthy;
 
-/// `pendingToolCalls[idx]`: the `function.name` / `function.arguments`
-/// fragments accumulated so far. The `id` field is never read back out, so it
-/// is not kept.
-#[derive(Debug, Default, Clone)]
+/// The fragments of one streamed tool call.
+#[derive(Debug, Default)]
 struct PendingToolCall {
     name: String,
     arguments: String,
 }
 
-/// `{ model, message: { role: "assistant", content: "" }, done: true }`.
-fn done_line(model: &str) -> String {
-    json!({
-        "model": model,
-        "message": { "role": "assistant", "content": "" },
-        "done": true,
-    })
-    .to_string()
+fn message_line(model: &str, content: &Value, tool_calls: Option<Vec<Value>>, done: bool) -> Value {
+    let mut message = json!({ "role": "assistant", "content": content });
+    if let Some(calls) = tool_calls.filter(|calls| !calls.is_empty()) {
+        message["tool_calls"] = Value::Array(calls);
+    }
+    json!({ "model": model, "message": message, "done": done })
 }
 
-/// One `data:` payload → the NDJSON lines it produces, plus whether the rest of
-/// the chunk must be abandoned (`[DONE]`).
-fn process_data(
-    data: &str,
-    model: &str,
-    pending: &mut BTreeMap<u64, PendingToolCall>,
-) -> (Vec<String>, bool) {
-    if data == "[DONE]" {
-        return (vec![done_line(model)], true);
-    }
+/// Ollama sends arguments as an object, OpenAI as a JSON string.
+fn tool_call(name: &str, arguments: &str) -> Value {
+    let arguments = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+    json!({ "function": { "name": name, "arguments": arguments } })
+}
 
-    let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-        return (Vec::new(), false);
-    };
-
-    let choice = parsed.get("choices").and_then(|c| c.get(0));
-    let delta = choice.and_then(|c| c.get("delta"));
-    let content = delta
-        .and_then(|d| d.get("content"))
-        .filter(|c| crate::translator::concerns::primitives::js_truthy(c));
-
-    if let Some(tool_calls) = delta
-        .and_then(|d| d.get("tool_calls"))
-        .and_then(Value::as_array)
-    {
-        for call in tool_calls {
-            let index = call.get("index").and_then(Value::as_u64).unwrap_or(0);
-            let entry = pending.entry(index).or_default();
-            if let Some(name) = call
-                .pointer("/function/name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                entry.name.push_str(name);
-            }
-            if let Some(arguments) = call
-                .pointer("/function/arguments")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                entry.arguments.push_str(arguments);
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    if let Some(content) = content {
-        out.push(
-            json!({
-                "model": model,
-                "message": { "role": "assistant", "content": content },
-                "done": false,
+/// A non-streaming completion as one Ollama object.
+pub fn completion_to_ollama(completion: &Value, model: &str) -> Value {
+    let message = &completion["choices"][0]["message"];
+    let calls = message["tool_calls"].as_array().map(|calls| {
+        calls
+            .iter()
+            .map(|call| {
+                let part = |key: &str| call["function"][key].as_str().unwrap_or("");
+                tool_call(part("name"), part("arguments"))
             })
-            .to_string(),
-        );
-    }
-
-    let finish_reason = choice
-        .and_then(|c| c.get("finish_reason"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if finish_reason == "tool_calls" || finish_reason == "stop" {
-        if !pending.is_empty() {
-            // `Object.values` over integer-like keys: ascending numeric order,
-            // which `BTreeMap` gives for free.
-            let formatted: Vec<Value> = pending
-                .values()
-                .map(|call| {
-                    let arguments =
-                        serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
-                    json!({
-                        "function": { "name": call.name, "arguments": arguments }
-                    })
-                })
-                .collect();
-            out.push(
-                json!({
-                    "model": model,
-                    "message": {
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": formatted,
-                    },
-                    "done": true,
-                })
-                .to_string(),
-            );
-            pending.clear();
-        } else if finish_reason == "stop" {
-            out.push(done_line(model));
-        }
-    }
-
-    (out, false)
+            .collect()
+    });
+    let content = json!(message["content"].as_str().unwrap_or(""));
+    message_line(model, &content, calls, true)
 }
 
-/// `transformToOllama(response, model)`.
+/// Fold one `data:` payload in and return its text delta, if any.
+fn text_delta(data: &str, pending: &mut BTreeMap<u64, PendingToolCall>) -> Option<Value> {
+    let parsed: Value = serde_json::from_str(data).ok()?;
+    let delta = &parsed["choices"][0]["delta"];
+    for call in delta["tool_calls"].as_array().into_iter().flatten() {
+        let entry = pending
+            .entry(call["index"].as_u64().unwrap_or(0))
+            .or_default();
+        let part = |key: &str| call["function"][key].as_str().unwrap_or("");
+        entry.name.push_str(part("name"));
+        entry.arguments.push_str(part("arguments"));
+    }
+    Some(delta["content"].clone()).filter(js_truthy)
+}
+
+/// An OpenAI SSE stream as Ollama NDJSON.
 pub fn transform_to_ollama(input: ByteStream, model: &str) -> ByteStream {
     let model = model.to_string();
     Box::pin(async_stream::stream! {
         let mut input = input;
-        // Raw bytes still missing a complete UTF-8 sequence.
-        let mut partial: Vec<u8> = Vec::new();
-        // The trailing, still-incomplete line.
-        let mut buffer = String::new();
+        // Bytes after the last newline. A newline never falls inside a
+        // multi-byte character, so whole lines always decode cleanly.
+        let mut buffer: Vec<u8> = Vec::new();
         let mut pending: BTreeMap<u64, PendingToolCall> = BTreeMap::new();
 
-        while let Some(chunk) = input.next().await {
+        'read: while let Some(chunk) = input.next().await {
             let Ok(bytes) = chunk else { continue };
-            partial.extend_from_slice(&bytes);
-            let text = match std::str::from_utf8(&partial) {
-                Ok(text) => {
-                    let text = text.to_string();
-                    partial.clear();
-                    text
-                }
-                Err(error) => {
-                    let valid = error.valid_up_to();
-                    let text = String::from_utf8_lossy(&partial[..valid]).into_owned();
-                    partial.drain(..valid);
-                    text
-                }
+            buffer.extend_from_slice(&bytes);
+            let Some(end) = buffer.iter().rposition(|b| *b == b'\n') else {
+                continue;
             };
-
-            buffer.push_str(&text);
-            let mut lines: Vec<&str> = buffer.split('\n').collect();
-            let tail = lines.pop().unwrap_or("").to_string();
-
-            for line in lines {
-                let Some(data) = line.strip_prefix("data:") else {
+            let lines: Vec<u8> = buffer.drain(..=end).collect();
+            for line in String::from_utf8_lossy(&lines).lines() {
+                let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                     continue;
                 };
-                let (frames, done) = process_data(data.trim(), &model, &mut pending);
-                for frame in frames {
-                    yield Ok(Bytes::from(format!("{frame}\n")));
+                if data == "[DONE]" {
+                    break 'read;
                 }
-                if done {
-                    break;
+                if let Some(text) = text_delta(data, &mut pending) {
+                    let line = message_line(&model, &text, None, false);
+                    yield Ok(Bytes::from(format!("{line}\n")));
                 }
             }
-
-            buffer = tail;
         }
 
-        yield Ok(Bytes::from(format!("{}\n", done_line(&model))));
+        let empty = json!("");
+        if !pending.is_empty() {
+            let calls = pending
+                .values()
+                .map(|call| tool_call(&call.name, &call.arguments))
+                .collect();
+            let line = message_line(&model, &empty, Some(calls), false);
+            yield Ok(Bytes::from(format!("{line}\n")));
+        }
+        let line = message_line(&model, &empty, None, true);
+        yield Ok(Bytes::from(format!("{line}\n")));
     })
 }
 
@@ -240,25 +163,34 @@ mod tests {
             lines[1],
             json!({"model":"llama3.2","message":{"role":"assistant","content":""},"done":true})
         );
-        // The flush appends its own done line on top of the `stop` one.
-        assert_eq!(lines.len(), 3, "{out}");
-        assert_eq!(lines[2], lines[1]);
+        assert_eq!(lines.len(), 2, "{out}");
     }
 
     #[test]
-    fn done_sentinel_abandons_the_rest_of_the_chunk_and_flush_adds_another() {
-        // The `[DONE]` is followed by a content frame that must be dropped, and
-        // the flush still emits its own done line.
+    fn done_sentinel_ends_the_reply_with_one_done_line() {
         let chunk = format!(
             "data: [DONE]\n{}",
             sse(json!({"choices":[{"delta":{"content":"ignored"}}]}))
         );
         let out = run(&[&chunk], "m");
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2, "{out}");
-        assert!(lines[0].contains("\"done\":true"));
-        assert!(lines[1].contains("\"done\":true"));
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(out.contains("\"done\":true"));
         assert!(!out.contains("ignored"));
+    }
+
+    #[test]
+    fn a_completion_becomes_one_object() {
+        let completion = json!({"choices":[{"message":{"content":null,"tool_calls":[
+            {"function":{"name":"now","arguments":"{\"tz\":\"UTC\"}"}}
+        ]}}]});
+        assert_eq!(
+            completion_to_ollama(&completion, "m"),
+            json!({"model":"m","message":{"role":"assistant","content":"","tool_calls":[
+                {"function":{"name":"now","arguments":{"tz":"UTC"}}}
+            ]},"done":true})
+        );
+        let text = completion_to_ollama(&json!({"choices":[{"message":{"content":"Hi"}}]}), "m");
+        assert_eq!(text["message"], json!({"role":"assistant","content":"Hi"}));
     }
 
     #[test]
@@ -270,7 +202,7 @@ mod tests {
             {"index":0,"function":{"name":"weather","arguments":"1}"}}
         ]},"finish_reason":"tool_calls"}]}));
         let out = run(&[&first, &second], "m");
-        // Second-to-last: the flush's done line is last.
+        // The done line is last.
         let flushed: Value = serde_json::from_str(out.lines().rev().nth(1).unwrap()).unwrap();
         assert_eq!(
             flushed,
@@ -279,7 +211,7 @@ mod tests {
                 "message":{"role":"assistant","content":"","tool_calls":[
                     {"function":{"name":"get_weather","arguments":{"a":1}}}
                 ]},
-                "done":true,
+                "done":false,
             })
         );
     }

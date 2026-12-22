@@ -130,6 +130,7 @@ async fn a_client_that_drops_signatures_still_continues_its_conversation() {
             headers: &headers,
             endpoint: Some("/v1/chat/completions"),
             api_key: None,
+            allowed_models: None,
         };
         read_all(handle_chat(&data.db, request).await).await
     };

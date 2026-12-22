@@ -85,8 +85,8 @@ use crate::utils::usage_tracking::estimate_input_tokens;
 /// object (`log.debug("RETRY", …)` and friends), so one value serves both halves
 /// of the pipeline.
 pub trait ChatLog: ExecutorLog {
-    fn line(&self, tag: &str, symbol: &str, message: &str);
-    fn error_line(&self, tag: &str, symbol: &str, message: &str);
+    fn line(&self, tag: &str, message: &str);
+    fn error_line(&self, tag: &str, message: &str);
 }
 
 /// The request context every chat handler reads.
@@ -139,7 +139,7 @@ pub struct ChatResult {
     pub body: ChatBody,
     /// `appendRequestLog(extra)`.
     pub log: Option<Value>,
-    /// The `saveRequestUsage` row, already canonicalized.
+    /// The usage row of a whole reply, taken when it is saved.
     pub usage_stats: Option<Value>,
     /// `result.error` — the message the account loop reads back.
     pub error: Option<String>,
@@ -658,7 +658,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             parts.push(format!("THINK:{think}"));
         }
         parts.push(format!("ACC:{acc}"));
-        log.line(req_tag, "▶", &parts.join(" · "));
+        log.line(req_tag, &parts.join(" · "));
     }
 
     // TTS models reject tool messages and function calling.
@@ -710,7 +710,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     if !xf.is_empty()
         && let Some(log) = &log
     {
-        log.line(req_tag, "⚙", &xf.join(" · "));
+        log.line(req_tag, &xf.join(" · "));
     }
 
     if passthrough
@@ -802,7 +802,6 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 let elapsed = router_db::time::now_ms() - request_start_time_ms;
                 log.error_line(
                     req_tag,
-                    "✗",
                     &format!("ERROR 502 · {provider}/{model} · {elapsed}ms\n    {err_msg}"),
                 );
             }
@@ -833,11 +832,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                     || new_credentials.copilot_token.is_some() =>
             {
                 if let Some(log) = &log {
-                    log.line(
-                        req_tag,
-                        "🔑",
-                        &format!("TOKEN REFRESHED · {provider}/{model}"),
-                    );
+                    log.line(req_tag, &format!("TOKEN REFRESHED · {provider}/{model}"));
                 }
                 let patch = merge_refreshed_credentials(
                     provider,
@@ -874,7 +869,6 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
                 if let Some(log) = &log {
                     log.error_line(
                         req_tag,
-                        "⚠",
                         &format!("TOKEN REFRESH FAILED · {provider}/{model}"),
                     );
                 }
@@ -911,7 +905,6 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
             let elapsed = router_db::time::now_ms() - request_start_time_ms;
             log.error_line(
                 req_tag,
-                "✗",
                 &format!(
                     "ERROR {} · {provider}/{model} · {elapsed}ms\n    {err_msg}",
                     upstream.status_code
@@ -962,8 +955,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     if !client_requested_streaming && provider_requires_streaming {
         match handle_forced_sse_to_json(provider_response, &ctx).await {
             Ok(result) => {
-                finish_non_streaming(&result, &hooks, &ctx, pending);
-                return result;
+                return finish_non_streaming(result, &hooks, &ctx, pending, save_usage).await;
             }
             Err(response) => provider_response = *response,
         }
@@ -971,8 +963,7 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
 
     if !stream {
         let result = handle_non_streaming_response(provider_response, &ctx).await;
-        finish_non_streaming(&result, &hooks, &ctx, pending);
-        return result;
+        return finish_non_streaming(result, &hooks, &ctx, pending, save_usage).await;
     }
 
     let on_stream_complete = build_on_stream_complete(
@@ -1028,13 +1019,17 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
     }
 }
 
-/// Appends the non-streaming result's log after pending tracking ends.
-fn finish_non_streaming(
-    result: &ChatResult,
+/// Records a whole reply: pending tracking, the usage row, then the log.
+///
+/// The usage write finishes before the reply goes out, so a key's limit already
+/// counts this request when the client sends the next one.
+async fn finish_non_streaming(
+    mut result: ChatResult,
     hooks: &Option<Arc<dyn StreamHooks>>,
     ctx: &ChatContext<'_>,
     pending: Option<PendingRequest>,
-) {
+    save_usage: SaveUsageFn,
+) -> ChatResult {
     if let Some(pending) = pending {
         if result.success() {
             drop(pending);
@@ -1042,10 +1037,10 @@ fn finish_non_streaming(
             pending.fail();
         }
     }
-    let Some(hooks) = hooks else {
-        return;
-    };
-    if let Some(log) = &result.log {
+    if let Some(row) = result.usage_stats.take() {
+        let _ = tokio::task::spawn_blocking(move || save_usage(row)).await;
+    }
+    if let (Some(hooks), Some(log)) = (hooks, &result.log) {
         let mut entry = json!({
             "model": ctx.model,
             "provider": ctx.provider,
@@ -1058,4 +1053,5 @@ fn finish_non_streaming(
         }
         hooks.append_request_log(entry);
     }
+    result
 }

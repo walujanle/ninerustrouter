@@ -4,8 +4,10 @@
 //! secret; they emit `hasPassword` and `oidcConfigured` instead. Both carry
 //! `Cache-Control: no-store`.
 
+use std::net::SocketAddr;
+
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -16,10 +18,9 @@ use router_sse::services::combo::reset_combo_rotation;
 use router_sse::services::proxy_test::test_proxy_url;
 
 use crate::auth::guard::CLI_TOKEN_HEADER;
-use crate::auth::session::{
-    DEFAULT_PASSWORD, hash_password, password_job, uses_default_password, verify_dashboard_password,
-};
-use crate::error::ApiError;
+use crate::auth::session::{DEFAULT_PASSWORD, hash_password, password_job, uses_default_password};
+use crate::error::{ApiError, JsonBody};
+use crate::routes::auth::{login_client, verify_password};
 use crate::state::AppState;
 
 const PASSWORD_HEADER: &str = "x-9r-password";
@@ -77,29 +78,16 @@ pub async fn get(State(state): State<AppState>) -> Response {
     let Ok(settings) = settings else {
         return ApiError::internal("Failed to get settings").into_response();
     };
-    let mut body = match safe_settings(&settings, true) {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    };
-    body.insert(
-        "enableRequestLogs".into(),
-        json!(std::env::var("ENABLE_REQUEST_LOGS").as_deref() == Ok("true")),
-    );
-    body.insert(
-        "enableTranslator".into(),
-        json!(std::env::var("ENABLE_TRANSLATOR").as_deref() == Ok("true")),
-    );
-    no_store(Json(Value::Object(body)).into_response())
+    no_store(Json(safe_settings(&settings, true)).into_response())
 }
 
 /// `PATCH /api/settings`.
 pub async fn patch(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update settings").into_response();
-    };
     let mut updates = match payload {
         Value::Object(m) => m,
         _ => Map::new(),
@@ -130,22 +118,21 @@ pub async fn patch(
         if (stored.is_some() || !uses_default_password()) && supplied.is_none() {
             return ApiError::bad_request("Current password required").into_response();
         }
-        verified_hash = Some(stored.clone());
-        let supplied = supplied.map(str::to_owned);
-        let result = password_job(move || {
-            if supplied.is_some_and(|s| !verify_dashboard_password(stored.as_deref(), &s)) {
-                return Err(ApiError::unauthorized("Invalid current password"));
+        if let Some(supplied) = supplied {
+            let client = login_client(peer, &headers);
+            if let Err(response) =
+                verify_password(&state, &client, stored.as_deref(), supplied).await
+            {
+                return response;
             }
-            hash_password(&new).map_err(|_| ApiError::internal("Failed to hash password"))
-        })
-        .await;
-        match result {
+        }
+        match password_job(move || hash_password(&new)).await {
             Some(Ok(hash)) => {
                 updates.insert("password".into(), json!(hash));
             }
-            Some(Err(error)) => return error.into_response(),
             _ => return ApiError::internal("Failed to update password").into_response(),
         }
+        verified_hash = Some(stored);
     }
 
     // An empty OIDC client secret is deleted, not stored.
@@ -223,14 +210,13 @@ fn is_cli_request(state: &AppState, headers: &HeaderMap) -> bool {
 /// of every credential in the database.
 pub async fn database_export(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<ExportQuery>,
 ) -> Response {
-    if !is_cli_request(&state, &headers) {
-        let password = export_password(&headers);
-        if !password_ok(&state, password.as_deref()).await {
-            return ApiError::unauthorized("Invalid password").into_response();
-        }
+    let password = export_password(&headers);
+    if let Err(response) = authorize_backup(&state, peer, &headers, password.as_deref()).await {
+        return response;
     }
 
     let providers: Vec<String> = query
@@ -273,19 +259,10 @@ pub struct ExportQuery {
 /// `POST /api/settings/database`: import, gated the same way.
 pub async fn database_import(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Json(payload) = match body {
-        Ok(json) => json,
-        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return ApiError::new(error.status(), "Backup exceeds the request size limit")
-                .into_response();
-        }
-        Err(_) => {
-            return ApiError::bad_request("Expected a JSON configuration backup").into_response();
-        }
-    };
     let mut payload = match payload {
         Value::Object(m) => m,
         _ => Map::new(),
@@ -293,8 +270,8 @@ pub async fn database_import(
     let password = payload
         .shift_remove("password")
         .and_then(|v| v.as_str().map(str::to_string));
-    if !is_cli_request(&state, &headers) && !password_ok(&state, password.as_deref()).await {
-        return ApiError::unauthorized("Invalid password").into_response();
+    if let Err(response) = authorize_backup(&state, peer, &headers, password.as_deref()).await {
+        return response;
     }
     let payload = Value::Object(payload);
 
@@ -329,25 +306,34 @@ async fn stored_password(state: &AppState) -> router_db::DbResult<Option<String>
         .await
 }
 
-async fn password_ok(state: &AppState, password: Option<&str>) -> bool {
-    let Some(password) = password.map(str::to_owned) else {
-        return false;
+/// A backup holds every credential, so it takes the CLI token or the password.
+#[allow(clippy::result_large_err)] // `Response` is the natural error here.
+async fn authorize_backup(
+    state: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    password: Option<&str>,
+) -> Result<(), Response> {
+    if is_cli_request(state, headers) {
+        return Ok(());
+    }
+    let Some(password) = password.filter(|p| !p.is_empty()) else {
+        return Err(ApiError::unauthorized("Password required").into_response());
     };
     let Ok(stored) = stored_password(state).await else {
-        return false;
+        return Err(ApiError::internal("Failed to read settings").into_response());
     };
-    password_job(move || verify_dashboard_password(stored.as_deref(), &password))
-        .await
-        .unwrap_or(false)
+    verify_password(
+        state,
+        &login_client(peer, headers),
+        stored.as_deref(),
+        password,
+    )
+    .await
 }
 
 /// `POST /api/settings/proxy-test`.
-pub async fn proxy_test(
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return Json(json!({ "ok": false, "error": "Proxy test failed" })).into_response();
-    };
+pub async fn proxy_test(JsonBody(payload): JsonBody) -> Response {
     // `testUrl` is caller-supplied and is fetched through the caller's own
     // proxy, so it goes through the SSRF guard: a public URL only. Absent, the
     // helper uses its own default.

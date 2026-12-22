@@ -59,28 +59,6 @@ pub const ALWAYS_PROTECTED: &[&str] = &[
     "/api/version/update",
 ];
 
-/// Declared but never read. It is part of the published contract, so it is
-/// preserved verbatim; the deny-by-default branch on `/api/*` makes it
-/// redundant. The `/api/cloud` and `/api/tunnel` entries left with those
-/// subsystems.
-pub const PROTECTED_API_PATHS: &[&str] = &[
-    "/api/settings",
-    "/api/keys",
-    "/api/providers",
-    "/api/provider-nodes",
-    "/api/proxy-pools",
-    "/api/combos",
-    "/api/models",
-    "/api/usage",
-    "/api/oauth",
-    "/api/media-providers",
-    "/api/pricing",
-    "/api/tags",
-    "/api/cli-tools",
-    "/api/mcp",
-    "/api/translator",
-];
-
 /// Routes that spawn child processes or write the user's real dotfiles. The
 /// tunnel, headroom, cowork, MCP and cursor/kiro auto-import entries left with
 /// those subsystems; the three kept CLI-tool writers stay because they mutate

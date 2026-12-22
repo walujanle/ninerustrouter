@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -31,6 +30,7 @@ use router_sse::services::token_refresh::{apply_refresh_patch, update_provider_c
 use router_sse::translator::concerns::primitives::js_truthy;
 use router_sse::translator::{TranslateRequestArgs, formats, translate_request};
 
+use crate::error::JsonBody;
 use crate::routes::v1::resolve_model_info;
 use crate::services::console_log::{self, ConsoleEvent};
 use crate::state::AppState;
@@ -99,9 +99,6 @@ pub async fn console_logs_stream() -> Response {
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Ok(ConsoleEvent::Line(line)) => {
-                        yield Ok(sse_frame(&json!({"type": "line", "line": line})));
-                    }
                     Ok(ConsoleEvent::Lines(lines)) => {
                         if !lines.is_empty() {
                             yield Ok(sse_frame(&json!({"type": "lines", "lines": lines})));
@@ -163,10 +160,7 @@ pub async fn load(Query(params): Query<HashMap<String, String>>) -> Response {
 }
 
 /// `POST /api/translator/save`.
-pub async fn save(body: Result<Json<Value>, JsonRejection>) -> Response {
-    let Ok(Json(payload)) = body else {
-        return fail(StatusCode::BAD_REQUEST, "File and content required");
-    };
+pub async fn save(JsonBody(payload): JsonBody) -> Response {
     let file = payload.get("file");
     if !file.is_some_and(js_truthy) || payload.get("content").is_none() {
         return fail(StatusCode::BAD_REQUEST, "File and content required");
@@ -178,8 +172,7 @@ pub async fn save(body: Result<Json<Value>, JsonRejection>) -> Response {
         return fail(StatusCode::BAD_REQUEST, "Invalid file name");
     }
     let Some(content) = payload.get("content").and_then(Value::as_str) else {
-        // A non-string body is rejected here and surfaces as a 500.
-        return internal("content must be a string");
+        return fail(StatusCode::BAD_REQUEST, "Content must be a string");
     };
 
     let file_path = match translator_dir() {
@@ -233,16 +226,7 @@ fn persist_refreshed_credentials(state: &AppState, connection: &Value, patch: &V
 }
 
 /// `POST /api/translator/send`.
-pub async fn send(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "provider, model, and body required",
-        );
-    };
+pub async fn send(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let provider = payload
         .get("provider")
         .and_then(Value::as_str)
@@ -381,13 +365,7 @@ fn headers_json(headers: &HeaderMap) -> Value {
 }
 
 /// `POST /api/translator/translate`.
-pub async fn translate(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return fail(StatusCode::BAD_REQUEST, "Step and body required");
-    };
+pub async fn translate(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let step = payload.get("step");
     let inner = payload.get("body").filter(|v| js_truthy(v));
     let (Some(step), Some(inner)) = (step, inner) else {

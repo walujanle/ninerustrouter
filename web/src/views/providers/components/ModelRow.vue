@@ -7,25 +7,21 @@ const props = withDefaults(
 	defineProps<{
 		model: Record<string, any>;
 		fullModel: string;
-		alias?: string | null;
 		copied?: string | null;
 		testStatus?: "ok" | "error";
 		isCustom?: boolean;
 		isFree?: boolean;
 		isTesting?: boolean;
 		hasDisable?: boolean;
-		hideTest?: boolean;
 		caps?: Record<string, any> | null;
 		thinkingSuffix?: string | null;
 	}>(),
 	{
-		alias: null,
 		copied: null,
 		isCustom: false,
 		isFree: false,
 		isTesting: false,
 		hasDisable: false,
-		hideTest: false,
 		caps: null,
 		thinkingSuffix: null,
 	},
@@ -33,7 +29,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
 	copy: [text: string, id: string];
-	deleteAlias: [];
+	remove: [];
 	test: [];
 	disable: [];
 }>();
@@ -74,13 +70,13 @@ const copyId = computed(() => `model-${props.model.id}`);
           <CapacityBadges :caps="props.caps" color-override="text-text-muted/70" :size="12" />
         </span>
       </div>
-      <div v-if="!props.hideTest" class="relative shrink-0 group/btn">
+      <div class="relative shrink-0 group/btn">
         <button
           type="button"
           :disabled="props.isTesting"
-          :aria-label="props.isTesting ? 'Testing model' : `Test ${props.model.name}`"
+          :aria-label="props.isTesting ? 'Testing model' : `Test ${props.model.name || props.model.id}`"
           :title="props.isTesting ? 'Testing...' : 'Test'"
-          :class="`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar hover:text-primary ${props.isTesting ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100'}`"
+          :class="`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar hover:text-primary ${props.isTesting ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'}`"
           @click="emit('test')"
         >
           <AppIcon
@@ -111,16 +107,18 @@ const copyId = computed(() => `model-${props.model.id}`);
       <button
         v-if="props.isCustom"
         type="button"
-        class="ml-auto rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100"
+        class="ml-auto rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+        :aria-label="`Remove ${props.model.id}`"
         title="Remove custom model"
-        @click="emit('deleteAlias')"
+        @click="emit('remove')"
       >
         <AppIcon name="close" class="text-sm" />
       </button>
       <button
         v-else-if="props.hasDisable"
         type="button"
-        class="ml-auto rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100"
+        class="ml-auto rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+        :aria-label="`Disable ${props.model.id}`"
         title="Disable this model"
         @click="emit('disable')"
       >

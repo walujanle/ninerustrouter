@@ -62,7 +62,11 @@ async fn upstream(down: Vec<&'static str>, empty: Vec<&'static str>) -> (String,
             } else {
                 let message = json!({"role": "assistant", "content": prefix});
                 let choice = json!({"index": 0, "message": message, "finish_reason": "stop"});
-                ("200 OK", json!({"id": "c", "choices": [choice]}))
+                let usage = json!({"prompt_tokens": 7, "completion_tokens": 3});
+                (
+                    "200 OK",
+                    json!({"id": "c", "choices": [choice], "usage": usage}),
+                )
             };
             seen.lock().unwrap().push((prefix, body));
             let reply = reply.to_string();
@@ -165,6 +169,7 @@ impl Server {
                 headers: &HashMap::new(),
                 endpoint: Some("/v1/chat/completions"),
                 api_key: None,
+                allowed_models: None,
             },
         )
         .await
@@ -196,6 +201,22 @@ async fn a_capable_nested_combo_beats_a_direct_sibling_and_the_adapter() {
     let (result, seen, _) = Setup::new(combos).send(audio()).await;
     assert_eq!(answered_by(&result), "primary");
     assert_eq!(seen, ["primary"]);
+}
+
+#[tokio::test]
+async fn a_whole_reply_is_recorded_once() {
+    let server = Setup::new(json!({"main": [TEXT]})).start().await;
+    server.send(json!("hi")).await;
+    let rows: Vec<(i64, i64)> = server
+        .db
+        .with_conn(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT promptTokens, completionTokens FROM usageHistory")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .unwrap();
+    assert_eq!(rows, [(7, 3)]);
 }
 
 #[tokio::test]

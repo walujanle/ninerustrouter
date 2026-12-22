@@ -21,33 +21,31 @@ const updateInfo = ref<{
 
 const releaseUrl = computed(() => updateInfo.value?.releaseUrl ?? null);
 const showUpdateModal = ref(false);
-const enableTranslator = computed(() => settingsStore.settings?.enableTranslator);
 let versionTimer: ReturnType<typeof setTimeout> | null = null;
 
 const navItems = [
 	{ href: "/dashboard/endpoint", label: "Endpoint & keys", icon: "api" },
 	{ href: "/dashboard/providers", label: "Providers", icon: "dns" },
 	{ href: "/dashboard/combos", label: "Combos & vision", icon: "layers" },
+	{ href: "/dashboard/basic-chat", label: "Chat", icon: "chat" },
 	{ href: "/dashboard/usage", label: "Usage", icon: "bar_chart" },
-	{ href: "/dashboard/quota", label: "Quota Tracker", icon: "data_usage" },
-	{ href: "/dashboard/token-saver", label: "Token Saver", icon: "savings" },
-	{ href: "/dashboard/cli-tools", label: "CLI Tools", icon: "terminal" },
-];
-
-const debugItems = [
-	{ href: "/dashboard/console-log", label: "Console Log", icon: "terminal" },
-	{ href: "/dashboard/translator", label: "Translator", icon: "translate" },
+	{ href: "/dashboard/quota", label: "Quota tracker", icon: "data_usage" },
+	{ href: "/dashboard/token-saver", label: "Token saver", icon: "savings" },
+	{ href: "/dashboard/cli-tools", label: "CLI tools", icon: "terminal" },
 ];
 
 const systemItems = [
-	{ href: "/dashboard/proxy-pools", label: "Proxy Pools", icon: "lan" },
+	{ href: "/dashboard/proxy-pools", label: "Proxy pools", icon: "lan" },
 	{ href: "/dashboard/skills", label: "Skills", icon: "extension" },
+	{ href: "/dashboard/console-log", label: "Console log", icon: "terminal" },
+	{ href: "/dashboard/translator", label: "Translator", icon: "translate" },
+	{ href: "/dashboard/profile", label: "Settings", icon: "settings" },
 ];
 
 // Media kinds with a listing page of their own. webSearch and webFetch share
 // the combined /web page instead.
 const VISIBLE_MEDIA_KINDS = ["embedding", "systemone"];
-const COMBINED_WEB_ITEM = { id: "web", label: "Web Fetch & Search", icon: "travel_explore", href: "/dashboard/media-providers/web" };
+const COMBINED_WEB_ITEM = { id: "web", label: "Web fetch & search", icon: "travel_explore", href: "/dashboard/media-providers/web" };
 
 const mediaOpen = ref(route.path.startsWith("/dashboard/media-providers"));
 watch(
@@ -64,20 +62,16 @@ const mediaItems = computed(() => [
 	COMBINED_WEB_ITEM,
 ]);
 
-const visibleDebugItems = computed(() =>
-	debugItems.filter((item) => item.href !== "/dashboard/translator" || enableTranslator.value),
-);
-
 function isActive(href: string): boolean {
 	const path = route.path;
 	if (href === "/dashboard/endpoint") return path === "/dashboard" || path.startsWith("/dashboard/endpoint");
 	return path.startsWith(href);
 }
 
-const sections = computed(() => [
+const sections = [
 	{ title: "Routing", items: navItems, media: false },
-	{ title: "System", items: [...systemItems, ...visibleDebugItems.value, { href: "/dashboard/profile", label: "Settings", icon: "settings" }], media: true },
-]);
+	{ title: "System", items: systemItems, media: true },
+];
 
 const versionRequest = new AbortController();
 onMounted(async () => {

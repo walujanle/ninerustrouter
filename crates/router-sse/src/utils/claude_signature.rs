@@ -48,12 +48,6 @@ fn lenient_base64_decode(s: &str) -> Option<Vec<u8>> {
     STANDARD.decode(&filtered).ok()
 }
 
-/// `hasClaudeSignaturePrefix(rawSignature)`.
-pub fn has_claude_signature_prefix(raw_signature: Option<&str>) -> bool {
-    let sig = strip_cache_prefix(raw_signature);
-    matches!(sig.as_bytes().first(), Some(b'E') | Some(b'R'))
-}
-
 /// `isValidClaudeSignature(rawSignature)`.
 pub fn is_valid_claude_signature(raw_signature: Option<&str>) -> bool {
     let sig = strip_cache_prefix(raw_signature);
@@ -91,7 +85,7 @@ mod tests {
         let e_form = B64.encode([0x12u8, 0x01, 0x02]);
         assert!(is_valid_claude_signature(Some(&e_form)));
         assert!(is_valid_claude_signature(Some(&format!("prefix#{e_form}"))));
-        assert!(!has_claude_signature_prefix(Some("prefix#Zzz")));
+        assert!(!is_valid_claude_signature(Some("prefix#Zzz")));
     }
 
     #[test]
@@ -119,6 +113,5 @@ mod tests {
         assert!(!is_valid_claude_signature(None));
         assert!(!is_valid_claude_signature(Some("")));
         assert!(!is_valid_claude_signature(Some("Zzz")));
-        assert!(!has_claude_signature_prefix(Some("")));
     }
 }

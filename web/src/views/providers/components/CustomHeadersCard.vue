@@ -191,10 +191,16 @@ watch(() => props.providerId, load, { immediate: true });
         <Input
           v-model="row.name"
           placeholder="Header-Name"
+          :aria-label="`Name of header ${index + 1}`"
           :disabled="row.builtin"
           input-class-name="font-mono text-xs"
         />
-        <Input v-model="row.value" placeholder="value" input-class-name="font-mono text-xs" />
+        <Input
+          v-model="row.value"
+          placeholder="value"
+          :aria-label="`Value of ${row.name || `header ${index + 1}`}`"
+          input-class-name="font-mono text-xs"
+        />
         <div class="flex items-center justify-end gap-1">
           <span
             v-if="row.builtin"

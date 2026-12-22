@@ -175,17 +175,6 @@ impl UpstreamResponse {
         std::mem::replace(&mut self.body, UpstreamBody::Buffered(Bytes::new()))
     }
 
-    /// The raw upstream byte stream, when the body was not consumed. A buffered
-    /// body is handed back as a one-chunk stream so a caller that already
-    /// decided not to retry can still read it.
-    pub fn into_stream(self) -> Result<reqwest::Response, ExecError> {
-        match self.body {
-            UpstreamBody::Stream(response) => Ok(response),
-            UpstreamBody::Buffered(bytes) => Err(ExecError::BufferedBody(bytes.len())),
-            UpstreamBody::Synthesized(_) => Err(ExecError::SynthesizedBody),
-        }
-    }
-
     /// The body as a uniform byte stream, whatever variant it is. The streaming
     /// handler uses this so it never has to care which executor produced it.
     pub fn into_byte_stream(self) -> ByteStream {
@@ -695,22 +684,6 @@ mod tests {
         assert!(matches!(
             response.read_text(4).await,
             Err(ExecError::BodyTooLarge)
-        ));
-    }
-
-    #[test]
-    fn a_buffered_body_refuses_to_yield_a_stream() {
-        let response = UpstreamResponse {
-            status: 429,
-            headers: HeaderMap::new(),
-            body: UpstreamBody::Buffered(Bytes::from_static(b"{}")),
-            url: "https://x".into(),
-            request_headers: HeaderMap::new(),
-            renamed_tools: ToolNameMap::new(),
-        };
-        assert!(matches!(
-            response.into_stream(),
-            Err(ExecError::BufferedBody(2))
         ));
     }
 }

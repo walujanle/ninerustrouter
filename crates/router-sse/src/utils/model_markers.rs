@@ -7,8 +7,6 @@
 //! itself travels in the `anthropic-beta` header, which is forwarded untouched
 //! — stripping the marker is enough for the request to route normally.
 
-use serde_json::Value;
-
 /// `stripModelContextMarker(modelStr)`.
 pub struct StrippedModel<'a> {
     pub model: &'a str,
@@ -32,22 +30,9 @@ pub fn strip_model_context_marker(model: &str) -> StrippedModel<'_> {
     }
 }
 
-/// The same, applied to a request body's `model` field in place. Returns the
-/// stripped marker when there was one.
-pub fn strip_model_marker_from_body(body: &mut Value) -> Option<String> {
-    let model = body.get("model").and_then(Value::as_str)?;
-    let stripped = strip_model_context_marker(model);
-    let marker = stripped.context_marker.clone();
-    if marker.is_some() {
-        body["model"] = Value::String(stripped.model.to_string());
-    }
-    marker
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_marker_is_stripped_and_reported() {
@@ -78,24 +63,5 @@ mod tests {
             assert_eq!(stripped.model, model, "{model}");
             assert!(stripped.context_marker.is_none(), "{model}");
         }
-    }
-
-    #[test]
-    fn the_body_helper_rewrites_only_a_marked_model() {
-        let mut body = json!({"model": "claude-opus-5[1m]", "stream": true});
-        assert_eq!(
-            strip_model_marker_from_body(&mut body).as_deref(),
-            Some("1m")
-        );
-        assert_eq!(body["model"], json!("claude-opus-5"));
-        assert_eq!(body["stream"], json!(true));
-
-        let mut body = json!({"model": "claude-opus-5"});
-        assert!(strip_model_marker_from_body(&mut body).is_none());
-        assert_eq!(body["model"], json!("claude-opus-5"));
-
-        // No model field at all is a no-op, not a panic.
-        let mut body = json!({});
-        assert!(strip_model_marker_from_body(&mut body).is_none());
     }
 }

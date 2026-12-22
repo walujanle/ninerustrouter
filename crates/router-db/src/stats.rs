@@ -12,17 +12,6 @@ pub const CONN_CACHE_TTL_MS: i64 = 30 * 1000;
 /// How long an error provider stays "recent" in the stats payload.
 pub const ERROR_PROVIDER_WINDOW_MS: i64 = 10_000;
 
-/// The window length in milliseconds for a named period.
-pub fn period_ms(period: &str) -> Option<i64> {
-    match period {
-        "24h" => Some(86_400_000),
-        "7d" => Some(604_800_000),
-        "30d" => Some(2_592_000_000),
-        "60d" => Some(5_184_000_000),
-        _ => None,
-    }
-}
-
 /// Mask an API key for display.
 ///
 /// Keys sharing a machine-id prefix (team keys) must not collide, so the tail
@@ -267,14 +256,5 @@ mod tests {
         track_pending_request("t3", Some("OpenAI"), Some("c3"), false, true, 5000);
         assert_eq!(recent_error_provider(6000), "openai");
         assert_eq!(recent_error_provider(5000 + 10_001), "");
-    }
-
-    #[test]
-    fn period_ms_matches_the_reference_table() {
-        assert_eq!(period_ms("24h"), Some(86_400_000));
-        assert_eq!(period_ms("7d"), Some(604_800_000));
-        assert_eq!(period_ms("30d"), Some(2_592_000_000));
-        assert_eq!(period_ms("60d"), Some(5_184_000_000));
-        assert_eq!(period_ms("all"), None);
     }
 }

@@ -1238,6 +1238,17 @@ where
     }
 }
 
+/// How a combo spreads its requests: its own strategy, else the global one.
+pub fn combo_strategy<'a>(settings: &'a Value, name: &str) -> &'a str {
+    settings
+        .get("comboStrategies")
+        .and_then(|c| c.get(name))
+        .and_then(|c| c.get("fallbackStrategy"))
+        .and_then(Value::as_str)
+        .or_else(|| settings.get("comboStrategy").and_then(Value::as_str))
+        .unwrap_or("fallback")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

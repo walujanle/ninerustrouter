@@ -27,3 +27,4 @@ pub mod stats_emitter;
 pub mod thinking_replay;
 pub mod token_refresh;
 pub mod usage;
+pub mod usage_record;

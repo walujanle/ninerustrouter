@@ -7,58 +7,41 @@
 
 use axum::Json;
 use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
-use crate::error::ApiError;
+use super::key_access::{self, Target};
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
 /// Prefer a key that permits the request through the local route.
-pub(crate) async fn internal_headers(
-    state: &AppState,
-    model: &str,
-    kind: &str,
-) -> Vec<(String, String)> {
+pub(crate) async fn internal_headers(state: &AppState, model: &str) -> Vec<(String, String)> {
     let mut headers = Vec::new();
     if let Ok(keys) = state.read(router_db::repos::api_keys::get_api_keys).await {
-        let active = keys
+        let mut active = keys
             .iter()
             .filter(|key| key["isActive"] != false)
-            .filter_map(|key| {
-                Some((
-                    key["key"].as_str().filter(|s| !s.is_empty())?,
-                    &key["access"],
-                ))
-            });
-        let mut chosen = active
-            .clone()
-            .find(|(_, access)| access["restricted"] != true)
-            .map(|(key, _)| key);
-        if chosen.is_none() {
-            let first = active.clone().next().map(|(key, _)| key);
-            if first.is_some() {
-                let resolved = super::v1::resolve_model_info(state, model).await;
-                for (key, _) in active {
-                    if let Some(access) = super::key_access::key_access_for(state, Some(key)).await
-                        && super::key_access::enforce(
-                            Some(&access),
-                            model,
-                            &resolved,
-                            resolved.provider.is_empty()
-                                && !matches!(kind, "embedding" | "systemone"),
-                        )
-                        .is_none()
-                    {
-                        chosen = Some(key);
-                        break;
-                    }
-                }
-                // Let the inference route report its normal authorization error
-                // when all configured keys deny this model.
-                chosen = chosen.or(first);
+            .filter_map(|key| key["key"].as_str().filter(|s| !s.is_empty()));
+        let first = active.clone().next();
+        let resolved = super::v1::resolve_model_info(state, model).await;
+        // When every key denies this model, use the first one, so the inference
+        // route reports its normal authorization error.
+        let chosen = loop {
+            let Some(key) = active.next() else {
+                break first;
+            };
+            let target = if resolved.provider.is_empty() {
+                Target::Combo
+            } else {
+                Target::Model(&resolved)
+            };
+            if key_access::gate(state, Some(key), model, target)
+                .await
+                .is_none()
+            {
+                break Some(key);
             }
-        }
+        };
         if let Some(key) = chosen {
             headers.push(("Authorization".to_string(), format!("Bearer {key}")));
         }
@@ -68,13 +51,7 @@ pub(crate) async fn internal_headers(
 }
 
 /// `POST /api/models/test`.
-pub async fn test(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
-    };
+pub async fn test(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let Some(model) = payload
         .get("model")
         .and_then(Value::as_str)
@@ -85,7 +62,7 @@ pub async fn test(
     let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("llm");
 
     let base = state.local_url();
-    let headers = internal_headers(&state, model, kind).await;
+    let headers = internal_headers(&state, model).await;
     let result = router_sse::services::ping::ping_model_by_kind(model, kind, &base, &headers).await;
     Json(result).into_response()
 }

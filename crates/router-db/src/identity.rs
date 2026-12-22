@@ -39,10 +39,6 @@ pub fn consistent_machine_id(paths: &Paths, salt: Option<&str>) -> DbResult<Stri
 
 /// The persisted raw id, else the OS machine id, else a random UUID, always
 /// persisted.
-pub fn raw_machine_id(paths: &Paths) -> DbResult<String> {
-    load_raw_machine_id(paths)
-}
-
 fn load_raw_machine_id(paths: &Paths) -> DbResult<String> {
     if let Ok(existing) = std::fs::read_to_string(&paths.machine_id_file) {
         let trimmed = existing.trim();
@@ -300,105 +296,9 @@ pub fn api_key_secret() -> String {
         .unwrap_or_else(|| API_KEY_SECRET_DEFAULT.to_string())
 }
 
-/// The 4-part format with a valid CRC yields
-/// `machine_id = Some(..), is_new_format = true`; the legacy `sk-{random8}`
-/// 2-part form yields `machine_id = None, is_new_format = false`. Anything else
-/// is `None`.
-pub fn parse_api_key(secret: &str, key: &str) -> Option<ApiKeyParts> {
-    if !key.starts_with("sk-") {
-        return None;
-    }
-    let parts: Vec<&str> = key.split('-').collect();
-    if parts.len() == 4 {
-        let (machine_id, key_id, crc) = (parts[1], parts[2], parts[3]);
-        if !verify_api_key_crc(secret, machine_id, key_id, crc) {
-            return None;
-        }
-        return Some(ApiKeyParts {
-            machine_id: Some(machine_id.to_string()),
-            key_id: key_id.to_string(),
-            is_new_format: true,
-        });
-    }
-    if parts.len() == 2 {
-        return Some(ApiKeyParts {
-            machine_id: None,
-            key_id: parts[1].to_string(),
-            is_new_format: false,
-        });
-    }
-    None
-}
-
-pub fn verify_api_key_crc(secret: &str, machine_id: &str, key_id: &str, crc: &str) -> bool {
-    let expected = generate_crc(secret, machine_id, key_id);
-    // Constant-time compare: the CRC is a truncated MAC, so a length-aware
-    // equality check is the right primitive.
-    use subtle::ConstantTimeEq;
-    expected.as_bytes().ct_eq(crc.as_bytes()).into()
-}
-
-/// 4 dash-separated parts with the `sk` prefix.
-pub fn is_new_format_key(key: &str) -> bool {
-    let parts: Vec<&str> = key.split('-').collect();
-    parts.len() == 4 && parts[0] == "sk"
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApiKeyParts {
-    /// `null` for a legacy 2-part key.
-    pub machine_id: Option<String>,
-    pub key_id: String,
-    pub is_new_format: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn api_key_round_trips_through_parse() {
-        let secret = "test-secret";
-        let key = generate_api_key_with_machine(secret, "abc123");
-        assert!(is_new_format_key(&key));
-        let parts = parse_api_key(secret, &key).expect("valid crc");
-        assert_eq!(parts.machine_id.as_deref(), Some("abc123"));
-        assert!(parts.is_new_format);
-        assert_eq!(key.split('-').count(), 4);
-    }
-
-    #[test]
-    fn tampered_crc_is_rejected() {
-        let secret = "test-secret";
-        let key = generate_api_key_with_machine(secret, "abc123");
-        let mut chars: Vec<char> = key.chars().collect();
-        let last = chars.len() - 1;
-        chars[last] = if chars[last] == 'a' { 'b' } else { 'a' };
-        let tampered: String = chars.into_iter().collect();
-        assert!(parse_api_key(secret, &tampered).is_none());
-    }
-
-    #[test]
-    fn wrong_secret_is_rejected() {
-        let key = generate_api_key_with_machine("secret-a", "abc123");
-        assert!(parse_api_key("secret-b", &key).is_none());
-    }
-
-    #[test]
-    fn legacy_two_part_key_parses_as_old_format() {
-        assert!(!is_new_format_key("sk-abcd1234"));
-        let parts = parse_api_key("s", "sk-abcd1234").expect("legacy key is accepted");
-        assert_eq!(parts.machine_id, None);
-        assert_eq!(parts.key_id, "abcd1234");
-        assert!(!parts.is_new_format);
-    }
-
-    #[test]
-    fn keys_without_the_sk_prefix_or_wrong_shape_are_rejected() {
-        assert!(parse_api_key("s", "abcd1234").is_none());
-        assert!(parse_api_key("s", "sk-a-b").is_none());
-        assert!(parse_api_key("s", "").is_none());
-    }
 
     #[test]
     fn key_id_uses_the_reference_alphabet() {
@@ -457,7 +357,7 @@ mod tests {
     fn custom_salt_matches_the_formula() {
         let dir = tempfile::TempDir::new().unwrap();
         let paths = Paths::new(dir.path().to_path_buf());
-        let raw = raw_machine_id(&paths).unwrap();
+        let raw = load_raw_machine_id(&paths).unwrap();
         let expected = hex_sha256(&format!("{raw}my-salt"))[..16].to_string();
         assert_eq!(
             consistent_machine_id(&paths, Some("my-salt")).unwrap(),

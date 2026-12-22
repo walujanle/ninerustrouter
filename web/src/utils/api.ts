@@ -21,6 +21,16 @@ type RequestOptions = RequestInit & {
  */
 const inflight = new Map<string, Promise<unknown>>();
 
+/** The dashboard sends `error` as text; `/v1` sends `{ error: { message } }`. */
+function errorMessage(data: unknown, status: number): string {
+	const error = (data as { error?: unknown } | null)?.error;
+	if (typeof error === "string" && error) return error;
+	const message = (error as { message?: unknown } | undefined)?.message;
+	return typeof message === "string"
+		? message
+		: `The server answered ${status}.`;
+}
+
 async function handleResponse(response: Response): Promise<unknown> {
 	const text = await response.text();
 	let data: unknown = null;
@@ -32,9 +42,10 @@ async function handleResponse(response: Response): Promise<unknown> {
 		}
 	}
 	if (!response.ok) {
-		const error = new Error(
-			(data as { error?: string })?.error || "An error occurred",
-		) as Error & { status?: number; data?: unknown };
+		const error = new Error(errorMessage(data, response.status)) as Error & {
+			status?: number;
+			data?: unknown;
+		};
 		error.status = response.status;
 		error.data = data;
 		throw error;
@@ -52,7 +63,11 @@ async function request(
 	const abort = () => controller.abort(signal?.reason);
 	if (signal?.aborted) abort();
 	else signal?.addEventListener("abort", abort, { once: true });
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	// A reason, because an `AbortError` means the caller cancelled and is not shown.
+	const timer = setTimeout(
+		() => controller.abort(new Error("The server did not answer in time.")),
+		timeoutMs,
+	);
 	try {
 		const response = await fetch(url, {
 			...init,
@@ -126,6 +141,3 @@ export async function patch(
 		body: JSON.stringify(data),
 	});
 }
-
-const api = { get, post, put, del, patch };
-export default api;

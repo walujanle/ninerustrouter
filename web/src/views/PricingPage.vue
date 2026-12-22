@@ -1,167 +1,170 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { onBeforeRouteLeave } from "vue-router";
 
-import PricingModal from "@/components/PricingModal.vue";
+import CardSkeleton from "@/components/ui/CardSkeleton.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import Input from "@/components/ui/UiInput.vue";
+import Select from "@/components/ui/UiSelect.vue";
+import { del, get, patch } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 
-import { get } from "@/utils/api";
+type Rates = Record<string, number>;
+type Pricing = Record<string, Record<string, Rates>>;
 
-const showModal = ref(false);
-const providers = ref<{ name: string; count: number }[]>([]);
-const modelCount = computed(() => providers.value.reduce((sum, item) => sum + item.count, 0));
+const FIELDS = [
+	{ id: "input", label: "Input" },
+	{ id: "output", label: "Output" },
+	{ id: "cached", label: "Cached input" },
+	{ id: "cache_creation", label: "Cache write" },
+	{ id: "reasoning", label: "Reasoning" },
+];
+
+const pricing = ref<Pricing>({});
+/** Edited rows only, so a save never turns today's defaults into overrides. */
+const edits = ref<Pricing>({});
 const loading = ref(true);
-const loadError = ref(false);
-let request: AbortController | undefined;
+const failed = ref(false);
+const saving = ref(false);
+const provider = ref("");
+const filter = ref("");
 
-async function loadPricing() {
-	request?.abort();
-	request = new AbortController();
-	const { signal } = request;
+const providerOptions = computed(() =>
+	Object.keys(pricing.value).sort().map((id) => ({ value: id, label: id })),
+);
+const models = computed(() => {
+	const query = filter.value.trim().toLowerCase();
+	return Object.keys(pricing.value[provider.value] ?? {})
+		.filter((model) => model.toLowerCase().includes(query))
+		.sort();
+});
+const editedCount = computed(() =>
+	Object.values(edits.value).reduce((sum, rows) => sum + Object.keys(rows).length, 0),
+);
+
+function show(data: Pricing) {
+	pricing.value = data;
+	edits.value = {};
+	if (!data[provider.value]) provider.value = providerOptions.value[0]?.value ?? "";
+}
+
+async function load() {
 	loading.value = true;
-	loadError.value = false;
+	failed.value = false;
 	try {
-		const data = await get("/api/pricing", { signal }) as Record<string, object>;
-		if (signal.aborted) return;
-		providers.value = Object.entries(data).map(([name, models]) => ({
-			name,
-			count: Object.keys(models).length,
-		}));
+		show(await get("/api/pricing", { cache: "no-store" }) as Pricing);
 	} catch {
-		if (!signal.aborted) {
-			providers.value = [];
-			loadError.value = true;
-		}
+		failed.value = true;
 	} finally {
-		if (!signal.aborted) loading.value = false;
+		loading.value = false;
 	}
 }
 
-onMounted(loadPricing);
-onBeforeUnmount(() => request?.abort());
+function rates(model: string): Rates {
+	return edits.value[provider.value]?.[model] ?? pricing.value[provider.value][model];
+}
+
+function edit(model: string, field: string, input: HTMLInputElement) {
+	const value = input.valueAsNumber;
+	if (!Number.isFinite(value) || value < 0) {
+		input.value = String(rates(model)[field] ?? 0);
+		return;
+	}
+	const rows = edits.value[provider.value] ?? {};
+	rows[model] = { ...rates(model), [field]: value };
+	edits.value = { ...edits.value, [provider.value]: rows };
+}
+
+async function save() {
+	saving.value = true;
+	await attempt("Could not save the prices.", async () => {
+		await patch("/api/pricing", edits.value);
+		show(await get("/api/pricing", { cache: "no-store" }) as Pricing);
+	});
+	saving.value = false;
+}
+
+async function resetAll() {
+	const confirmed = await confirmAction({
+		title: "Reset all prices",
+		message: "Replace every price you changed with the built-in one? Costs already recorded stay the same.",
+		confirmText: "Reset",
+	});
+	if (!confirmed) return;
+	saving.value = true;
+	await attempt("Could not reset the prices.", async () => {
+		show(await del("/api/pricing") as Pricing);
+	});
+	saving.value = false;
+}
+
+onMounted(load);
+onBeforeRouteLeave(() =>
+	editedCount.value === 0 ||
+	confirmAction({
+		title: "Discard changes",
+		message: "Leave without saving the prices you changed?",
+		confirmText: "Discard",
+	}),
+);
 </script>
 
 <template>
-  <div class="max-w-6xl mx-auto space-y-6">
-    <!-- Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-3xl font-bold">Pricing Settings</h1>
-        <p class="text-text-muted mt-1">
-          Configure pricing rates for cost tracking and calculations
-        </p>
-      </div>
-      <button
-        type="button"
-        class="px-4 py-2 bg-brand-700 text-white rounded hover:bg-brand-800 transition-colors"
-        @click="showModal = true"
-      >
-        Edit Pricing
-      </button>
+  <CardSkeleton v-if="loading" />
+  <Card v-else-if="failed">
+    <div role="alert" class="flex flex-wrap items-center justify-between gap-3 text-sm text-danger">
+      Could not load the prices.
+      <Button variant="outline" size="sm" @click="load">Retry</Button>
+    </div>
+  </Card>
+  <Card v-else>
+    <p class="text-sm text-text-muted">
+      Dollars per million tokens, used to estimate the cost of each new request. Recorded costs do not change.
+    </p>
+    <div class="mt-4 grid gap-3 sm:grid-cols-2">
+      <Select v-model="provider" label="Provider" :options="providerOptions" />
+      <Input v-model="filter" label="Find a model" type="search" />
     </div>
 
-    <!-- Load failure -->
-    <div
-      v-if="loadError"
-      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4 text-sm text-danger"
-    >
-      <span role="alert">Could not load pricing.</span>
-      <Button size="sm" variant="outline" @click="loadPricing">Retry</Button>
+    <section class="mt-4 max-h-[60dvh] overflow-auto rounded-lg border border-border" aria-label="Prices">
+      <table class="w-full text-sm">
+        <thead class="sticky top-0 z-10 bg-surface-2 text-xs text-text-muted">
+          <tr>
+            <th scope="col" class="px-3 py-2 text-left font-medium">Model</th>
+            <th v-for="field in FIELDS" :key="field.id" scope="col" class="whitespace-nowrap px-3 py-2 text-right font-medium">{{ field.label }}</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-border">
+          <tr v-for="model in models" :key="`${provider}/${model}`">
+            <th scope="row" class="min-w-40 px-3 py-2 text-left font-medium wrap-anywhere">
+              {{ model }}
+              <span v-if="edits[provider]?.[model]" class="ml-1 text-xs font-normal text-warning">Edited</span>
+            </th>
+            <td v-for="field in FIELDS" :key="field.id" class="px-3 py-1.5 text-right">
+              <input
+                type="number"
+                step="any"
+                min="0"
+                :disabled="saving"
+                :aria-label="`${field.label} price of ${model}`"
+                :value="rates(model)[field.id] ?? 0"
+                class="w-24 rounded border border-border bg-surface px-2 py-1 text-right tabular-nums focus:border-primary focus:outline-none"
+                @change="edit(model, field.id, $event.target as HTMLInputElement)"
+              />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!models.length" class="p-6 text-center text-sm text-text-muted">No model matches.</p>
+    </section>
+
+    <div class="mt-4 flex flex-wrap items-center gap-2">
+      <Button :disabled="editedCount === 0" :loading="saving" @click="save">Save</Button>
+      <Button variant="outline" :disabled="editedCount === 0 || saving" @click="edits = {}">Discard</Button>
+      <span v-if="editedCount" role="status" class="text-sm text-text-muted">{{ editedCount }} edited</span>
+      <Button variant="ghost" class-name="ml-auto" :disabled="saving" @click="resetAll">Reset all prices</Button>
     </div>
-
-    <!-- Quick Stats -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <Card class-name="p-4">
-        <div class="text-text-muted text-sm uppercase font-semibold">
-          Total Models
-        </div>
-        <div class="text-2xl font-bold mt-1">
-          {{ loading ? "..." : loadError ? "-" : modelCount }}
-        </div>
-      </Card>
-      <Card class-name="p-4">
-        <div class="text-text-muted text-sm uppercase font-semibold">
-          Providers
-        </div>
-        <div class="text-2xl font-bold mt-1">
-          {{ loading ? "..." : loadError ? "-" : providers.length }}
-        </div>
-      </Card>
-      <Card class-name="p-4">
-        <div class="text-text-muted text-sm uppercase font-semibold">
-          Status
-        </div>
-        <div
-          class="text-2xl font-bold mt-1"
-          :class="loadError ? 'text-danger' : 'text-success'"
-        >
-          {{ loading ? "..." : loadError ? "Unavailable" : "Active" }}
-        </div>
-      </Card>
-    </div>
-
-    <!-- Info Section -->
-    <Card class-name="p-6">
-      <h2 class="text-xl font-semibold mb-4">How Pricing Works</h2>
-      <div class="space-y-3 text-sm text-text-muted">
-        <p>
-          <strong>Cost Calculation:</strong> Costs are calculated based on token usage and pricing rates.
-          Each request's cost is determined by: (input_tokens × input_rate) + (output_tokens × output_rate) + (cached_tokens × cached_rate)
-        </p>
-        <p>
-          <strong>Pricing Format:</strong> All rates are in <strong>dollars per million tokens</strong> ($/1M tokens).
-          Example: An input rate of 2.50 means $2.50 per 1,000,000 input tokens.
-        </p>
-        <p>
-          <strong>Token Types:</strong>
-        </p>
-        <ul class="list-disc list-inside ml-4 space-y-1">
-          <li><strong>Input:</strong> Standard prompt tokens</li>
-          <li><strong>Output:</strong> Completion/response tokens</li>
-          <li><strong>Cached:</strong> Cached input tokens (typically 50% of input rate)</li>
-          <li><strong>Reasoning:</strong> Special reasoning/thinking tokens (fallback to output rate)</li>
-          <li><strong>Cache Creation:</strong> Tokens used to create cache entries (fallback to input rate)</li>
-        </ul>
-        <p>
-          <strong>Custom Pricing:</strong> You can override default pricing for specific models.
-          Reset to defaults anytime to restore standard rates.
-        </p>
-      </div>
-    </Card>
-
-    <!-- Current Pricing Preview -->
-    <Card class-name="p-6">
-      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <h2 class="text-xl font-semibold">Current Pricing Overview</h2>
-        <button
-          type="button"
-          class="text-primary hover:underline text-sm"
-          @click="showModal = true"
-        >
-          View Full Details
-        </button>
-      </div>
-
-      <div v-if="loading" class="text-center py-4 text-text-muted">Loading pricing data...</div>
-      <div v-else-if="providers.length" class="space-y-3">
-        <div v-for="provider in providers.slice(0, 5)" :key="provider.name" class="text-sm">
-          <span class="font-semibold">{{ provider.name.toUpperCase() }}:</span>{{ " " }}
-          <span class="text-text-muted">
-            {{ provider.count }} models
-          </span>
-        </div>
-        <div v-if="providers.length > 5" class="text-sm text-text-muted">
-          + {{ providers.length - 5 }} more providers
-        </div>
-      </div>
-      <div v-else class="text-text-muted">No pricing data available</div>
-    </Card>
-
-    <!-- Pricing Modal -->
-    <PricingModal
-      v-if="showModal"
-      @close="showModal = false"
-      @save="loadPricing"
-    />
-  </div>
+  </Card>
 </template>

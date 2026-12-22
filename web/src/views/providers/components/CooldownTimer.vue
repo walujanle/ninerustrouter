@@ -32,5 +32,8 @@ watch([() => props.until, visible], ([until, shown], _, onCleanup) => {
 </script>
 
 <template>
-  <span v-if="remaining" class="text-xs text-warning font-mono">⏱ {{ remaining }}</span>
+  <span v-if="remaining" class="inline-flex items-center gap-1 text-xs text-warning tabular-nums">
+    <AppIcon name="schedule" class="text-[14px]" />
+    <span class="sr-only">Ready in </span>{{ remaining }}
+  </span>
 </template>

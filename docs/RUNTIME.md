@@ -1,6 +1,6 @@
 # Runtime Behaviour: The Process Is a Daemon, Not Just a Router
 
-The server does more than answer `/v1/*`: it runs three autonomous schedulers, holds several
+The server does more than answer `/v1/*`: it runs six schedulers, holds several
 process-global state maps, applies an outbound proxy setting at boot and on every settings write,
 and owns a separate listener for the Codex OAuth callback. Reading the route table alone misses all of
 it. This document is the map of that behaviour, and the invariants a change has to preserve.
@@ -11,7 +11,7 @@ it. This document is the map of that behaviour, and the invariants a change has 
 
 | Order | Step | Where |
 |---|---|---|
-| 1 | Install the console-log capture layer | `main.rs::init_tracing`, `services/console_log.rs` |
+| 1 | Install logging | `main.rs::init_tracing`, `services/console_log.rs` |
 | 2 | Open the shared DB and migrate | `Db::open`, `router_db::migrations::migrate_on_boot` |
 | 3 | Start the WAL checkpoint task | `Db::spawn_checkpoint_task` |
 | 3b | Start the idle memory-reclaim thread | `router_server::reclaim::spawn` |
@@ -29,7 +29,8 @@ not a theoretical one.
 each event's `message` field into the in-memory ring the SSE route streams. It runs under its own
 `EnvFilter` pinned to the app targets at info+ (`ninerustrouter`, `router_server`, `router_db`,
 `router_sse`) rather than derived from `RUST_LOG`, so the page is never blank when `RUST_LOG` is
-unset. The ticker that drains the pending batch (100 ms) is a plain detached OS thread, not
+unset. `serve`, and `start` without a terminal, also log to stderr so a service manager keeps the
+lines; `RUST_LOG` changes that output only. The ticker that drains the pending batch (100 ms) is a plain detached OS thread, not
 `tokio::spawn`: the layer is installed before the runtime exists, so the first log line would
 otherwise panic on a spawn with no reactor. Each entry is `{line, level}` with ANSI codes removed.
 The page colours by `level` and does not guess it from the text. A malformed upstream SSE line is
@@ -91,8 +92,8 @@ page; it is diagnostic only and off by default.
 
 ## Schedulers
 
-Four timer loops fire outbound requests with no inbound request to trigger them, and a fifth cleans up
-the database. All are started from `services::schedulers::start_all`.
+Six timers run with no request to trigger them. All are started from
+`services::schedulers::start_all`. The sixth is the [update check](#update-check-servicesupdate_checkrs).
 
 **1. Proactive OAuth token refresh.** 30-minute lead, 5-minute interval, sequential inter-account
 delays (`1.5s + 200ms` jitter) so a batch of refreshes does not look like credential stuffing.
@@ -272,9 +273,8 @@ and the binary entry point handle them together.
 background thread and the main thread shows the interface menu (Web UI, Terminal UI, exit). The
 terminal UI is a client under `crates/ninerustrouter/src/cli/` that talks to the running server over
 `/api/*` with the in-process CLI token, so it never logs in; a non-TTY `start` runs headless, as
-before. Logs never reach the terminal: the binary installs only the console-log capture layer, so
-output lands in the in-memory buffer the dashboard's Console Log page streams and cannot corrupt the
-TUI's redraw.
+before. Only the headless modes log to stderr. With the menu open, logs go to the dashboard's
+Console Log page alone, so they cannot corrupt the menu's redraw.
 
 The SQLite driver is compiled in, so there is no native runtime to self-heal at boot.
 

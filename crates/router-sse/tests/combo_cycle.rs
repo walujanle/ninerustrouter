@@ -46,6 +46,7 @@ fn chat(db: Db, model: &str) -> router_sse::handlers::chat_core::ChatResult {
                         headers: &headers,
                         endpoint: Some("/v1/chat/completions"),
                         api_key: None,
+                        allowed_models: None,
                     },
                 )
                 .await
@@ -147,6 +148,7 @@ fn a_cycle_is_caught_on_a_multi_thread_runtime() {
                 headers: &headers,
                 endpoint: Some("/v1/chat/completions"),
                 api_key: None,
+                allowed_models: None,
             },
         )
         .await

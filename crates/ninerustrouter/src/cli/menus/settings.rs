@@ -66,7 +66,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
             move |d| rtk(d),
         ),
         menu::Entry::action(
-            |_| "🔑 Reset Password to Default".to_string(),
+            |_| "Reset Password to Default".to_string(),
             move |d| reset_pw(d),
         ),
         menu::Entry::action(
@@ -77,9 +77,9 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
                     .and_then(Value::as_str)
                     .unwrap_or("password");
                 if mode == "password" {
-                    "🔓 Reset Auth Mode (already password)".to_string()
+                    "Reset Auth Mode (already password)".to_string()
                 } else {
-                    format!("🔓 Reset Auth Mode to Password (current: {mode})")
+                    format!("Reset Auth Mode to Password (current: {mode})")
                 }
             },
             move |d| reset_auth(d),
@@ -87,7 +87,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
     ];
 
     menu::show_menu_with_back(
-        "⚙️  Settings",
+        "Settings",
         breadcrumb,
         "← Back",
         0,

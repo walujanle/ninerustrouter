@@ -1,5 +1,4 @@
-// Example request/response configs for the media kinds this build serves:
-// `embedding`, `webSearch` and `webFetch`.
+// Example requests for the media kinds `GenericExampleCard` shows.
 
 export interface ExampleField {
 	key: string;

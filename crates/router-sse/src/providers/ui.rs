@@ -13,7 +13,7 @@ use crate::providers::registry::{Provider, registry};
 
 /// The registry stores the literal token `"RISK_NOTICE"` to avoid an import
 /// cycle; the UI resolves it to this text here.
-pub const RISK_NOTICE: &str = "⚠️ Risk Notice: This provider uses a subscription/OAuth session not officially licensed for proxy/router use. Account may be restricted or banned. Use at your own risk.";
+pub const RISK_NOTICE: &str = "Risk Notice: This provider uses a subscription/OAuth session not officially licensed for proxy/router use. Account may be restricted or banned. Use at your own risk.";
 
 /// `MEDIA_ENTRY_KEYS` — a superset of the runtime `MEDIA_KEYS`, adding
 /// `credentialFallback` and `systemoneConfig`.

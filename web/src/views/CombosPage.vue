@@ -3,39 +3,43 @@ import { computed, onMounted, ref, watch, watchEffect } from "vue";
 
 import ComboFormModal from "@/components/ComboFormModal.vue";
 import CardSkeleton from "@/components/ui/CardSkeleton.vue";
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Select from "@/components/ui/UiSelect.vue";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/hooks/useModelCaps";
+import { useSettingsStore } from "@/stores/settings";
+import { del, get, post, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 import CapacityAdapterSection from "@/views/combos/components/CapacityAdapterSection.vue";
 import ComboCard from "@/views/combos/components/ComboCard.vue";
 import type { CapEntry, Combo } from "@/views/combos/utils";
 import {
 	CAPACITY_ADAPTER_CAPS,
-	EMPTY_CAPACITY_ADAPTER,
 	normalizeCapEntry,
 	STRATEGY_OPTIONS,
 } from "@/views/combos/utils";
 
-interface ConfirmState {
-	title?: string;
-	message?: string;
-	confirmText?: string;
-	variant?: "primary" | "danger" | "success";
-	loading?: boolean;
-	onConfirm?: () => Promise<void> | void;
-}
+type ComboStrategy = { fallbackStrategy?: string; judgeModel?: string };
 
 const combos = ref<Combo[]>([]);
 const loading = ref(true);
 const showCreateModal = ref(false);
 const editingCombo = ref<Combo | null>(null);
 const activeProviders = ref<Array<Record<string, any>>>([]);
-const comboStrategies = ref<Record<string, { fallbackStrategy?: string; judgeModel?: string }>>({});
-const capacityAdapter = ref<Record<string, CapEntry>>({ ...EMPTY_CAPACITY_ADAPTER });
-const confirmState = ref<ConfirmState | null>(null);
+const settingsStore = useSettingsStore();
+const comboStrategies = computed<Record<string, ComboStrategy>>(
+	() => settingsStore.settings?.comboStrategies ?? {},
+);
+const capacityAdapter = computed<Record<string, CapEntry>>(() =>
+	Object.fromEntries(
+		CAPACITY_ADAPTER_CAPS.map((cap) => [
+			cap.key,
+			normalizeCapEntry(settingsStore.settings?.capacityAdapter?.[cap.key]),
+		]),
+	),
+);
 const selectedIds = ref<string[]>([]);
 const bulkBusy = ref(false);
 const { copied, copy } = useCopyToClipboard();
@@ -75,229 +79,86 @@ function clearSelection() {
 }
 
 async function fetchData() {
-	try {
-		const [combosRes, providersRes, settingsRes] = await Promise.all([
-			fetch("/api/combos"),
-			fetch("/api/providers"),
-			fetch("/api/settings"),
-		]);
-		const combosData = await combosRes.json();
-		const providersData = await providersRes.json();
-		const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-
-		// Only LLM combos here - webSearch/webFetch combos belong to media-providers/web
-		if (combosRes.ok) {
-			combos.value = (combosData.combos || []).filter((c: Combo) => !c.kind || c.kind === "llm");
-		}
-		if (providersRes.ok) {
-			// The route returns every connection, inactive ones included.
-			activeProviders.value = (providersData.connections || []).filter(
-				(conn: Record<string, any>) => conn?.isActive !== false,
-			);
-		}
-		comboStrategies.value = settingsData.comboStrategies || {};
-		const rawAdapter = settingsData.capacityAdapter || {};
-		const normalized: Record<string, CapEntry> = {};
-		for (const cap of CAPACITY_ADAPTER_CAPS) {
-			normalized[cap.key] = normalizeCapEntry(rawAdapter[cap.key]);
-		}
-		capacityAdapter.value = normalized;
-	} catch (error) {
-		console.log("Error fetching data:", error);
-	} finally {
-		loading.value = false;
-	}
+	await attempt("Could not load the combos.", async () => {
+		const [combosData, providersData] = (await Promise.all([
+			get("/api/combos", { cache: "no-store" }),
+			get("/api/providers", { cache: "no-store" }),
+			settingsStore.fetchSettings({ force: true }),
+		])) as Array<Record<string, any>>;
+		// Search and fetch combos have their own page.
+		combos.value = (combosData.combos || []).filter((c: Combo) => !c.kind || c.kind === "llm");
+		// The route returns every connection, inactive ones included.
+		activeProviders.value = (providersData.connections || []).filter(
+			(conn: Record<string, any>) => conn?.isActive !== false,
+		);
+	});
+	loading.value = false;
 }
 
-async function handleSetCapacityAdapter(next: Record<string, CapEntry>) {
-	capacityAdapter.value = next;
-	try {
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ capacityAdapter: next }),
-		});
-	} catch (error) {
-		console.log("Error updating capacity adapter:", error);
-	}
+function handleSetCapacityAdapter(next: Record<string, CapEntry>) {
+	return settingsStore.patchSettings({ capacityAdapter: next });
 }
 
 async function handleCreate(data: { name: string; models: string[] }) {
-	try {
-		const res = await fetch("/api/combos", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(data),
-		});
-		if (res.ok) {
-			await fetchData();
-			showCreateModal.value = false;
-		} else {
-			const err = await res.json();
-			alert(err.error || "Failed to create combo");
-		}
-	} catch (error) {
-		console.log("Error creating combo:", error);
-	}
+	if (!(await attempt("Could not create the combo.", () => post("/api/combos", data)))) return;
+	showCreateModal.value = false;
+	await fetchData();
 }
 
 async function handleUpdate(id: string, data: { name: string; models: string[] }) {
-	try {
-		const res = await fetch(`/api/combos/${id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(data),
-		});
-		if (res.ok) {
-			await fetchData();
-			editingCombo.value = null;
-		} else {
-			const err = await res.json();
-			alert(err.error || "Failed to update combo");
-		}
-	} catch (error) {
-		console.log("Error updating combo:", error);
-	}
+	if (!(await attempt("Could not save the combo.", () => put(`/api/combos/${id}`, data)))) return;
+	editingCombo.value = null;
+	await fetchData();
 }
 
-function pruneStrategiesForNames(
-	names: string[],
-	base: Record<string, { fallbackStrategy?: string; judgeModel?: string }> = comboStrategies.value,
-) {
-	const updated = { ...base };
-	for (const name of names) delete updated[name];
-	return updated;
-}
-
-async function persistComboStrategies(updated: Record<string, { fallbackStrategy?: string; judgeModel?: string }>) {
-	await fetch("/api/settings", {
-		method: "PATCH",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ comboStrategies: updated }),
-	});
-	comboStrategies.value = updated;
-}
-
-function handleDelete(id: string) {
-	const combo = combos.value.find((c) => c.id === id);
-	confirmState.value = {
-		title: "Delete Combo",
-		message: combo ? `Delete combo "${combo.name}"?` : "Delete this combo?",
-		onConfirm: async () => {
-			if (confirmState.value) confirmState.value = { ...confirmState.value, loading: true };
-			try {
-				const res = await fetch(`/api/combos/${id}`, { method: "DELETE" });
-				if (res.ok) {
-					if (combo?.name) {
-						await persistComboStrategies(pruneStrategiesForNames([combo.name]));
-					}
-					combos.value = combos.value.filter((c) => c.id !== id);
-					selectedIds.value = selectedIds.value.filter((x) => x !== id);
-				}
-				confirmState.value = null;
-			} catch (error) {
-				console.log("Error deleting combo:", error);
-				if (confirmState.value) confirmState.value = { ...confirmState.value, loading: false };
-			}
-		},
-	};
-}
-
-function handleBulkDelete() {
-	if (selectedCombos.value.length === 0) return;
-	const count = selectedCombos.value.length;
-	confirmState.value = {
-		title: "Delete Selected Combos",
-		message: `Delete ${count} selected combo${count === 1 ? "" : "s"}? This cannot be undone.`,
-		confirmText: "Delete",
-		variant: "danger",
-		onConfirm: async () => {
-			if (confirmState.value) confirmState.value = { ...confirmState.value, loading: true };
-			bulkBusy.value = true;
-			try {
-				const ids = selectedCombos.value.map((c) => c.id);
-				const names = selectedCombos.value.map((c) => c.name);
-				const results = await Promise.all(
-					ids.map((id) => fetch(`/api/combos/${id}`, { method: "DELETE" })),
-				);
-				const failed = results.filter((r) => !r.ok).length;
-				await persistComboStrategies(pruneStrategiesForNames(names));
-				combos.value = combos.value.filter((c) => !ids.includes(c.id));
-				clearSelection();
-				confirmState.value = null;
-				if (failed > 0) alert(`Deleted with ${failed} failure${failed === 1 ? "" : "s"}.`);
-			} catch (error) {
-				console.log("Error bulk deleting combos:", error);
-				alert("Failed to delete selected combos");
-				if (confirmState.value) confirmState.value = { ...confirmState.value, loading: false };
-			} finally {
-				bulkBusy.value = false;
-			}
-		},
-	};
-}
-
-// Merge a per-combo strategy patch into settings.comboStrategies. Passing an empty
-// patch (strategy back to default "fallback") drops the entry entirely.
-async function handleSetComboStrategy(comboName: string, patch: { fallbackStrategy?: string; judgeModel?: string }) {
-	try {
-		const updated = { ...comboStrategies.value };
-		const next = { ...(updated[comboName] || {}), ...patch };
-		// Prune to keep settings clean: default fallback with no extras = no entry.
-		if (!next.fallbackStrategy || next.fallbackStrategy === "fallback") {
-			delete updated[comboName];
-		} else {
-			updated[comboName] = next;
-		}
-
-		await persistComboStrategies(updated);
-	} catch (error) {
-		console.log("Error updating combo strategy:", error);
-	}
-}
-
-async function handleBulkSetStrategy(strategy: string) {
-	if (selectedCombos.value.length === 0 || !strategy) return;
+async function deleteCombos(targets: Combo[]) {
+	const message =
+		targets.length === 1
+			? `Delete combo "${targets[0].name}"?`
+			: `Delete ${targets.length} combos? This cannot be undone.`;
+	if (!(await confirmAction({ title: "Delete combos", message, confirmText: "Delete" }))) return;
 	bulkBusy.value = true;
-	try {
-		const updated = { ...comboStrategies.value };
-		for (const combo of selectedCombos.value) {
-			if (!strategy || strategy === "fallback") {
-				delete updated[combo.name];
-			} else {
-				updated[combo.name] = {
-					...(updated[combo.name] || {}),
-					fallbackStrategy: strategy,
-				};
-			}
-		}
-		await persistComboStrategies(updated);
-	} catch (error) {
-		console.log("Error bulk updating combo strategy:", error);
-		alert("Failed to update strategy for selected combos");
-	} finally {
-		bulkBusy.value = false;
+	for (const combo of targets) {
+		await attempt(`Could not delete "${combo.name}".`, () => del(`/api/combos/${combo.id}`));
 	}
+	bulkBusy.value = false;
+	await fetchData();
+}
+
+/** The default strategy is stored as no entry at all. */
+function mergeStrategy(entry: ComboStrategy, patch: ComboStrategy): ComboStrategy {
+	const next = { ...entry, ...patch };
+	return !next.fallbackStrategy || next.fallbackStrategy === "fallback" ? {} : next;
+}
+
+function handleSetComboStrategy(comboName: string, patch: ComboStrategy) {
+	return settingsStore.patchSettingsEntry("comboStrategies", comboName, (entry) =>
+		mergeStrategy(entry, patch),
+	);
+}
+
+async function handleBulkSetStrategy(fallbackStrategy: string) {
+	if (!fallbackStrategy) return;
+	const names = selectedCombos.value.map((combo) => combo.name);
+	bulkBusy.value = true;
+	await settingsStore.patchSettingsMap("comboStrategies", (map) => {
+		for (const name of names) {
+			const next = mergeStrategy(map[name] ?? {}, { fallbackStrategy });
+			if (next.fallbackStrategy) map[name] = next;
+			else delete map[name];
+		}
+		return map;
+	});
+	bulkBusy.value = false;
 }
 
 const comboByName = computed(() => Object.fromEntries(combos.value.map((c) => [c.name, c.models])));
-
-function onBulkStrategy(value: string) {
-	if (value) handleBulkSetStrategy(value);
-}
 
 function onEditSave(data: { name: string; models: string[] }) {
 	const combo = editingCombo.value;
 	if (combo) handleUpdate(combo.id, data);
 }
 
-function closeConfirm() {
-	if (!confirmState.value?.loading) confirmState.value = null;
-}
-
-function onConfirmAction() {
-	confirmState.value?.onConfirm?.();
-}
 </script>
 
 <template>
@@ -310,13 +171,13 @@ function onConfirmAction() {
     <!-- Header -->
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0">
-        <p class="text-sm text-text-muted mt-1">
-          Group models under one name, then pick a strategy per combo:
+        <p class="mt-1 text-sm text-text-muted">
+          A combo groups models under one name. Pick how each one uses its models:
         </p>
         <ul class="text-sm text-text-muted mt-2 flex flex-col gap-1">
-          <li><span class="font-medium text-text-main">Fallback</span> — tries models in order (next on failure)</li>
-          <li><span class="font-medium text-text-main">Round Robin</span> — rotates models across requests to spread load</li>
-          <li><span class="font-medium text-text-main">Fusion</span> — queries all models in parallel, then a judge synthesizes one answer. Best quality, but costs the most: every request bills all panel models + the judge (N+1 calls)</li>
+          <li><span class="font-medium text-text-main">Fallback</span>: tries the models in order until one answers.</li>
+          <li><span class="font-medium text-text-main">Round Robin</span>: gives each request the next model.</li>
+          <li><span class="font-medium text-text-main">Fusion</span>: asks every model, then a judge model writes one answer. Each request pays for all of them plus the judge.</li>
         </ul>
       </div>
       <div class="flex w-full flex-col gap-2 sm:w-auto sm:items-stretch">
@@ -333,7 +194,7 @@ function onConfirmAction() {
           <AppIcon name="layers" class="text-[32px]" />
         </div>
         <p class="text-text-main font-medium mb-1">No combos yet</p>
-        <p class="text-sm text-text-muted mb-4">Create model combos with fallback support</p>
+        <p class="text-sm text-text-muted mb-4">Put a few models in one so a failed request moves to the next.</p>
         <Button icon="add" class="w-full sm:w-auto" @click="showCreateModal = true">
           Create Combo
         </Button>
@@ -362,9 +223,10 @@ function onConfirmAction() {
                 :options="STRATEGY_OPTIONS"
                 :model-value="''"
                 placeholder="Set strategy…"
+                aria-label="Strategy for the selected combos"
                 :disabled="bulkBusy"
                 select-class-name="py-1.5 text-xs"
-                @update:model-value="onBulkStrategy"
+                @update:model-value="handleBulkSetStrategy"
               />
             </div>
             <Button
@@ -374,7 +236,7 @@ function onConfirmAction() {
               :disabled="bulkBusy"
               :loading="bulkBusy"
               class="whitespace-nowrap"
-              @click="handleBulkDelete"
+              @click="deleteCombos(selectedCombos)"
             >
               Delete ({{ selectedIds.length }})
             </Button>
@@ -398,7 +260,7 @@ function onConfirmAction() {
           :selected="selectedIds.includes(combo.id)"
           @copy="copy"
           @edit="editingCombo = combo"
-          @delete="handleDelete(combo.id)"
+          @delete="deleteCombos([combo])"
           @toggle-select="toggleSelect(combo.id)"
           @set-strategy="(patch) => handleSetComboStrategy(combo.name, patch)"
         />
@@ -433,16 +295,5 @@ function onConfirmAction() {
       @save="onEditSave"
     />
 
-    <!-- Confirm (delete / generate presets) -->
-    <ConfirmModal
-      :is-open="!!confirmState"
-      :title="confirmState?.title || 'Confirm'"
-      :message="confirmState?.message"
-      :confirm-text="confirmState?.confirmText || 'Confirm'"
-      :variant="confirmState?.variant || 'danger'"
-      :loading="!!confirmState?.loading"
-      @close="closeConfirm"
-      @confirm="onConfirmAction"
-    />
   </div>
 </template>

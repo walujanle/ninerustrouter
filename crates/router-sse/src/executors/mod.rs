@@ -64,11 +64,6 @@ pub fn get_executor(provider: &str) -> Arc<dyn Executor> {
         .clone()
 }
 
-/// Whether the provider has a special executor rather than the default.
-pub fn has_specialized_executor(provider: &str) -> bool {
-    SPECIAL.contains_key(provider)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,7 +77,6 @@ mod tests {
             "the default executor is cached per provider"
         );
         assert_eq!(a.provider(), "deepseek");
-        assert!(!has_specialized_executor("deepseek"));
     }
 
     #[test]
@@ -113,7 +107,7 @@ mod tests {
             "codebuddy-intl",
         ] {
             assert!(
-                has_specialized_executor(provider),
+                SPECIAL.contains_key(provider),
                 "{provider} must have a special executor"
             );
             assert_eq!(get_executor(provider).provider(), provider);

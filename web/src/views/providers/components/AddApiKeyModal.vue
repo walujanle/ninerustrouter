@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
@@ -7,7 +7,9 @@ import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Select from "@/components/ui/UiSelect.vue";
 import { useProviders } from "@/constants/providers";
+import { post } from "@/utils/api";
 import { planBulkAdd } from "@/utils/bulkAdd";
+import { isProviderKeyValid } from "@/utils/providerKeys";
 
 const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 const NONE_PROXY_POOL_VALUE = "__none__";
@@ -42,8 +44,6 @@ const emit = defineEmits<{
 
 const { AI_PROVIDERS } = useProviders();
 
-const credentialLabel = computed(() => "API Key");
-
 const providerRegions = computed(
 	() => AI_PROVIDERS[props.provider]?.regions || null,
 );
@@ -54,13 +54,14 @@ const defaultRegion = computed(
 		"",
 );
 
-const formData = ref({
+const emptyForm = () => ({
 	name: "",
 	apiKey: "",
 	defaultModel: "",
 	priority: 1 as number | string,
 	proxyPoolId: NONE_PROXY_POOL_VALUE,
 });
+const formData = ref(emptyForm());
 const region = ref(defaultRegion.value);
 const validating = ref(false);
 const validationResult = ref<string | null>(null);
@@ -69,7 +70,19 @@ const mode = ref<"single" | "bulk">("single");
 const bulkText = ref("");
 const bulkResult = ref<{ success: number; failed: number } | null>(null);
 
-const bulkPlaceholder = computed(() => BULK_PLACEHOLDER);
+// Start empty each time, so a key typed earlier is never still on screen.
+watch(
+	() => props.isOpen,
+	(isOpen) => {
+		if (!isOpen) return;
+		formData.value = emptyForm();
+		region.value = defaultRegion.value;
+		validationResult.value = null;
+		mode.value = "single";
+		bulkText.value = "";
+		bulkResult.value = null;
+	},
+);
 
 const regionOptions = computed(() =>
 	(providerRegions.value || []).map((r: Record<string, any>) => ({
@@ -90,25 +103,13 @@ function buildProviderSpecificData() {
 	return undefined;
 }
 
-async function handleValidate() {
+async function validateKey(apiKey: string): Promise<boolean> {
 	validating.value = true;
-	try {
-		const res = await fetch("/api/providers/validate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				provider: props.provider,
-				apiKey: formData.value.apiKey,
-				providerSpecificData: buildProviderSpecificData(),
-			}),
-		});
-		const data = await res.json();
-		validationResult.value = data.valid ? "success" : "failed";
-	} catch {
-		validationResult.value = "failed";
-	} finally {
-		validating.value = false;
-	}
+	validationResult.value = null;
+	const valid = await isProviderKeyValid(props.provider, apiKey, buildProviderSpecificData());
+	validationResult.value = valid ? "success" : "failed";
+	validating.value = false;
+	return valid;
 }
 
 async function handleSubmit() {
@@ -118,44 +119,18 @@ async function handleSubmit() {
 	if (props.isCompatible && !formData.value.defaultModel.trim()) return;
 
 	saving.value = true;
-	try {
-		let isValid = false;
-		try {
-			validating.value = true;
-			validationResult.value = null;
-			const res = await fetch("/api/providers/validate", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					provider: props.provider,
-					apiKey: formData.value.apiKey,
-					providerSpecificData: buildProviderSpecificData(),
-				}),
-			});
-			const data = await res.json();
-			isValid = !!data.valid;
-			validationResult.value = isValid ? "success" : "failed";
-		} catch {
-			validationResult.value = "failed";
-		} finally {
-			validating.value = false;
-		}
-
-		emit("save", {
-			name: formData.value.name || "",
-			apiKey: formData.value.apiKey,
-			defaultModel: props.isCompatible ? formData.value.defaultModel.trim() : undefined,
-			priority: formData.value.priority,
-			proxyPoolId:
-				formData.value.proxyPoolId === NONE_PROXY_POOL_VALUE
-					? null
-					: formData.value.proxyPoolId,
-			testStatus: isValid ? "active" : "unknown",
-			providerSpecificData: buildProviderSpecificData(),
-		});
-	} finally {
-		saving.value = false;
-	}
+	const isValid = await validateKey(formData.value.apiKey);
+	saving.value = false;
+	emit("save", {
+		name: formData.value.name,
+		apiKey: formData.value.apiKey,
+		defaultModel: props.isCompatible ? formData.value.defaultModel.trim() : undefined,
+		priority: formData.value.priority,
+		proxyPoolId:
+			formData.value.proxyPoolId === NONE_PROXY_POOL_VALUE ? null : formData.value.proxyPoolId,
+		testStatus: isValid ? "active" : "unknown",
+		providerSpecificData: buildProviderSpecificData(),
+	});
 }
 
 async function handleBulkSubmit() {
@@ -168,35 +143,17 @@ async function handleBulkSubmit() {
 	let success = 0;
 	let failed = 0;
 	for (const entry of plan) {
+		const isValid = await isProviderKeyValid(props.provider, entry.apiKey);
 		try {
-			let isValid = false;
-			try {
-				const vres = await fetch("/api/providers/validate", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ provider: props.provider, apiKey: entry.apiKey }),
-				});
-				const vdata = await vres.json().catch(() => ({}));
-				isValid = !!vdata.valid;
-			} catch {
-				isValid = false;
-			}
-			const res = await fetch("/api/providers", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					provider: props.provider,
-					apiKey: entry.apiKey,
-					name: entry.name,
-					priority: 1,
-					testStatus: isValid ? "active" : "unknown",
-					...(entry.providerSpecificData
-						? { providerSpecificData: entry.providerSpecificData }
-						: {}),
-				}),
+			await post("/api/providers", {
+				provider: props.provider,
+				apiKey: entry.apiKey,
+				name: entry.name,
+				priority: 1,
+				testStatus: isValid ? "active" : "unknown",
+				...(entry.providerSpecificData && { providerSpecificData: entry.providerSpecificData }),
 			});
-			if (res.ok) success++;
-			else failed++;
+			success++;
 		} catch {
 			failed++;
 		}
@@ -217,7 +174,7 @@ const canSave = computed(
   <Modal
     v-if="props.provider"
     :is-open="props.isOpen"
-    :title="`Add ${props.providerName || props.provider} ${credentialLabel}`"
+    :title="`Add ${props.providerName || props.provider} API Key`"
     @close="emit('close')"
   >
     <div class="flex flex-col gap-4">
@@ -235,11 +192,11 @@ const canSave = computed(
           v-model="bulkText"
           aria-label="API keys"
           class="w-full rounded border border-accent/30 bg-sidebar p-2 text-sm font-mono resize-y min-h-35 focus:outline-none focus:ring-1 focus:ring-primary"
-          :placeholder="bulkPlaceholder"
+          :placeholder="BULK_PLACEHOLDER"
         />
         <div
           v-if="bulkResult"
-          :class="`text-sm font-medium ${bulkResult.failed > 0 ? 'text-yellow-400' : 'text-green-400'}`"
+          :class="`text-sm font-medium ${bulkResult.failed > 0 ? 'text-warning' : 'text-success'}`"
         >
           {{ bulkResult.success }} added{{ bulkResult.failed > 0 ? `, ${bulkResult.failed} failed` : "" }}
         </div>
@@ -260,12 +217,12 @@ const canSave = computed(
         <div class="flex gap-2">
           <Input
             v-model="formData.apiKey"
-            :label="credentialLabel"
+            label="API Key"
             type="password"
             class="flex-1"
           />
           <div class="pt-6">
-            <Button :disabled="!formData.apiKey || validating || saving" variant="secondary" @click="handleValidate">
+            <Button :disabled="!formData.apiKey || validating || saving" variant="secondary" @click="validateKey(formData.apiKey)">
               {{ validating ? "Checking..." : "Check" }}
             </Button>
           </div>
@@ -303,11 +260,7 @@ const canSave = computed(
         />
 
         <p v-if="(props.proxyPools || []).length === 0" class="text-xs text-text-muted">
-          No active proxy pools available. Create one in Proxy Pools page first.
-        </p>
-
-        <p class="text-xs text-text-muted">
-          Legacy manual proxy fields are still accepted by API for backward compatibility.
+          No active proxy pools. Add one on the Proxy Pools page to use it here.
         </p>
 
         <div class="flex gap-2">

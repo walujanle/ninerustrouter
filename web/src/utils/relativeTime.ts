@@ -1,20 +1,3 @@
-export * as api from "./api";
-export { cn } from "./cn";
-export {
-	getProviderIconSrc,
-	markProviderIconMissing,
-	resolveProviderIconId,
-} from "./providerIcon";
-
-/** Extract error code from an error message (401, 429, 503…). */
-export function getErrorCode(
-	lastError: string | null | undefined,
-): string | null {
-	if (!lastError) return null;
-	const match = lastError.match(/\b([45]\d{2})\b/);
-	return match ? match[1] : "ERR";
-}
-
 /** Relative time string (e.g. "5m ago"). */
 export function getRelativeTime(isoDate: string | null | undefined): string {
 	if (!isoDate) return "";

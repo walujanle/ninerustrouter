@@ -6,7 +6,12 @@ const failedIds = new Set<string>();
 
 function normalizeId(providerId: unknown): string {
 	if (!providerId || typeof providerId !== "string") return "";
-	return providerId.trim().toLowerCase();
+	const id = providerId.trim().toLowerCase();
+	// Custom providers share one icon per API format.
+	if (id.startsWith("openai-compatible-responses")) return "oai-r";
+	if (id.startsWith("openai-compatible-")) return "oai-cc";
+	if (id.startsWith("anthropic-compatible-")) return "anthropic-m";
+	return id;
 }
 
 /** Resolve icon file id. Empty if previously failed this session. */

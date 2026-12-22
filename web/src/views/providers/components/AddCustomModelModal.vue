@@ -5,14 +5,17 @@ import Button from "@/components/ui/UiButton.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { CAPACITY_META } from "@/constants/models";
+import { MODEL_TEST_TIMEOUT_MS } from "@/hooks/useProviderModels";
+import { post } from "@/utils/api";
 
 const props = withDefaults(
 	defineProps<{
 		isOpen: boolean;
 		providerAlias?: string;
 		providerDisplayAlias?: string;
+		kind?: string;
 	}>(),
-	{ providerAlias: "", providerDisplayAlias: "" },
+	{ providerAlias: "", providerDisplayAlias: "", kind: "llm" },
 );
 
 const emit = defineEmits<{
@@ -29,7 +32,6 @@ const modelId = ref("");
 const caps = ref<Record<string, any>>(defaultCaps());
 const testStatus = ref<"testing" | "ok" | "error" | null>(null);
 const testError = ref("");
-const saving = ref(false);
 
 watch(
 	() => props.isOpen,
@@ -55,14 +57,10 @@ async function handleTest() {
 	testStatus.value = "testing";
 	testError.value = "";
 	try {
-		const res = await fetch("/api/models/test", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				model: props.providerAlias ? `${props.providerAlias}/${cleanId}` : cleanId,
-			}),
-		});
-		const data = await res.json();
+		const data = (await post("/api/models/test", {
+			model: props.providerAlias ? `${props.providerAlias}/${cleanId}` : cleanId,
+			kind: props.kind,
+		}, { timeoutMs: MODEL_TEST_TIMEOUT_MS })) as { ok?: boolean; error?: string };
 		testStatus.value = data.ok ? "ok" : "error";
 		testError.value = data.error || "";
 	} catch (err) {
@@ -71,15 +69,9 @@ async function handleTest() {
 	}
 }
 
-async function handleSave() {
+function handleSave() {
 	const cleanId = stripAlias(modelId.value.trim());
-	if (!cleanId || saving.value) return;
-	saving.value = true;
-	try {
-		emit("save", cleanId, caps.value);
-	} finally {
-		saving.value = false;
-	}
+	if (cleanId) emit("save", cleanId, caps.value);
 }
 
 function handleKeyDown(e: KeyboardEvent) {
@@ -147,10 +139,10 @@ function handleKeyDown(e: KeyboardEvent) {
         <Button
           full-width
           size="sm"
-          :disabled="!modelId.trim() || saving"
+          :disabled="!modelId.trim()"
           @click="handleSave"
         >
-          {{ saving ? "Adding..." : "Add Model" }}
+          Add Model
         </Button>
       </div>
     </div>

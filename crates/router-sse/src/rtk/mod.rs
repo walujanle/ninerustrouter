@@ -290,33 +290,6 @@ fn compress_text(text: &str, stats: &mut RtkStats, shape: &'static str) -> Strin
     out
 }
 
-/// `formatRtkLog(stats)`.
-pub fn format_rtk_log(stats: &Option<RtkStats>) -> Option<String> {
-    let stats = stats.as_ref()?;
-    if stats.hits.is_empty() {
-        return None;
-    }
-    let saved = stats.bytes_before.saturating_sub(stats.bytes_after);
-    let pct = if stats.bytes_before > 0 {
-        format!("{:.1}", (saved as f64 / stats.bytes_before as f64) * 100.0)
-    } else {
-        "0".to_string()
-    };
-    // `Set` of filter names, insertion order preserved.
-    let mut seen: Vec<&str> = Vec::new();
-    for hit in &stats.hits {
-        if !seen.contains(&hit.filter) {
-            seen.push(hit.filter);
-        }
-    }
-    Some(format!(
-        "[RTK] saved {saved}B / {}B ({pct}%) via [{}] hits={}",
-        stats.bytes_before,
-        seen.join(","),
-        stats.hits.len()
-    ))
-}
-
 /// `injectCaveman(body, format, level)`.
 pub fn inject_caveman(body: &mut Value, format: &str, level: &str) {
     if let Some(prompt) = prompts::caveman_prompt(level) {
@@ -621,60 +594,6 @@ MINE"
             let stats = compress_messages(&mut body, true).unwrap();
             assert_eq!(stats.hits.len(), 0);
         }
-    }
-
-    #[test]
-    fn format_rtk_log_matches_reference_string() {
-        let stats = RtkStats {
-            bytes_before: 1000,
-            bytes_after: 400,
-            hits: vec![RtkHit {
-                shape: "openai-tool",
-                filter: "git-diff",
-                saved: 600,
-            }],
-        };
-        let line = format_rtk_log(&Some(stats)).unwrap();
-        assert_eq!(
-            line,
-            "[RTK] saved 600B / 1000B (60.0%) via [git-diff] hits=1"
-        );
-    }
-
-    #[test]
-    fn format_rtk_log_dedups_filters_in_insertion_order() {
-        let stats = RtkStats {
-            bytes_before: 2000,
-            bytes_after: 1000,
-            hits: vec![
-                RtkHit {
-                    shape: "a",
-                    filter: "grep",
-                    saved: 500,
-                },
-                RtkHit {
-                    shape: "b",
-                    filter: "git-diff",
-                    saved: 300,
-                },
-                RtkHit {
-                    shape: "c",
-                    filter: "grep",
-                    saved: 200,
-                },
-            ],
-        };
-        let line = format_rtk_log(&Some(stats)).unwrap();
-        assert_eq!(
-            line,
-            "[RTK] saved 1000B / 2000B (50.0%) via [grep,git-diff] hits=3"
-        );
-    }
-
-    #[test]
-    fn format_rtk_log_none_without_hits() {
-        assert!(format_rtk_log(&None).is_none());
-        assert!(format_rtk_log(&Some(RtkStats::default())).is_none());
     }
 
     #[test]

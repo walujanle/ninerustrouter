@@ -10,20 +10,59 @@
 //! combo. The check runs on the requested target before combo expansion, so a
 //! member reached directly still needs its own entry.
 //!
+//! Any key, restricted or not, may also carry an expiry and a usage limit. An
+//! expired key gets a 401 and a key over its limit a 429, both marked
+//! `x-should-retry: false` so SDK clients do not hammer a hard limit.
+//!
 //! The gate runs before any credential lookup: a denied request never touches a
-//! provider account.
+//! provider account. A failed database read answers 503, never "unrestricted".
 
-use axum::http::HeaderMap;
-use serde_json::Value;
+use std::collections::HashSet;
 
+use axum::Json;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use router_db::repos::api_keys::KeyRecord;
+use router_db::repos::key_limits;
+use router_db::time::Timestamp;
+use router_sse::services::auth::resolve_provider_id;
+use router_sse::services::model::ModelInfo;
+use serde_json::{Value, json};
+
+use super::v1::{json_err, resolve_model_info};
 use crate::state::AppState;
 
-/// A restricted key's resolved allow sets.
+/// What the presented key may do. The default is an unrestricted key.
+#[derive(Default)]
 pub struct KeyAccess {
-    pub key_name: String,
-    combo_names: std::collections::HashSet<String>,
-    models: std::collections::HashSet<String>,
-    providers: std::collections::HashSet<String>,
+    label: String,
+    allow: Option<AllowSets>,
+    denied: Option<LimitDenial>,
+}
+
+/// A restricted key's allow list, resolved to routing identities.
+#[derive(Default)]
+struct AllowSets {
+    combos: HashSet<String>,
+    /// `provider/model`, lower-cased.
+    models: HashSet<String>,
+    providers: HashSet<String>,
+}
+
+struct LimitDenial {
+    status: StatusCode,
+    kind: &'static str,
+    code: &'static str,
+    message: String,
+    retry_after: Option<i64>,
+}
+
+/// What a request wants to call, as routing resolved it.
+pub enum Target<'a> {
+    Combo,
+    Model(&'a ModelInfo),
+    /// Search and fetch, where the provider is the model.
+    Provider,
 }
 
 /// The client key, read from the same four places the dashboard guard reads:
@@ -53,206 +92,221 @@ pub fn extract_client_api_key(headers: &HeaderMap, query_key: Option<&str>) -> O
     query_key.filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// Load the access context for a request, or `None` when the request is
-/// unrestricted (no key, unknown key, or an unrestricted key).
-pub async fn key_access_for(state: &AppState, api_key: Option<&str>) -> Option<KeyAccess> {
-    let api_key = api_key.filter(|k| !k.is_empty())?;
-    let key = api_key.to_string();
-    let record = state
-        .read(move |conn| router_db::repos::api_keys::get_key_access_by_key(conn, &key))
-        .await
-        .ok()
-        .flatten()?;
-    let (id, name, access) = record;
-    if access.get("restricted") != Some(&Value::Bool(true)) {
-        return None;
-    }
-    let allow: Vec<String> = access
-        .get("allow")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
+/// The access record of the request's key. No key and an unknown key read as
+/// unrestricted: authentication happens elsewhere, this only decides what an
+/// identified key may call.
+#[allow(clippy::result_large_err)] // `Response` is the natural error here.
+pub async fn load(state: &AppState, api_key: Option<&str>) -> Result<KeyAccess, Response> {
+    let Some(key) = api_key.filter(|k| !k.is_empty()).map(str::to_string) else {
+        return Ok(KeyAccess::default());
+    };
+    let now = Timestamp::now();
+    let loaded = state
+        .read(move |conn| {
+            let Some(record) = router_db::repos::api_keys::get_key_record(conn, &key)? else {
+                return Ok(None);
+            };
+            let used = match record.limit {
+                Some(limit) => key_limits::period_usage(conn, &key, limit, now)?,
+                None => 0.0,
+            };
+            Ok(Some((record, used)))
         })
-        .unwrap_or_default();
-
-    let combos = state
-        .read(router_db::repos::combos::get_combos)
-        .await
-        .unwrap_or_default();
-    let combo_names: std::collections::HashSet<String> = combos
-        .iter()
-        .filter_map(|c| c.get("name").and_then(Value::as_str))
-        .map(|n| n.to_lowercase())
-        .collect();
-
-    let mut resolved_models = std::collections::HashSet::new();
-    let mut resolved_providers = std::collections::HashSet::new();
-    for entry in &allow {
-        let lowered = entry.to_lowercase();
-        if combo_names.contains(&lowered) {
-            continue;
+        .await;
+    let (record, used) = match loaded {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => return Ok(KeyAccess::default()),
+        Err(error) => {
+            tracing::error!(%error, "key access: read failed");
+            return Err(json_err(503, "API key settings unavailable"));
         }
-        let info = super::v1::resolve_model_info(state, entry).await;
-        if !info.provider.is_empty() && !info.model.is_empty() {
-            resolved_models.insert(format!(
-                "{}/{}",
-                info.provider.to_lowercase(),
-                info.model.to_lowercase()
-            ));
-        }
-        // A bare name is a provider-as-model target (search/fetch).
-        if !entry.contains('/') {
-            resolved_providers
-                .insert(router_sse::services::auth::resolve_provider_id(entry).to_lowercase());
-        }
-    }
-
-    Some(KeyAccess {
-        key_name: if name.is_empty() { id } else { name },
-        combo_names,
-        models: resolved_models,
-        providers: resolved_providers,
+    };
+    let denied = limit_denial(&record, used, now);
+    let allow = match &record.allow {
+        Some(entries) => Some(AllowSets::resolve(state, entries).await?),
+        None => None,
+    };
+    Ok(KeyAccess {
+        label: record.label,
+        allow,
+        denied,
     })
 }
 
-/// The 403 the client sees. It names only what the client itself sent.
-fn denied(requested: &str) -> axum::response::Response {
-    crate::routes::v1::json_err(
-        403,
-        &format!("This API key is not allowed to use model \"{requested}\""),
-    )
+/// [`load`], then [`KeyAccess::check`]. `None` means the request may proceed.
+pub async fn gate(
+    state: &AppState,
+    api_key: Option<&str>,
+    requested: &str,
+    target: Target<'_>,
+) -> Option<Response> {
+    match load(state, api_key).await {
+        Ok(access) => access.check(requested, target),
+        Err(response) => Some(response),
+    }
+}
+
+fn limit_denial(record: &KeyRecord, used: f64, now: Timestamp) -> Option<LimitDenial> {
+    let label = &record.label;
+    if key_limits::is_expired(record.expires_at.as_deref(), now) {
+        let at = record.expires_at.as_deref().unwrap_or_default();
+        return Some(LimitDenial {
+            status: StatusCode::UNAUTHORIZED,
+            kind: "authentication_error",
+            code: "key_expired",
+            message: format!("API key \"{label}\" expired at {at}."),
+            retry_after: None,
+        });
+    }
+    let limit = record.limit.filter(|limit| used >= limit.value)?;
+    let period = match limit.reset {
+        key_limits::LimitReset::Never => "total",
+        reset => reset.as_str(),
+    };
+    let resets_at = limit.reset.period(now).map(|(_, end)| end);
+    let next = match resets_at {
+        Some(at) => format!("Resets at {}.", router_db::time::to_iso(at)),
+        None => "Raise the limit in the dashboard to continue.".into(),
+    };
+    Some(LimitDenial {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        kind: "rate_limit_error",
+        code: "quota_exceeded",
+        message: format!(
+            "API key \"{label}\" reached its {period} limit of {} ({} used). {next}",
+            limit.unit.format(limit.value),
+            limit.unit.format(used),
+        ),
+        retry_after: resets_at.map(|at| (at.as_second() - now.as_second()).max(1)),
+    })
+}
+
+impl LimitDenial {
+    /// An OpenAI-compatible error body that Anthropic SDKs also parse.
+    fn response(&self) -> Response {
+        let body = json!({
+            "type": "error",
+            "error": { "type": self.kind, "code": self.code, "message": self.message },
+        });
+        let mut response = (self.status, Json(body)).into_response();
+        let headers = response.headers_mut();
+        headers.insert("x-should-retry", HeaderValue::from_static("false"));
+        if let Some(seconds) = self.retry_after {
+            headers.insert("retry-after", HeaderValue::from(seconds));
+        }
+        response
+    }
+}
+
+impl AllowSets {
+    #[allow(clippy::result_large_err)] // `Response` is the natural error here.
+    async fn resolve(state: &AppState, entries: &[String]) -> Result<Self, Response> {
+        let config = state.db.config_snapshot().await.map_err(|error| {
+            tracing::error!(%error, "key access: combo read failed");
+            json_err(503, "API key settings unavailable")
+        })?;
+        let combos: HashSet<String> = config
+            .combos
+            .iter()
+            .filter_map(|c| c.get("name").and_then(Value::as_str))
+            .map(str::to_lowercase)
+            .collect();
+        let mut sets = Self::default();
+        for entry in entries {
+            let name = entry.to_lowercase();
+            if combos.contains(&name) {
+                sets.combos.insert(name);
+                continue;
+            }
+            let info = resolve_model_info(state, entry).await;
+            if !info.provider.is_empty() && !info.model.is_empty() {
+                sets.models.insert(model_key(&info));
+            }
+            // A bare name can also be a provider used as a model.
+            if !entry.contains('/') {
+                sets.providers
+                    .insert(resolve_provider_id(entry).to_lowercase());
+            }
+        }
+        Ok(sets)
+    }
+
+    fn allows(&self, requested: &str, target: &Target<'_>) -> bool {
+        match target {
+            Target::Combo => self.combos.contains(&requested.to_lowercase()),
+            // A target that did not resolve cannot be verified, so it is denied.
+            Target::Model(info) => {
+                !info.provider.is_empty()
+                    && !info.model.is_empty()
+                    && self.models.contains(&model_key(info))
+            }
+            Target::Provider => self
+                .providers
+                .contains(&resolve_provider_id(requested).to_lowercase()),
+        }
+    }
+}
+
+fn model_key(info: &ModelInfo) -> String {
+    format!("{}/{}", info.provider, info.model).to_lowercase()
 }
 
 impl KeyAccess {
-    fn allows_combo(&self, requested: &str) -> bool {
-        self.combo_names.contains(&requested.to_lowercase())
-    }
-
-    fn allows_resolved(&self, provider: &str, model: &str) -> bool {
-        self.models.contains(&format!(
-            "{}/{}",
-            provider.to_lowercase(),
-            model.to_lowercase()
+    /// Run before combo expansion, on the target the client named.
+    pub fn check(&self, requested: &str, target: Target<'_>) -> Option<Response> {
+        if let Some(denied) = &self.denied {
+            tracing::warn!("AUTH | {}", denied.message);
+            return Some(denied.response());
+        }
+        let allow = self.allow.as_ref()?;
+        if !requested.is_empty() && allow.allows(requested, &target) {
+            return None;
+        }
+        tracing::warn!("AUTH | key \"{}\" denied \"{requested}\"", self.label);
+        // Names only what the client itself sent.
+        Some(json_err(
+            403,
+            &format!("This API key is not allowed to use model \"{requested}\""),
         ))
     }
 
-    fn allows_provider(&self, provider: &str) -> bool {
-        self.providers.contains(&provider.to_lowercase())
+    /// The `provider/model` pairs a restricted key may call directly, or `None`
+    /// for an unrestricted key.
+    pub fn into_allowed_models(self) -> Option<HashSet<String>> {
+        self.allow.map(|allow| allow.models)
     }
-}
 
-/// Gate for a target that may be a combo or a model (chat, systemone).
-///
-/// `combo_models` is routing's own combo resolution for `requested`, so a combo
-/// name that exists but has no members routes nowhere and is not a free pass.
-pub fn enforce(
-    access: Option<&KeyAccess>,
-    requested: &str,
-    resolved: &router_sse::services::model::ModelInfo,
-    is_combo: bool,
-) -> Option<axum::response::Response> {
-    let access = access?;
-    if requested.is_empty() {
-        return Some(denied(""));
-    }
-    let allowed = if is_combo {
-        access.allows_combo(requested)
-    } else {
-        !resolved.provider.is_empty() && access.allows_resolved(&resolved.provider, &resolved.model)
-    };
-    if allowed {
-        None
-    } else {
-        Some(denied(requested))
-    }
-}
-
-/// Gate for a target the handler resolved itself (embeddings).
-///
-/// A missing provider or model is denied: an unverifiable target is not an
-/// allowed one.
-pub fn enforce_resolved(
-    access: Option<&KeyAccess>,
-    requested: &str,
-    provider: &str,
-    model: &str,
-) -> Option<axum::response::Response> {
-    let access = access?;
-    let label = if requested.is_empty() {
-        format!("{provider}/{model}")
-    } else {
-        requested.to_string()
-    };
-    if provider.is_empty() || model.is_empty() {
-        return Some(denied(&label));
-    }
-    if access.allows_resolved(provider, model) {
-        None
-    } else {
-        Some(denied(&label))
-    }
-}
-
-/// Gate for search and fetch, where the provider IS the model.
-pub fn enforce_provider(
-    access: Option<&KeyAccess>,
-    requested: &str,
-    is_combo: bool,
-) -> Option<axum::response::Response> {
-    let access = access?;
-    if requested.is_empty() {
-        return Some(denied(""));
-    }
-    let allowed = if is_combo {
-        access.allows_combo(requested)
-    } else {
-        access.allows_provider(&router_sse::services::auth::resolve_provider_id(requested))
-    };
-    if allowed {
-        None
-    } else {
-        Some(denied(requested))
-    }
-}
-
-/// `/v1/models`: a restricted key sees only the combos and models it may call.
-pub fn filter_models_list(access: Option<&KeyAccess>, list: Vec<Value>) -> Vec<Value> {
-    let Some(access) = access else {
-        return list;
-    };
-    list.into_iter()
-        .filter(|entry| {
-            let Some(id) = entry.get("id").and_then(Value::as_str) else {
-                return false;
+    /// `/v1/models`: a restricted key sees only what it may call.
+    pub async fn filter_models(&self, state: &AppState, list: Vec<Value>) -> Vec<Value> {
+        let Some(allow) = &self.allow else {
+            return list;
+        };
+        let mut out = Vec::new();
+        for entry in list {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            let owner = entry.get("owned_by").and_then(Value::as_str);
+            let kind = entry.get("kind").and_then(Value::as_str);
+            let visible = if owner == Some("combo") {
+                allow.allows(id, &Target::Combo)
+            } else if matches!(kind, Some("webSearch" | "webFetch")) {
+                owner.is_some_and(|provider| allow.allows(provider, &Target::Provider))
+            } else {
+                // The list spells ids with aliases, so compare what they route to.
+                let info = resolve_model_info(state, id).await;
+                allow.allows(id, &Target::Model(&info))
             };
-            if entry.get("owned_by").and_then(Value::as_str) == Some("combo") {
-                return access.allows_combo(id);
+            if visible {
+                out.push(entry);
             }
-            if let Some(kind) = entry.get("kind").and_then(Value::as_str)
-                && matches!(kind, "webSearch" | "webFetch")
-            {
-                return entry
-                    .get("owned_by")
-                    .and_then(Value::as_str)
-                    .is_some_and(|p| access.allows_provider(p));
-            }
-            // A listed model entry is `alias/model`; compare on the resolved
-            // pair so an alias spelling matches its provider spelling.
-            let Some((provider, model)) = id.split_once('/') else {
-                return false;
-            };
-            access.allows_resolved(provider, model)
-        })
-        .collect()
+        }
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
+    use router_db::repos::key_limits::KeyLimit;
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -290,66 +344,82 @@ mod tests {
     }
 
     fn access(combos: &[&str], models: &[&str], providers: &[&str]) -> KeyAccess {
+        let lower = |list: &[&str]| list.iter().map(|s| s.to_lowercase()).collect();
         KeyAccess {
-            key_name: "k".into(),
-            combo_names: combos.iter().map(|s| s.to_lowercase()).collect(),
-            models: models.iter().map(|s| s.to_lowercase()).collect(),
-            providers: providers.iter().map(|s| s.to_lowercase()).collect(),
+            label: "k".into(),
+            allow: Some(AllowSets {
+                combos: lower(combos),
+                models: lower(models),
+                providers: lower(providers),
+            }),
+            denied: None,
+        }
+    }
+
+    fn info(provider: &str, model: &str) -> ModelInfo {
+        ModelInfo {
+            provider: provider.into(),
+            model: model.into(),
         }
     }
 
     #[test]
-    fn combo_and_model_matching_is_case_insensitive_and_exact() {
-        let a = access(&["Main"], &["cx/gpt-5.6-terra"], &[]);
-        assert!(a.allows_combo("MAIN"));
-        assert!(!a.allows_combo("main2"));
-        assert!(a.allows_resolved("CX", "GPT-5.6-TERRA"));
-        assert!(!a.allows_resolved("cx", "gpt-5.6-sol"));
-        // A raw string that only looks like a listed entry does not match a
-        // different resolved target.
-        assert!(!a.allows_resolved("openai", "MAIN"));
+    fn a_restricted_key_reaches_only_its_own_entries() {
+        let a = access(&["Main"], &["codex/gpt-5.6-terra"], &["codex"]);
+        assert!(a.check("MAIN", Target::Combo).is_none());
+        assert!(a.check("Other", Target::Combo).is_some());
+        let listed = info("Codex", "GPT-5.6-TERRA");
+        assert!(
+            a.check("cx/gpt-5.6-terra", Target::Model(&listed))
+                .is_none()
+        );
+        // The spelling is irrelevant: only the resolved target counts.
+        let elsewhere = info("openai", "MAIN");
+        assert!(a.check("MAIN", Target::Model(&elsewhere)).is_some());
+        assert!(a.check("cx", Target::Provider).is_none());
+        assert!(a.check("exa", Target::Provider).is_some());
     }
 
     #[test]
-    fn an_unrestricted_key_bypasses_every_gate() {
-        let info = router_sse::services::model::ModelInfo {
-            provider: "cx".into(),
-            model: "gpt-5.6-terra".into(),
-        };
-        assert!(enforce(None, "anything", &info, false).is_none());
-        assert!(enforce_resolved(None, "x", "p", "m").is_none());
-        assert!(enforce_provider(None, "brave", false).is_none());
-        let list = vec![serde_json::json!({"id": "cx/x"})];
-        assert_eq!(filter_models_list(None, list.clone()), list);
-    }
-
-    #[test]
-    fn a_missing_target_is_denied_for_a_restricted_key() {
+    fn an_unverifiable_target_is_denied_for_a_restricted_key() {
         let a = access(&[], &[], &[]);
-        let empty = router_sse::services::model::ModelInfo {
-            provider: String::new(),
-            model: String::new(),
-        };
-        assert!(enforce(Some(&a), "", &empty, false).is_some());
-        assert!(enforce_resolved(Some(&a), "", "", "").is_some());
-        assert!(enforce_provider(Some(&a), "", false).is_some());
+        assert!(a.check("", Target::Combo).is_some());
+        assert!(a.check("x", Target::Model(&info("", ""))).is_some());
+        assert!(a.check("", Target::Provider).is_some());
+        assert!(
+            KeyAccess::default()
+                .check("x", Target::Model(&info("p", "m")))
+                .is_none()
+        );
+    }
+
+    fn record(limit: Option<Value>, expires_at: Option<&str>) -> KeyRecord {
+        KeyRecord {
+            label: "ci".into(),
+            allow: None,
+            limit: limit.and_then(|l| KeyLimit::from_json(&l).unwrap()),
+            expires_at: expires_at.map(str::to_string),
+        }
     }
 
     #[test]
-    fn models_list_is_narrowed_to_the_allow_list() {
-        let a = access(&["Main"], &["cx/gpt-5.6-terra"], &["brave"]);
-        let list = vec![
-            serde_json::json!({"id": "Main", "owned_by": "combo"}),
-            serde_json::json!({"id": "Other", "owned_by": "combo"}),
-            serde_json::json!({"id": "cx/gpt-5.6-terra", "owned_by": "cx"}),
-            serde_json::json!({"id": "cx/gpt-5.6-sol", "owned_by": "cx"}),
-            serde_json::json!({"id": "brave", "owned_by": "brave", "kind": "webSearch"}),
-            serde_json::json!({"id": "exa", "owned_by": "exa", "kind": "webSearch"}),
-        ];
-        let ids: Vec<String> = filter_models_list(Some(&a), list)
-            .into_iter()
-            .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        assert_eq!(ids, vec!["Main", "cx/gpt-5.6-terra", "brave"]);
+    fn expiry_and_limits_deny_with_a_hard_stop() {
+        let now: Timestamp = "2026-12-23T12:00:00.000Z".parse().unwrap();
+        let expired = record(None, Some("2026-12-01T00:00:00.000Z"));
+        let denied = limit_denial(&expired, 0.0, now).unwrap();
+        assert_eq!(denied.status, 401);
+        assert_eq!(denied.response().headers()["x-should-retry"], "false");
+
+        let daily = json!({"type": "usd", "value": 5, "reset": "daily"});
+        let capped = record(Some(daily), Some("2027-01-01T00:00:00.000Z"));
+        assert!(limit_denial(&capped, 4.99, now).is_none());
+        let denied = limit_denial(&capped, 5.0, now).unwrap();
+        assert_eq!(denied.status, 429);
+        assert!(denied.message.contains("$5.00"), "{}", denied.message);
+        assert!(denied.response().headers().contains_key("retry-after"));
+
+        let total = json!({"type": "tokens", "value": 10, "reset": "never"});
+        let denied = limit_denial(&record(Some(total), None), 10.0, now).unwrap();
+        assert!(denied.retry_after.is_none());
     }
 }

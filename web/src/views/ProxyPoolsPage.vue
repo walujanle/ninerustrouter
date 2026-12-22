@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CardSkeleton from "@/components/ui/CardSkeleton.vue";
-import ConfirmModal from "@/components/ui/ConfirmModal.vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
@@ -9,11 +8,19 @@ import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { useNotificationStore } from "@/stores/notification";
+import { del, get, post, put } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
+import { confirmAction } from "@/utils/confirm";
 import {
 	filterProxyPools,
 	getVisibleProxyPoolSelection,
 	updateProxyPoolSelection,
 } from "@/utils/proxyPoolSelection";
+import RelayDeployModal from "./proxy-pools/RelayDeployModal.vue";
+import { RELAYS, type Relay } from "./proxy-pools/relays";
+
+const HEALTH_CHECK_CONCURRENCY = 10;
+const PROXY_TEST_TIMEOUT_MS = 60_000;
 
 interface ProxyPool {
 	id: string | number;
@@ -37,12 +44,6 @@ interface ProxyPoolForm {
 	strictProxy: boolean;
 }
 
-interface ConfirmState {
-	title: string;
-	message: string;
-	onConfirm: () => void | Promise<void>;
-}
-
 function getStatusVariant(status?: string): "success" | "error" | "default" {
 	if (status === "active") return "success";
 	if (status === "error") return "error";
@@ -53,7 +54,7 @@ function formatDateTime(value?: string | null): string {
 	if (!value) return "Never";
 	const date = new Date(value);
 	if (Number.isNaN(date.getTime())) return "Never";
-	return date.toLocaleString("en-US");
+	return date.toLocaleString();
 }
 
 function normalizeFormData(data: Partial<ProxyPool> = {}): ProxyPoolForm {
@@ -70,25 +71,13 @@ const proxyPools = ref<ProxyPool[]>([]);
 const loading = ref(true);
 const showFormModal = ref(false);
 const showBatchImportModal = ref(false);
-const showVercelModal = ref(false);
-const showCloudflareModal = ref(false);
-const showDenoModal = ref(false);
-const showNetlifyModal = ref(false);
+const deployingRelay = ref<Relay | null>(null);
 const showRelayMenu = ref(false);
 const editingProxyPool = ref<ProxyPool | null>(null);
 const formData = ref<ProxyPoolForm>(normalizeFormData());
 const batchImportText = ref("");
-const vercelForm = ref({ vercelToken: "", projectName: "vercel-relay" });
-const cloudflareForm = ref({
-	accountId: "",
-	apiToken: "",
-	projectName: "cloudflare-relay",
-});
-const denoForm = ref({ denoToken: "", orgDomain: "", projectName: "" });
-const netlifyForm = ref({ netlifyToken: "", projectName: "" });
 const saving = ref(false);
 const importing = ref(false);
-const deploying = ref(false);
 const testingId = ref<string | number | null>(null);
 const selectedIds = ref<Array<string | number>>([]);
 const statusFilter = ref<"all" | "enabled" | "disabled">("all");
@@ -96,7 +85,6 @@ const selectionAnchor = ref<string | number | null>(null);
 const healthChecking = ref(false);
 const healthProgress = ref({ current: 0, total: 0 });
 const bulkBusy = ref(false);
-const confirmState = ref<ConfirmState | null>(null);
 const relayMenuRef = ref<HTMLElement | null>(null);
 const notify = useNotificationStore();
 
@@ -116,19 +104,13 @@ onBeforeUnmount(() => {
 });
 
 async function fetchProxyPools() {
-	try {
-		const res = await fetch("/api/proxy-pools?includeUsage=true", {
-			cache: "no-store",
-		});
-		const data = await res.json();
-		if (res.ok) {
-			proxyPools.value = data.proxyPools || [];
-		}
-	} catch (error) {
-		console.log("Error fetching proxy pools:", error);
-	} finally {
-		loading.value = false;
-	}
+	await attempt("Could not load the proxy pools.", async () => {
+		const data = (await get("/api/proxy-pools?includeUsage=true", { cache: "no-store" })) as {
+			proxyPools?: ProxyPool[];
+		};
+		proxyPools.value = data.proxyPools || [];
+	});
+	loading.value = false;
 }
 
 onMounted(() => {
@@ -168,115 +150,87 @@ async function handleSave() {
 	if (!payload.name || !payload.proxyUrl) return;
 
 	saving.value = true;
-	// Capture before closeFormModal() resets it, so the toast reports the right verb.
-	const isEdit = !!editingProxyPool.value;
-	try {
-		const res = await fetch(
-			isEdit
-				? `/api/proxy-pools/${editingProxyPool.value?.id}`
-				: "/api/proxy-pools",
-			{
-				method: isEdit ? "PUT" : "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(payload),
-			},
-		);
-
-		if (res.ok) {
-			await fetchProxyPools();
-			closeFormModal();
-			notify.success(isEdit ? "Proxy pool updated" : "Proxy pool created");
-		} else {
-			const data = await res.json();
-			notify.error(data.error || "Failed to save proxy pool");
-		}
-	} catch (error) {
-		console.log("Error saving proxy pool:", error);
-	} finally {
-		saving.value = false;
-	}
+	const id = editingProxyPool.value?.id;
+	const saved = await attempt("Could not save the proxy pool.", () =>
+		id ? put(`/api/proxy-pools/${id}`, payload) : post("/api/proxy-pools", payload),
+	);
+	saving.value = false;
+	if (!saved) return;
+	closeFormModal();
+	await fetchProxyPools();
+	notify.success(id ? "Proxy pool updated." : "Proxy pool created.");
 }
 
-function handleDelete(proxyPool: ProxyPool) {
-	confirmState.value = {
-		title: "Delete Proxy Pool",
-		message: `Delete proxy pool "${proxyPool.name}"?`,
-		onConfirm: async () => {
-			confirmState.value = null;
-			try {
-				const res = await fetch(`/api/proxy-pools/${proxyPool.id}`, {
-					method: "DELETE",
-				});
-				if (res.ok) {
-					proxyPools.value = proxyPools.value.filter(
-						(item) => item.id !== proxyPool.id,
-					);
-					notify.success("Proxy pool deleted");
-					return;
-				}
+function boundCount(error: unknown): number | null {
+	const { status, data } = error as { status?: number; data?: { boundConnectionCount?: number } };
+	return status === 409 ? data?.boundConnectionCount || 1 : null;
+}
 
-				const data = await res.json();
-				if (res.status === 409) {
-					notify.warning(
-						`Cannot delete: ${data.boundConnectionCount || 0} connection(s) are still using this pool.`,
-					);
-				} else {
-					notify.error(data.error || "Failed to delete proxy pool");
-				}
-			} catch (error) {
-				console.log("Error deleting proxy pool:", error);
-				notify.error("Failed to delete proxy pool");
-			}
-		},
-	};
+async function handleDelete(proxyPool: ProxyPool) {
+	const confirmed = await confirmAction({
+		title: "Delete proxy pool",
+		message: `Delete proxy pool "${proxyPool.name}"?`,
+		confirmText: "Delete",
+	});
+	if (!confirmed) return;
+	try {
+		await del(`/api/proxy-pools/${proxyPool.id}`);
+		proxyPools.value = proxyPools.value.filter((item) => item.id !== proxyPool.id);
+		notify.success("Proxy pool deleted.");
+	} catch (error) {
+		const bound = boundCount(error);
+		if (bound) notify.warning(`${bound} ${bound === 1 ? "connection still uses" : "connections still use"} this pool.`);
+		else notify.error(`Could not delete the proxy pool. ${(error as Error).message}`);
+	}
 }
 
 async function handleTest(proxyPoolId: string | number) {
 	testingId.value = proxyPoolId;
-	try {
-		const res = await fetch(`/api/proxy-pools/${proxyPoolId}/test`, {
-			method: "POST",
-		});
-		const data = await res.json();
-
-		if (!res.ok) {
-			notify.error(data.error || "Failed to test proxy");
-			return;
-		}
-
-		await fetchProxyPools();
-		notify.success(data.ok ? "Proxy test passed" : "Proxy test failed");
-	} catch (error) {
-		console.log("Error testing proxy pool:", error);
-		notify.error("Failed to test proxy");
-	} finally {
-		testingId.value = null;
-	}
+	await attempt("Could not test the proxy.", async () => {
+		const result = (await post(`/api/proxy-pools/${proxyPoolId}/test`, {}, { timeoutMs: PROXY_TEST_TIMEOUT_MS })) as {
+			ok?: boolean;
+			error?: string;
+		};
+		if (result.ok) notify.success("The proxy works.");
+		else notify.error(`The proxy did not respond. ${result.error ?? ""}`.trim());
+	});
+	testingId.value = null;
+	await fetchProxyPools();
 }
 
 async function handleToggleActive(pool: ProxyPool) {
-	const next = !pool.isActive;
-	proxyPools.value = proxyPools.value.map((p) =>
-		p.id === pool.id ? { ...p, isActive: next } : p,
+	const isActive = !pool.isActive;
+	const saved = await attempt("Could not update the proxy pool.", () =>
+		put(`/api/proxy-pools/${pool.id}`, { isActive }),
 	);
-	try {
-		const res = await fetch(`/api/proxy-pools/${pool.id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ isActive: next }),
-		});
-		if (!res.ok) {
-			proxyPools.value = proxyPools.value.map((p) =>
-				p.id === pool.id ? { ...p, isActive: pool.isActive } : p,
-			);
-			notify.error("Failed to update active state");
+	if (saved)
+		proxyPools.value = proxyPools.value.map((p) => (p.id === pool.id ? { ...p, isActive } : p));
+}
+
+/** Send one change per pool. Returns the pools that failed, with their errors. */
+async function changeEach(ids: Array<string | number>, change: (id: string | number) => Promise<unknown>) {
+	bulkBusy.value = true;
+	const failures: unknown[] = [];
+	for (const id of ids) {
+		try {
+			await change(id);
+		} catch (error) {
+			failures.push(error);
 		}
-	} catch (error) {
-		console.log("Error toggling active:", error);
-		proxyPools.value = proxyPools.value.map((p) =>
-			p.id === pool.id ? { ...p, isActive: pool.isActive } : p,
-		);
 	}
+	await fetchProxyPools();
+	bulkBusy.value = false;
+	return failures;
+}
+
+function reportEach(verb: string, total: number, failures: unknown[]) {
+	const bound = failures.filter((error) => boundCount(error)).length;
+	const failed = failures.length - bound;
+	const parts = [`${verb} ${total - failures.length} of ${total} proxy pools.`];
+	if (bound) parts.push(`${bound} still in use.`);
+	if (failed) parts.push(`${failed} failed.`);
+	if (failures.length) notify.warning(parts.join(" "));
+	else notify.success(parts.join(" "));
 }
 
 const visiblePools = computed(() =>
@@ -322,75 +276,25 @@ function setStatusFilter(next: "all" | "enabled" | "disabled") {
 	clearSelection();
 }
 
-async function bulkSetActive(isActive: boolean) {
-	const targets =
-		selectedVisibleIds.value.length > 0
-			? selectedVisibleIds.value
-			: visiblePools.value.map((p) => p.id);
-	if (targets.length === 0) return;
-	bulkBusy.value = true;
-	try {
-		let ok = 0;
-		let failed = 0;
-		for (const id of targets) {
-			try {
-				const res = await fetch(`/api/proxy-pools/${id}`, {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ isActive }),
-				});
-				if (res.ok) ok += 1;
-				else failed += 1;
-			} catch {
-				failed += 1;
-			}
-		}
-		await fetchProxyPools();
-		notify.success(
-			`${isActive ? "Activated" : "Deactivated"} ${ok}${failed ? `, failed ${failed}` : ""}`,
-		);
-	} finally {
-		bulkBusy.value = false;
-	}
+async function bulkSetActive(isActive: boolean, ids = selectedVisibleIds.value) {
+	if (ids.length === 0) return;
+	const failures = await changeEach(ids, (id) => put(`/api/proxy-pools/${id}`, { isActive }));
+	reportEach(isActive ? "Enabled" : "Disabled", ids.length, failures);
 }
 
-function bulkDelete() {
+async function bulkDelete() {
 	if (selectedVisibleIds.value.length === 0) return;
-	confirmState.value = {
-		title: "Delete Proxy Pools",
-		message: `Delete ${selectedVisibleIds.value.length} proxy pool(s)?`,
-		onConfirm: async () => {
-			// Resolve against the visible rows at confirm time: a status change or
-			// delete can land while the dialog is open.
-			const targets = getVisibleProxyPoolSelection(visiblePools.value, selectedIds.value);
-			confirmState.value = null;
-			bulkBusy.value = true;
-			try {
-				let ok = 0;
-				let blocked = 0;
-				let failed = 0;
-				for (const id of targets) {
-					try {
-						const res = await fetch(`/api/proxy-pools/${id}`, {
-							method: "DELETE",
-						});
-						if (res.ok) ok += 1;
-						else if (res.status === 409) blocked += 1;
-						else failed += 1;
-					} catch {
-						failed += 1;
-					}
-				}
-				await fetchProxyPools();
-				clearSelection();
-				notify.success(
-					`Deleted ${ok}${blocked ? `, ${blocked} bound` : ""}${failed ? `, ${failed} failed` : ""}`,
-				);
-			} finally {
-				bulkBusy.value = false;
-			}
-		},
-	};
+	const confirmed = await confirmAction({
+		title: "Delete proxy pools",
+		message: `Delete ${selectedVisibleIds.value.length} proxy pools?`,
+		confirmText: "Delete",
+	});
+	if (!confirmed) return;
+	// Read again after the dialog: the list can change while it is open.
+	const ids = getVisibleProxyPoolSelection(visiblePools.value, selectedIds.value);
+	const failures = await changeEach(ids, (id) => del(`/api/proxy-pools/${id}`));
+	clearSelection();
+	reportEach("Deleted", ids.length, failures);
 }
 
 async function handleHealthCheck() {
@@ -404,7 +308,6 @@ async function handleHealthCheck() {
 	let alive = 0;
 	const deadIds: Array<string | number> = [];
 	let done = 0;
-	const CONCURRENCY = 10;
 	const queue = [...targets];
 
 	const worker = async () => {
@@ -412,11 +315,8 @@ async function handleHealthCheck() {
 			const pool = queue.shift();
 			if (!pool) break;
 			try {
-				const res = await fetch(`/api/proxy-pools/${pool.id}/test`, {
-					method: "POST",
-				});
-				const data = await res.json();
-				if (res.ok && data.ok) alive += 1;
+				const result = (await post(`/api/proxy-pools/${pool.id}/test`, {}, { timeoutMs: PROXY_TEST_TIMEOUT_MS })) as { ok?: boolean };
+				if (result.ok) alive += 1;
 				else deadIds.push(pool.id);
 			} catch {
 				deadIds.push(pool.id);
@@ -428,39 +328,22 @@ async function handleHealthCheck() {
 	};
 
 	await Promise.all(
-		Array.from({ length: Math.min(CONCURRENCY, targets.length) }, worker),
+		Array.from({ length: Math.min(HEALTH_CHECK_CONCURRENCY, targets.length) }, worker),
 	);
 	await fetchProxyPools();
 	healthChecking.value = false;
 	healthProgress.value = { current: 0, total: 0 };
 
-	if (deadIds.length > 0) {
-		confirmState.value = {
-			title: "Disable Dead Proxies",
-			message: `Alive: ${alive}, Dead: ${deadIds.length}.\n\nDisable ${deadIds.length} dead proxies?`,
-			onConfirm: async () => {
-				confirmState.value = null;
-				bulkBusy.value = true;
-				try {
-					for (const id of deadIds) {
-						try {
-							await fetch(`/api/proxy-pools/${id}`, {
-								method: "PUT",
-								headers: { "Content-Type": "application/json" },
-								body: JSON.stringify({ isActive: false }),
-							});
-						} catch {}
-					}
-					await fetchProxyPools();
-					notify.success(`Disabled ${deadIds.length} dead proxies`);
-				} finally {
-					bulkBusy.value = false;
-				}
-			},
-		};
-	} else {
-		notify.success(`Health check done. Alive: ${alive}, Dead: ${deadIds.length}`);
+	if (deadIds.length === 0) {
+		notify.success(`All ${alive} proxies responded.`);
+		return;
 	}
+	const confirmed = await confirmAction({
+		title: "Disable proxies",
+		message: `${alive} responded and ${deadIds.length} did not. Disable the ${deadIds.length} that did not?`,
+		confirmText: "Disable",
+	});
+	if (confirmed) await bulkSetActive(false, deadIds);
 }
 
 // Cleanup selectedIds when pools change
@@ -480,149 +363,14 @@ function closeBatchImportModal() {
 	showBatchImportModal.value = false;
 }
 
-function openVercelModal() {
-	vercelForm.value = { vercelToken: "", projectName: "vercel-relay" };
-	showVercelModal.value = true;
+function openRelay(relay: Relay) {
+	showRelayMenu.value = false;
+	deployingRelay.value = relay;
 }
 
-function closeVercelModal() {
-	if (deploying.value) return;
-	showVercelModal.value = false;
-}
-
-function openCloudflareModal() {
-	cloudflareForm.value = {
-		accountId: "",
-		apiToken: "",
-		projectName: "cloudflare-relay",
-	};
-	showCloudflareModal.value = true;
-}
-
-function closeCloudflareModal() {
-	if (deploying.value) return;
-	showCloudflareModal.value = false;
-}
-
-function openDenoModal() {
-	denoForm.value = { denoToken: "", orgDomain: "", projectName: "" };
-	showDenoModal.value = true;
-}
-
-function closeDenoModal() {
-	if (deploying.value) return;
-	showDenoModal.value = false;
-}
-
-function openNetlifyModal() {
-	netlifyForm.value = { netlifyToken: "", projectName: "" };
-	showNetlifyModal.value = true;
-}
-
-function closeNetlifyModal() {
-	if (deploying.value) return;
-	showNetlifyModal.value = false;
-}
-
-async function handleVercelDeploy() {
-	if (!vercelForm.value.vercelToken.trim()) return;
-	deploying.value = true;
-	try {
-		const res = await fetch("/api/proxy-pools/vercel-deploy", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(vercelForm.value),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			await fetchProxyPools();
-			closeVercelModal();
-			notify.success(`Deployed: ${data.deployUrl}`);
-		} else {
-			notify.error(data.error || "Deploy failed");
-		}
-	} catch (error) {
-		console.log("Error deploying Vercel relay:", error);
-		notify.error("Deploy failed");
-	} finally {
-		deploying.value = false;
-	}
-}
-
-async function handleCloudflareDeploy() {
-	if (!cloudflareForm.value.accountId.trim() || !cloudflareForm.value.apiToken.trim())
-		return;
-	deploying.value = true;
-	try {
-		const res = await fetch("/api/proxy-pools/cloudflare-deploy", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(cloudflareForm.value),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			await fetchProxyPools();
-			closeCloudflareModal();
-			notify.success(`Deployed: ${data.deployUrl}`);
-		} else {
-			notify.error(data.error || "Deploy failed");
-		}
-	} catch (error) {
-		console.log("Error deploying Cloudflare relay:", error);
-		notify.error("Deploy failed");
-	} finally {
-		deploying.value = false;
-	}
-}
-
-async function handleDenoDeploy() {
-	if (!denoForm.value.denoToken.trim()) return;
-	deploying.value = true;
-	try {
-		const res = await fetch("/api/proxy-pools/deno-deploy", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(denoForm.value),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			await fetchProxyPools();
-			closeDenoModal();
-			notify.success(`Deployed: ${data.deployUrl}`);
-		} else {
-			notify.error(data.error || "Deploy failed");
-		}
-	} catch (error) {
-		console.log("Error deploying Deno relay:", error);
-		notify.error("Deploy failed");
-	} finally {
-		deploying.value = false;
-	}
-}
-
-async function handleNetlifyDeploy() {
-	if (!netlifyForm.value.netlifyToken.trim()) return;
-	deploying.value = true;
-	try {
-		const res = await fetch("/api/proxy-pools/netlify-deploy", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(netlifyForm.value),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			await fetchProxyPools();
-			closeNetlifyModal();
-			notify.success(`Deployed: ${data.deployUrl}`);
-		} else {
-			notify.error(data.error || "Deploy failed");
-		}
-	} catch (error) {
-		console.log("Error deploying Netlify relay:", error);
-		notify.error("Deploy failed");
-	} finally {
-		deploying.value = false;
-	}
+function handleRelayDeployed() {
+	deployingRelay.value = null;
+	void fetchProxyPools();
 }
 
 function parseProxyLine(line: string): { proxyUrl: string; name: string } | null {
@@ -665,7 +413,7 @@ async function handleBatchImport() {
 		.filter(Boolean);
 
 	if (lines.length === 0) {
-		notify.warning("Please paste at least one proxy line.");
+		notify.warning("Paste at least one proxy.");
 		return;
 	}
 
@@ -691,7 +439,7 @@ async function handleBatchImport() {
 	});
 
 	if (invalidLines.length > 0) {
-		notify.error(`Invalid proxy format:\n${invalidLines.join("\n")}`);
+		notify.error(`These lines are not valid:\n${invalidLines.join("\n")}`);
 		return;
 	}
 
@@ -715,33 +463,25 @@ async function handleBatchImport() {
 				continue;
 			}
 
-			const res = await fetch("/api/proxy-pools", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
+			try {
+				await post("/api/proxy-pools", {
 					name: entry.name,
 					proxyUrl: entry.proxyUrl,
 					noProxy: "",
 					isActive: true,
-				}),
-			});
-
-			if (res.ok) {
+				});
 				created += 1;
 				existingKeys.add(dedupeKey);
-			} else {
+			} catch {
 				failed += 1;
 			}
 		}
 
 		await fetchProxyPools();
 		showBatchImportModal.value = false;
-		notify.success(
-			`Batch import completed: Created ${created}, Skipped ${skipped}, Failed ${failed}`,
-		);
-	} catch (error) {
-		console.log("Error batch importing proxies:", error);
-		notify.error("Batch import failed");
+		const summary = `Added ${created}, skipped ${skipped} already listed, ${failed} failed.`;
+		if (failed) notify.warning(summary);
+		else notify.success(summary);
 	} finally {
 		importing.value = false;
 	}
@@ -751,9 +491,6 @@ const activeCount = computed(
 	() => proxyPools.value.filter((pool) => pool.isActive === true).length,
 );
 
-function handleConfirm() {
-	confirmState.value?.onConfirm();
-}
 </script>
 
 <template>
@@ -769,17 +506,14 @@ function handleConfirm() {
     v-else
     class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-1 sm:gap-6 sm:px-0"
   >
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div class="min-w-0">
-        <h1 class="text-xl font-semibold sm:text-2xl">Proxy Pools</h1>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2 sm:flex sm:items-center">
+    <div class="flex justify-end">
+      <div class="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:items-center">
         <div ref="relayMenuRef" class="relative">
           <Button
             size="sm"
             variant="secondary"
             icon="rocket_launch"
+            :aria-expanded="showRelayMenu"
             @click="showRelayMenu = !showRelayMenu"
           >
             Deploy Relay
@@ -791,36 +525,14 @@ function handleConfirm() {
             class="absolute left-0 top-full z-50 mt-1 w-48 rounded-xl border border-black/10 bg-white p-1 shadow-xl dark:border-white/10 dark:bg-zinc-900 sm:left-auto sm:right-0"
           >
             <button
+              v-for="relay in RELAYS"
+              :key="relay.id"
               type="button"
               class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-              @click="openCloudflareModal(); showRelayMenu = false"
+              @click="openRelay(relay)"
             >
-              <AppIcon name="cloud" class="text-[20px] text-orange-500" />
-              Cloudflare Relay
-            </button>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-              @click="openVercelModal(); showRelayMenu = false"
-            >
-              <AppIcon name="cloud_upload" class="text-[20px] text-blue-500" />
-              Vercel Relay
-            </button>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-              @click="openDenoModal(); showRelayMenu = false"
-            >
-              <AppIcon name="terminal" class="text-[20px] text-green-500" />
-              Deno Relay
-            </button>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-              @click="openNetlifyModal(); showRelayMenu = false"
-            >
-              <AppIcon name="dns" class="text-[20px] text-teal-500" />
-              Netlify Relay
+              <AppIcon :name="relay.icon" :class="['text-[20px]', relay.iconClass]" />
+              {{ relay.name }}
             </button>
           </div>
         </div>
@@ -840,7 +552,7 @@ function handleConfirm() {
             id="proxy-pool-status-filter"
             :value="statusFilter"
             :disabled="bulkBusy || healthChecking"
-            class="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-text-main"
+            class="rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text-main"
             @change="setStatusFilter(($event.target as HTMLSelectElement).value as 'all' | 'enabled' | 'disabled')"
           >
             <option value="all">All</option>
@@ -946,7 +658,7 @@ function handleConfirm() {
               :aria-label="`Select ${pool.name}`"
               :disabled="bulkBusy || healthChecking"
               class="mt-1 size-4 shrink-0 rounded border-black/20 dark:border-white/20"
-              @change="toggleSelect(pool.id, ($event.target as HTMLInputElement).checked, ($event as MouseEvent).shiftKey === true)"
+              @click="toggleSelect(pool.id, ($event.target as HTMLInputElement).checked, $event.shiftKey)"
             />
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2 flex-wrap">
@@ -957,10 +669,7 @@ function handleConfirm() {
                 <Badge :variant="pool.isActive ? 'success' : 'default'" size="sm">
                   {{ pool.isActive ? "active" : "inactive" }}
                 </Badge>
-                <Badge v-if="pool.type === 'vercel'" variant="default" size="sm">vercel relay</Badge>
-                <Badge v-if="pool.type === 'cloudflare'" variant="default" size="sm">cloudflare relay</Badge>
-                <Badge v-if="pool.type === 'deno'" variant="default" size="sm">deno relay</Badge>
-                <Badge v-if="pool.type === 'netlify'" variant="default" size="sm">netlify relay</Badge>
+                <Badge v-if="RELAYS.some((relay) => relay.id === pool.type)" variant="default" size="sm">{{ pool.type }} relay</Badge>
                 <Badge variant="default" size="sm">
                   {{ pool.boundConnectionCount || 0 }} bound
                 </Badge>
@@ -977,7 +686,7 @@ function handleConfirm() {
           </div>
 
           <div class="flex items-center justify-end gap-1">
-            <Toggle aria-label="Active proxy pool"
+            <Toggle :aria-label="`Use ${pool.name}`"
               size="sm"
               :model-value="pool.isActive === true"
               :title="pool.isActive ? 'Disable' : 'Enable'"
@@ -986,6 +695,7 @@ function handleConfirm() {
             <button
               type="button"
               class="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+              :aria-label="`Test ${pool.name}`"
               title="Test proxy"
               :disabled="testingId === pool.id"
               @click="handleTest(pool.id)"
@@ -999,6 +709,7 @@ function handleConfirm() {
             <button
               type="button"
               class="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+              :aria-label="`Edit ${pool.name}`"
               title="Edit"
               @click="openEditModal(pool)"
             >
@@ -1007,6 +718,7 @@ function handleConfirm() {
             <button
               type="button"
               class="p-2 rounded hover:bg-red-500/10 text-red-500"
+              :aria-label="`Delete ${pool.name}`"
               title="Delete"
               @click="handleDelete(pool)"
             >
@@ -1049,221 +761,13 @@ function handleConfirm() {
       </div>
     </Modal>
 
-    <Modal :is-open="showVercelModal" title="Deploy Vercel Relay" @close="closeVercelModal">
-      <div class="flex flex-col gap-4">
-        <div class="rounded-lg bg-blue-500/5 border border-blue-500/10 p-3 flex flex-col gap-1.5">
-          <p class="text-sm text-text-main font-medium">What is Vercel Relay?</p>
-          <p class="text-xs text-text-muted">
-            Deploys an edge relay function to Vercel. All AI provider requests will be forwarded through Vercel&apos;s edge network, masking your real IP from providers.
-          </p>
-          <ul class="text-xs text-text-muted list-disc pl-4 space-y-0.5">
-            <li>Your IP is replaced by Vercel&apos;s dynamic edge IPs (hundreds of IPs across 20+ global regions)</li>
-            <li>Vercel serves millions of apps — providers can&apos;t block Vercel IPs without affecting legitimate traffic</li>
-            <li>Free tier: 100GB bandwidth/month, 500K edge invocations</li>
-            <li>Deploy multiple relays on different accounts for more IP diversity</li>
-          </ul>
-        </div>
-        <Input
-          v-model="vercelForm.vercelToken"
-          label="Vercel API Token"
-          placeholder="your-vercel-api-token"
-          type="password"
-        >
-          <template #hint>
-            Token is used once for deployment and not stored. <a href="https://vercel.com/account/tokens" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Get token →</a>
-          </template>
-        </Input>
-        <Input
-          v-model="vercelForm.projectName"
-          label="Project Name"
-          placeholder="my-relay"
-          hint="Unique name for your Vercel project. Leave empty for auto-generated name."
-        />
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button
-            full-width
-            :disabled="!vercelForm.vercelToken.trim() || deploying"
-            @click="handleVercelDeploy"
-          >
-            {{ deploying ? "Deploying... (may take ~1 min)" : "Deploy" }}
-          </Button>
-          <Button full-width variant="ghost" :disabled="deploying" @click="closeVercelModal">
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </Modal>
-
-    <Modal
-      :is-open="showCloudflareModal"
-      title="Deploy Cloudflare Relay"
-      @close="closeCloudflareModal"
-    >
-      <div class="flex flex-col gap-4">
-        <div class="rounded-lg bg-orange-500/5 border border-orange-500/10 p-3 flex flex-col gap-1.5">
-          <p class="text-sm text-text-main font-medium">What is Cloudflare Relay?</p>
-          <p class="text-xs text-text-muted">
-            Deploys a Cloudflare Worker as a proxy relay. All AI provider requests will be forwarded through Cloudflare&apos;s global edge network.
-          </p>
-          <ul class="text-xs text-text-muted list-disc pl-4 space-y-0.5">
-            <li>High performance global routing and IP masking via Cloudflare Workers</li>
-            <li>Free tier: 100,000 requests per day</li>
-            <li>Requires Cloudflare Account ID and a Workers API Token (Edit Workers permission)</li>
-          </ul>
-          <div class="mt-2 pt-2 border-t border-orange-500/10 text-xs text-text-muted">
-            <p class="font-medium text-text-main mb-1">How to generate your API Token:</p>
-            <ol class="list-decimal pl-4 space-y-0.5">
-              <li>Go to <b>My Profile</b> → <b>API Tokens</b> → <b>Create Token</b></li>
-              <li>Scroll down to <b>Custom Token</b> and click <b>Get started</b></li>
-              <li>Under <b>Permissions</b>: Account | Workers Scripts | Edit</li>
-              <li>Under <b>Account Resources</b>: Include | Account | <i>Your Account Name</i></li>
-              <li>Click <b>Continue to summary</b> → <b>Create Token</b></li>
-            </ol>
-          </div>
-        </div>
-        <Input
-          v-model="cloudflareForm.accountId"
-          label="Account ID"
-          placeholder="your-cloudflare-account-id"
-          hint="Found on the right side of the Cloudflare dashboard overview page."
-        />
-        <Input
-          v-model="cloudflareForm.apiToken"
-          label="API Token"
-          placeholder="your-cloudflare-api-token"
-          type="password"
-        >
-          <template #hint>
-            Requires "Workers Scripts: Edit" permission. <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Get token →</a>
-          </template>
-        </Input>
-        <Input
-          v-model="cloudflareForm.projectName"
-          label="Worker Name"
-          placeholder="my-relay"
-          hint="Unique name for your Cloudflare Worker. Leave empty for auto-generated name."
-        />
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button
-            full-width
-            :disabled="!cloudflareForm.accountId.trim() || !cloudflareForm.apiToken.trim() || deploying"
-            @click="handleCloudflareDeploy"
-          >
-            {{ deploying ? "Deploying..." : "Deploy Worker" }}
-          </Button>
-          <Button full-width variant="ghost" :disabled="deploying" @click="closeCloudflareModal">
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </Modal>
-
-    <Modal :is-open="showDenoModal" title="Deploy Deno Relay" @close="closeDenoModal">
-      <div class="flex flex-col gap-4">
-        <div class="rounded-lg bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 p-3 flex flex-col gap-1.5">
-          <p class="text-sm text-text-main font-medium">What is Deno Relay?</p>
-          <p class="text-xs text-text-muted">
-            Deploys a relay worker to Deno Deploy&apos;s global edge network. All AI provider requests are forwarded through Deno&apos;s edge, masking your real IP.
-          </p>
-          <ul class="text-xs text-text-muted list-disc pl-4 space-y-0.5">
-            <li>Deno Deploy v2 runs on a high-performance global edge network</li>
-            <li>Free tier: 1M requests & 100GiB outbound traffic per month</li>
-            <li>No per-request CPU time limits (unlike Vercel/Cloudflare)</li>
-            <li>Support up to 20 active apps & 50 custom domains</li>
-            <li>Deploy multiple relays for maximum IP diversity</li>
-          </ul>
-          <div class="mt-2 pt-2 border-t border-black/10 dark:border-white/10 text-xs text-text-muted">
-            <p class="font-medium text-text-main mb-1">How to generate API token:</p>
-            <ol class="list-decimal pl-4 space-y-0.5">
-              <li>Go to <b>console.deno.com</b></li>
-              <li>Select your <b>Organization</b> → <b>Settings</b> → <b>Organization Tokens</b></li>
-              <li>Create a <b>Organization Token</b> (prefix <b>ddo_</b>)</li>
-            </ol>
-          </div>
-        </div>
-        <Input
-          v-model="denoForm.denoToken"
-          label="Deno Deploy API Token"
-          placeholder="ddo_xxxxxxxxxxxxxxxx"
-          type="password"
-          hint="Token is used once for deployment, not stored. Found in Organization Settings."
-        />
-        <Input
-          v-model="denoForm.orgDomain"
-          label="Organization Domain"
-          placeholder="your-org.deno.net"
-          hint="Organization's default domain. Your relay URL will be in the format: https://my-relay.your-org.deno.net"
-        />
-        <Input
-          v-model="denoForm.projectName"
-          label="App Name"
-          placeholder="deno-relay"
-          hint="Unique app name. Leave empty for auto-generated name."
-        />
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button
-            full-width
-            :disabled="!denoForm.denoToken.trim() || !denoForm.orgDomain.trim() || deploying"
-            @click="handleDenoDeploy"
-          >
-            {{ deploying ? "Deploying..." : "Deploy Relay" }}
-          </Button>
-          <Button full-width variant="ghost" :disabled="deploying" @click="closeDenoModal">
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </Modal>
-
-    <Modal :is-open="showNetlifyModal" title="Deploy Netlify Relay" @close="closeNetlifyModal">
-      <div class="flex flex-col gap-4">
-        <div class="rounded-lg bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 p-3 flex flex-col gap-1.5">
-          <p class="text-sm text-text-main font-medium">What is Netlify Relay?</p>
-          <p class="text-xs text-text-muted">
-            Deploys a relay function to Netlify&apos;s edge network. All AI provider requests are forwarded through Netlify, masking your real IP.
-          </p>
-          <ul class="text-xs text-text-muted list-disc pl-4 space-y-0.5">
-            <li>Free tier: 125k function invocations and 100GB bandwidth per month</li>
-            <li>Function responses are buffered, so streams arrive in one piece</li>
-            <li>Synchronous functions are capped at 60 seconds per request</li>
-            <li>Deploy multiple relays for maximum IP diversity</li>
-          </ul>
-          <div class="mt-2 pt-2 border-t border-black/10 dark:border-white/10 text-xs text-text-muted">
-            <p class="font-medium text-text-main mb-1">How to generate an API token:</p>
-            <ol class="list-decimal pl-4 space-y-0.5">
-              <li>Go to <b>app.netlify.com</b> &rarr; <b>User settings</b></li>
-              <li>Open <b>Applications</b> &rarr; <b>Personal access tokens</b></li>
-              <li>Create a token and copy it here</li>
-            </ol>
-          </div>
-        </div>
-        <Input
-          v-model="netlifyForm.netlifyToken"
-          label="Netlify API Token"
-          placeholder="your-netlify-personal-access-token"
-          type="password"
-          hint="Token is used once for deployment and not stored."
-        />
-        <Input
-          v-model="netlifyForm.projectName"
-          label="Site Name"
-          placeholder="netlify-relay"
-          hint="Becomes the site subdomain. Leave empty for an auto-generated name."
-        />
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button
-            full-width
-            :disabled="!netlifyForm.netlifyToken.trim() || deploying"
-            @click="handleNetlifyDeploy"
-          >
-            {{ deploying ? "Deploying..." : "Deploy Relay" }}
-          </Button>
-          <Button full-width variant="ghost" :disabled="deploying" @click="closeNetlifyModal">
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </Modal>
+    <RelayDeployModal
+      v-if="deployingRelay"
+      :key="deployingRelay.id"
+      :relay="deployingRelay"
+      @close="deployingRelay = null"
+      @deployed="handleRelayDeployed"
+    />
 
     <Modal
       :is-open="showFormModal"
@@ -1291,7 +795,7 @@ function handleConfirm() {
         <div class="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p class="font-medium text-sm">Active</p>
-            <p class="text-xs text-text-muted">Inactive pools are ignored by runtime resolution.</p>
+            <p class="text-xs text-text-muted">Inactive pools are never used.</p>
           </div>
           <Toggle aria-label="Active" v-model="formData.isActive" :disabled="saving" />
         </div>
@@ -1299,7 +803,7 @@ function handleConfirm() {
         <div class="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p class="font-medium text-sm">Strict Proxy</p>
-            <p class="text-xs text-text-muted">Fail request if proxy is unreachable instead of falling back to direct.</p>
+            <p class="text-xs text-text-muted">Fail the request when the proxy is unreachable, instead of connecting directly.</p>
           </div>
           <Toggle aria-label="Strict proxy" v-model="formData.strictProxy" :disabled="saving" />
         </div>
@@ -1319,14 +823,5 @@ function handleConfirm() {
       </div>
     </Modal>
 
-    <!-- Confirm Modal -->
-    <ConfirmModal
-      :is-open="!!confirmState"
-      :title="confirmState?.title || 'Confirm'"
-      :message="confirmState?.message"
-      variant="danger"
-      @close="confirmState = null"
-      @confirm="handleConfirm"
-    />
   </div>
 </template>

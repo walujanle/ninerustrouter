@@ -8,8 +8,7 @@ import { usePageVisible } from "@/hooks/usePageVisible";
 import { get } from "@/utils/api";
 import { groupUsage } from "@/utils/groupUsage";
 import OverviewCards from "@/views/usage/components/OverviewCards.vue";
-import ProviderBarChart from "@/views/usage/components/ProviderBarChart.vue";
-import TopModelsChart from "@/views/usage/components/TopModelsChart.vue";
+import UsageBarChart from "@/views/usage/components/UsageBarChart.vue";
 import UsageChart from "@/views/usage/components/UsageChart.vue";
 import UsageTable, { fmt, fmtTime } from "@/views/usage/components/UsageTable.vue";
 
@@ -178,11 +177,26 @@ watch(visible, (shown, _, onCleanup) => {
 				pendingSnapshot = nextPending;
 				pending.value = data.pending || {};
 			}
-		} catch (error) {
-			console.error("Invalid usage event", error);
+		} catch {
+			// Skip an unreadable event. The next one replaces it.
 		}
 	};
 }, { immediate: true });
+
+const providerRows = computed(() =>
+	Object.entries(stats.value?.byProvider ?? {}).map(([name, row]) => usageRow(name, row)),
+);
+const modelRows = computed(() =>
+	Object.values(stats.value?.byModel ?? {}).map((row: any) => usageRow(row.rawModel || "Unknown", row)),
+);
+
+function usageRow(name: string, row: any) {
+	return {
+		name,
+		tokens: (row.promptTokens || 0) + (row.completionTokens || 0),
+		requests: row.requests || 0,
+	};
+}
 
 const showTimestamps = computed(() => visible.value && !!(activity.value ?? stats.value)?.recentRequests?.length);
 watch(showTimestamps, (shown, _, onCleanup) => {
@@ -317,8 +331,8 @@ const activeTableConfig = computed(() => {
 
     <!-- Provider and model breakdown charts -->
     <div v-if="stats.byProvider || stats.byModel" class="grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-2">
-      <ProviderBarChart :by-provider="stats.byProvider" />
-      <TopModelsChart :by-model="stats.byModel" />
+      <UsageBarChart title="By provider" :rows="providerRows" />
+      <UsageBarChart title="Top models" :rows="modelRows" :limit="5" horizontal />
     </div>
 
     <!-- Table with dropdown selector -->
@@ -335,7 +349,7 @@ const activeTableConfig = computed(() => {
         <div class="grid grid-cols-2 items-center gap-1 rounded-lg border border-border bg-surface-2 p-1 sm:flex">
           <button
             type="button"
-            :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === 'costs' ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text hover:bg-surface-3'}`"
+            :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === 'costs' ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text-main hover:bg-surface-3'}`"
             :aria-pressed="viewMode === 'costs'"
             @click="viewMode = 'costs'"
           >
@@ -343,7 +357,7 @@ const activeTableConfig = computed(() => {
           </button>
           <button
             type="button"
-            :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === 'tokens' ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text hover:bg-surface-3'}`"
+            :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === 'tokens' ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text-main hover:bg-surface-3'}`"
             :aria-pressed="viewMode === 'tokens'"
             @click="viewMode = 'tokens'"
           >

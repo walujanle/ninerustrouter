@@ -4,13 +4,11 @@
 //! `sqlite_master`, and the additive schema sync diffs against it. Keep the
 //! arrays in source order.
 
-/// Bump this whenever a table, column or index below changes. It gates the
-/// pre-migration safety backup.
-/// `3` since the thinking replay cache added a table, `2` since per-key access
-/// control added two `apiKeys` columns. The reference makes the same changes
-/// while its migration registry still tops out at `m001`, so the additive sync
-/// is the only actor on both sides. Do not add a `MIGRATIONS` entry for either:
-/// it would stamp a version 9router never writes.
+/// Gates the pre-migration safety backup, and is stamped into the shared file,
+/// so it moves only when 9router's own `SCHEMA_VERSION` does. New columns and
+/// indexes need no bump: the additive sync adds them on boot. Do not add a
+/// `MIGRATIONS` entry for them either; it would stamp a version 9router never
+/// writes.
 pub const SCHEMA_VERSION: i64 = 3;
 
 /// Applied verbatim on every connection. Byte-identical to the 9router set:
@@ -145,6 +143,12 @@ pub const TABLES: &[TableDef] = &[
             // columns; existing rows read as unrestricted (0).
             ("accessRestricted", "INTEGER DEFAULT 0"),
             ("accessAllow", "TEXT"),
+            ("note", "TEXT"),
+            // Usage limit per reset period, and expiry. NULL means none.
+            ("limitType", "TEXT"),
+            ("limitValue", "REAL"),
+            ("limitReset", "TEXT"),
+            ("expiresAt", "TEXT"),
         ],
         primary_key: None,
         indexes: &["CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)"],
@@ -211,6 +215,7 @@ pub const TABLES: &[TableDef] = &[
             "CREATE INDEX IF NOT EXISTS idx_uh_provider ON usageHistory(provider)",
             "CREATE INDEX IF NOT EXISTS idx_uh_model ON usageHistory(model)",
             "CREATE INDEX IF NOT EXISTS idx_uh_conn ON usageHistory(connectionId)",
+            "CREATE INDEX IF NOT EXISTS idx_uh_key_ts ON usageHistory(apiKey, timestamp)",
         ],
     },
     TableDef {
@@ -296,7 +301,7 @@ mod tests {
     fn api_keys_carry_access_columns_last() {
         assert_eq!(
             create_table_sql("apiKeys").unwrap(),
-            "CREATE TABLE IF NOT EXISTS apiKeys (id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, name TEXT, machineId TEXT, isActive INTEGER DEFAULT 1, createdAt TEXT NOT NULL, accessRestricted INTEGER DEFAULT 0, accessAllow TEXT)"
+            "CREATE TABLE IF NOT EXISTS apiKeys (id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, name TEXT, machineId TEXT, isActive INTEGER DEFAULT 1, createdAt TEXT NOT NULL, accessRestricted INTEGER DEFAULT 0, accessAllow TEXT, note TEXT, limitType TEXT, limitValue REAL, limitReset TEXT, expiresAt TEXT)"
         );
     }
 

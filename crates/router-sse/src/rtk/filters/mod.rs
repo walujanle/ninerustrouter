@@ -22,7 +22,6 @@ pub const MIN_COMPRESS_SIZE: usize = 500;
 pub const DETECT_WINDOW: usize = 1024;
 pub const GIT_DIFF_HUNK_MAX_LINES: usize = 100;
 pub const GIT_LOG_MAX_LINES: usize = 200;
-pub const DEDUP_LINE_MAX: usize = 2000;
 pub const GREP_PER_FILE_MAX: usize = 10;
 pub const FIND_PER_DIR_MAX: usize = 10;
 pub const FIND_TOTAL_DIR_MAX: usize = 20;
@@ -35,7 +34,6 @@ pub const SEARCH_LIST_TOTAL_DIR_MAX: usize = 20;
 pub const SMART_TRUNCATE_HEAD: usize = 120;
 pub const SMART_TRUNCATE_TAIL: usize = 60;
 pub const SMART_TRUNCATE_MIN_LINES: usize = 250;
-pub const READ_NUMBERED_MIN_HIT_RATIO: f64 = 0.7;
 
 pub const LS_NOISE_DIRS: [&str; 25] = [
     "node_modules",

@@ -6,7 +6,6 @@
 
 use serde_json::{Value, json};
 
-pub const NOUS_INFERENCE_BASE_URL: &str = "https://inference-api.nousresearch.com/v1";
 pub const NOUS_CHAT_COMPLETIONS_URL: &str =
     "https://inference-api.nousresearch.com/v1/chat/completions";
 pub const NOUS_MODELS_URL: &str = "https://inference-api.nousresearch.com/v1/models";
@@ -117,34 +116,6 @@ pub fn normalize_models(payload: &Value) -> Vec<Value> {
     out
 }
 
-fn is_zero_price(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(v) => v.as_f64() == Some(0.0),
-    }
-}
-
-/// `normalizeNousFreeModels`: the zero-cost text catalogue the provider page
-/// offers, largest context first.
-pub fn normalize_free_models(payload: &Value) -> Vec<Value> {
-    let free: Vec<Value> = raw_models(payload)
-        .into_iter()
-        .filter(|model| {
-            let context = as_positive_integer(model.get("context_length"))
-                .or_else(|| as_positive_integer(model.pointer("/top_provider/context_length")));
-            is_text_capable(model)
-                && is_zero_price(model.pointer("/pricing/prompt"))
-                && is_zero_price(model.pointer("/pricing/completion"))
-                && context.is_some_and(|c| c >= 200_000)
-        })
-        .collect();
-    let mut out = normalize_models(&Value::Array(free));
-    out.sort_by_key(|m| {
-        std::cmp::Reverse(m.get("contextLength").and_then(Value::as_i64).unwrap_or(0))
-    });
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,22 +157,5 @@ mod tests {
         assert_eq!(models[0]["contextLength"], json!(262144));
         assert_eq!(models[0]["maxOutputTokens"], json!(32768));
         assert_eq!(models[1]["contextLength"], json!(1000));
-    }
-
-    #[test]
-    fn free_filter_needs_zero_price_and_a_large_context() {
-        let payload = json!({
-            "data": [
-                { "id": "free/big", "context_length": 262144,
-                  "pricing": { "prompt": 0, "completion": 0 } },
-                { "id": "paid/big", "context_length": 262144,
-                  "pricing": { "prompt": 0.1, "completion": 0.2 } },
-                { "id": "free/small", "context_length": 8000,
-                  "pricing": { "prompt": 0, "completion": 0 } },
-            ]
-        });
-        let models = normalize_free_models(&payload);
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0]["id"], json!("free/big"));
     }
 }

@@ -14,7 +14,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::services::codex_proxy;
 use crate::state::AppState;
 
@@ -142,11 +142,8 @@ pub async fn post(
     State(state): State<AppState>,
     Path((provider, action)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid or empty request body").into_response();
-    };
     let body = body_object(Some(&payload));
 
     match action.as_str() {
@@ -297,24 +294,9 @@ async fn import_access_token(state: AppState, provider: &str, token: &str) -> Re
         "testStatus": "active",
     });
 
-    match state.create_connection(data).await {
-        Ok(c) => Json(json!({
-            "success": true,
-            "connection": {
-                "id": c.get("id").cloned().unwrap_or(Value::Null),
-                "provider": c.get("provider").cloned().unwrap_or(Value::Null),
-                "email": c.get("email").cloned().unwrap_or(Value::Null),
-                "displayName": c.get("displayName").cloned().unwrap_or(Value::Null),
-            }
-        }))
-        .into_response(),
-        Err(e) => ApiError::internal(e.to_string()).into_response(),
-    }
+    create_and_report(state, data).await
 }
 
-/// `createProviderConnection({provider, authType, ...tokens, expiresAt,
-/// testStatus})` then the `{success, connection:{id, provider, email,
-/// displayName}}` shape.
 async fn save_and_report(
     state: AppState,
     provider: &str,
@@ -322,6 +304,11 @@ async fn save_and_report(
     tokens: Value,
 ) -> Response {
     let data = codex_proxy::connection_payload(provider, auth_type, tokens);
+    create_and_report(state, data).await
+}
+
+/// Save the connection and answer with the fields the login dialog shows.
+async fn create_and_report(state: AppState, data: Value) -> Response {
     match state.create_connection(data).await {
         Ok(c) => Json(json!({
             "success": true,
@@ -342,11 +329,8 @@ async fn save_and_report(
 /// `POST /api/oauth/codex/bulk-import`.
 pub async fn codex_bulk_import(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
-    };
     let Some(accounts) = normalize_accounts(&payload) else {
         return ApiError::bad_request("No accounts provided").into_response();
     };
@@ -386,11 +370,8 @@ pub async fn codex_bulk_import(
 /// `POST /api/oauth/codex/import-token`.
 pub async fn codex_import_token(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
-    };
     let Some(access_token) = payload
         .get("accessToken")
         .and_then(Value::as_str)

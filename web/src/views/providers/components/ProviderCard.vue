@@ -31,16 +31,7 @@ const isAnthropicCompatible = computed(() =>
 );
 const isNoAuth = computed(() => !!props.provider.noAuth);
 
-const iconSrc = computed<string | null>(() => {
-	if (!props.apiKey) return `/providers/${props.provider.id}.png`;
-	if (isCompatible.value && props.provider.apiType) {
-		return props.provider.apiType === "responses"
-			? "/providers/oai-r.png"
-			: "/providers/oai-cc.png";
-	}
-	if (isAnthropicCompatible.value) return "/providers/anthropic-m.png";
-	return getProviderIconSrc(props.provider.id);
-});
+const iconSrc = computed(() => getProviderIconSrc(props.provider.id));
 
 const iconClass = computed(() =>
 	props.apiKey
@@ -114,7 +105,7 @@ function handleToggle(active: boolean) {
                 <span
                   v-if="props.stats.connected === 0 && props.stats.error === 0"
                   class="text-text-muted"
-                >No connections</span>
+                >{{ props.stats.total > 0 ? `${props.stats.total} Added` : "No connections" }}</span>
                 <Badge v-if="props.apiKey && isCompatible" variant="default" size="sm">
                   {{ props.provider.apiType === "responses" ? "Responses" : "Chat" }}
                 </Badge>

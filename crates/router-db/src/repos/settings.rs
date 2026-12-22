@@ -169,6 +169,26 @@ pub fn update_settings(conn: &Connection, updates: Value) -> DbResult<Value> {
     Ok(merge_with_defaults(Some(next)))
 }
 
+/// Carry a combo's strategy to its new name, or drop it when `to` is `None`.
+///
+/// `comboStrategies` is keyed by combo name. Without this a renamed combo falls
+/// back to the default strategy, and a new combo that reuses an old name
+/// inherits a strategy nobody chose for it. Runs in the caller's transaction.
+pub fn move_combo_strategy(conn: &Connection, from: &str, to: Option<&str>) -> DbResult<()> {
+    let Some(Value::Object(mut strategies)) = read_raw(conn)?.get("comboStrategies").cloned()
+    else {
+        return Ok(());
+    };
+    let Some(strategy) = strategies.shift_remove(from) else {
+        return Ok(());
+    };
+    if let Some(to) = to {
+        strategies.insert(to.to_string(), strategy);
+    }
+    update_settings(conn, serde_json::json!({ "comboStrategies": strategies }))?;
+    Ok(())
+}
+
 /// The raw stored object, no defaults merged.
 pub fn export_settings(conn: &Connection) -> DbResult<Value> {
     read_raw(conn)
@@ -183,6 +203,29 @@ mod tests {
         conn.execute_batch(&crate::schema::create_table_sql("settings").unwrap())
             .unwrap();
         conn
+    }
+
+    #[test]
+    fn combo_strategy_follows_a_rename_and_goes_with_a_delete() {
+        let conn = db();
+        move_combo_strategy(&conn, "absent", None).unwrap();
+        assert_eq!(read_raw(&conn).unwrap(), json!({}));
+
+        update_settings(
+            &conn,
+            json!({ "comboStrategies": { "old": { "fallbackStrategy": "fusion" }, "other": {} } }),
+        )
+        .unwrap();
+        move_combo_strategy(&conn, "old", Some("new")).unwrap();
+        assert_eq!(
+            read_raw(&conn).unwrap()["comboStrategies"],
+            json!({ "other": {}, "new": { "fallbackStrategy": "fusion" } })
+        );
+        move_combo_strategy(&conn, "new", None).unwrap();
+        assert_eq!(
+            read_raw(&conn).unwrap()["comboStrategies"],
+            json!({ "other": {} })
+        );
     }
 
     #[test]

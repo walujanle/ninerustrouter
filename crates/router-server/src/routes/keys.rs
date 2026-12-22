@@ -7,15 +7,71 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use router_db::repos::key_limits::{KeyLimit, expiry_from_json};
 use serde_json::{Value, json};
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::state::AppState;
 
-/// `KEY_ACCESS_MAX_ENTRIES`.
 const KEY_ACCESS_MAX_ENTRIES: usize = 200;
-/// `KEY_ACCESS_MAX_ENTRY_LENGTH`.
 const KEY_ACCESS_MAX_ENTRY_LENGTH: usize = 256;
+const NAME_MAX_LENGTH: usize = 100;
+const NOTE_MAX_LENGTH: usize = 500;
+
+/// A trimmed name within bounds. Rejected rather than truncated.
+fn validate_name(input: &Value) -> Result<String, String> {
+    let name = input.as_str().map(str::trim).unwrap_or("");
+    if name.is_empty() {
+        return Err("Name is required".into());
+    }
+    if name.chars().count() > NAME_MAX_LENGTH {
+        return Err(format!(
+            "Name must be {NAME_MAX_LENGTH} characters or fewer"
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// A trimmed note, or null when it is empty.
+fn validate_note(input: &Value) -> Result<Value, String> {
+    let note = match input {
+        Value::Null => "",
+        Value::String(note) => note.trim(),
+        _ => return Err("Note must be a string".into()),
+    };
+    if note.chars().count() > NOTE_MAX_LENGTH {
+        return Err(format!(
+            "Note must be {NOTE_MAX_LENGTH} characters or fewer"
+        ));
+    }
+    Ok(json!((!note.is_empty()).then_some(note)))
+}
+
+/// The validated changes of a `PUT` body; only present fields are returned.
+fn validate_update(payload: &Value) -> Result<Value, String> {
+    let mut update = serde_json::Map::new();
+    if let Some(is_active) = payload.get("isActive") {
+        update.insert("isActive".into(), is_active.clone());
+    }
+    if let Some(name) = payload.get("name") {
+        update.insert("name".into(), json!(validate_name(name)?));
+    }
+    if let Some(note) = payload.get("note") {
+        update.insert("note".into(), validate_note(note)?);
+    }
+    if let Some(access) = payload.get("access") {
+        update.insert("access".into(), validate_key_access_input(access)?);
+    }
+    if let Some(limit) = payload.get("limit") {
+        let limit = KeyLimit::from_json(limit)?;
+        update.insert("limit".into(), json!(limit.map(KeyLimit::to_json)));
+    }
+    if let Some(expires_at) = payload.get("expiresAt") {
+        let expires_at = expiry_from_json(expires_at)?;
+        update.insert("expiresAt".into(), json!(expires_at));
+    }
+    Ok(Value::Object(update))
+}
 
 /// `validateKeyAccessInput`: reject rather than repair. A truncated allow list
 /// would look accepted while silently granting less than the operator declared.
@@ -63,30 +119,45 @@ fn validate_key_access_input(input: &Value) -> Result<Value, String> {
 
 /// `GET /api/keys`.
 pub async fn list(State(state): State<AppState>) -> Response {
-    match state.read(router_db::repos::api_keys::get_api_keys).await {
+    match state
+        .read(router_db::repos::api_keys::get_api_keys_with_status)
+        .await
+    {
         Ok(keys) => Json(json!({ "keys": keys })).into_response(),
         Err(_) => ApiError::internal("Failed to fetch keys").into_response(),
     }
 }
 
 /// `POST /api/keys`.
-pub async fn create(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
-    };
-    let Some(name) = payload.get("name").and_then(Value::as_str) else {
-        return ApiError::bad_request("Name is required").into_response();
+pub async fn create(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
+    let settings = validate_name(&payload["name"]).and_then(|name| {
+        let limit = KeyLimit::from_json(&payload["limit"])?;
+        let expires_at = expiry_from_json(&payload["expiresAt"])?;
+        Ok((name, validate_note(&payload["note"])?, limit, expires_at))
+    });
+    let (name, note, limit, expires_at) = match settings {
+        Ok(settings) => settings,
+        Err(message) => return ApiError::bad_request(message).into_response(),
     };
     let Ok(machine_id) = router_db::identity::consistent_machine_id(&state.paths, None) else {
         return ApiError::internal("Failed to create key").into_response();
     };
 
-    let name = name.to_string();
     match state
-        .write(move |tx| router_db::repos::api_keys::create_api_key(tx, Some(&name), &machine_id))
+        .write(move |tx| {
+            let key = router_db::repos::api_keys::create_api_key(
+                tx,
+                Some(&name),
+                &machine_id,
+                limit,
+                expires_at.as_deref(),
+            )?;
+            if !note.is_null() {
+                let id = key["id"].as_str().unwrap_or("");
+                router_db::repos::api_keys::update_api_key(tx, id, &json!({ "note": note }))?;
+            }
+            Ok(key)
+        })
         .await
     {
         Ok(key) => (
@@ -119,43 +190,18 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::bad_request("Invalid JSON body").into_response();
+    let update = match validate_update(&payload) {
+        Ok(update) => update,
+        Err(message) => return ApiError::bad_request(message).into_response(),
     };
-    let exists = state
-        .read({
-            let id = id.clone();
-            move |conn| router_db::repos::api_keys::get_api_key_by_id(conn, &id)
-        })
-        .await
-        .ok()
-        .flatten()
-        .is_some();
-    if !exists {
-        return ApiError::not_found("Key not found").into_response();
-    }
-
-    let mut update_data = serde_json::Map::new();
-    if let Some(is_active) = payload.get("isActive") {
-        update_data.insert("isActive".into(), is_active.clone());
-    }
-    if let Some(access) = payload.get("access") {
-        match validate_key_access_input(access) {
-            Ok(value) => {
-                update_data.insert("access".into(), value);
-            }
-            Err(message) => return ApiError::bad_request(message).into_response(),
-        }
-    }
-    let update_data = Value::Object(update_data);
-
     match state
-        .write(move |tx| router_db::repos::api_keys::update_api_key(tx, &id, &update_data))
+        .write(move |tx| router_db::repos::api_keys::update_api_key(tx, &id, &update))
         .await
     {
-        Ok(updated) => Json(json!({ "key": updated })).into_response(),
+        Ok(Some(key)) => Json(json!({ "key": key })).into_response(),
+        Ok(None) => ApiError::not_found("Key not found").into_response(),
         Err(_) => ApiError::internal("Failed to update key").into_response(),
     }
 }
@@ -169,5 +215,29 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
         Ok(true) => Json(json!({ "message": "Key deleted successfully" })).into_response(),
         Ok(false) => ApiError::not_found("Key not found").into_response(),
         Err(_) => ApiError::internal("Failed to delete key").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_is_validated_field_by_field() {
+        assert_eq!(
+            validate_update(&json!({"name": " ci ", "note": "  ", "limit": null})),
+            Ok(json!({"name": "ci", "note": null, "limit": null}))
+        );
+        for bad in [
+            json!({"name": " "}),
+            json!({"name": "x".repeat(101)}),
+            json!({"note": 5}),
+            json!({"note": "x".repeat(501)}),
+            json!({"limit": {"type": "usd"}}),
+            json!({"expiresAt": "soon"}),
+            json!({"access": {"restricted": "yes"}}),
+        ] {
+            assert!(validate_update(&bad).is_err(), "{bad}");
+        }
     }
 }

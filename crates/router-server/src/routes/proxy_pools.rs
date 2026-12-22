@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use router_sse::executors::http::tls_builder;
 use router_sse::services::proxy_test::test_proxy_url;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, JsonBody};
 use crate::services::netlify_relay::{default_project_name, netlify_api_error, netlify_headers};
 use crate::state::AppState;
 
@@ -94,13 +94,7 @@ pub async fn list(
 }
 
 /// `POST /api/proxy-pools`.
-pub async fn create(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to create proxy pool").into_response();
-    };
+pub async fn create(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let name = payload
         .get("name")
         .and_then(Value::as_str)
@@ -174,11 +168,8 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Failed to update proxy pool").into_response();
-    };
     let Some(payload) = payload.as_object() else {
         return ApiError::internal("Failed to update proxy pool").into_response();
     };
@@ -585,13 +576,7 @@ async fn save_deploy(
 }
 
 /// `POST /api/proxy-pools/vercel-deploy`.
-pub async fn vercel_deploy(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Deploy failed").into_response();
-    };
+pub async fn vercel_deploy(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let Some(token) = payload.get("vercelToken").and_then(Value::as_str) else {
         return ApiError::bad_request("Vercel API token is required").into_response();
     };
@@ -693,11 +678,8 @@ pub async fn vercel_deploy(
 /// `POST /api/proxy-pools/cloudflare-deploy`.
 pub async fn cloudflare_deploy(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Deploy failed").into_response();
-    };
     let account_id = payload
         .get("accountId")
         .and_then(Value::as_str)
@@ -806,13 +788,7 @@ pub async fn cloudflare_deploy(
 }
 
 /// `POST /api/proxy-pools/deno-deploy`.
-pub async fn deno_deploy(
-    State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Deploy failed").into_response();
-    };
+pub async fn deno_deploy(State(state): State<AppState>, JsonBody(payload): JsonBody) -> Response {
     let org_domain = payload
         .get("orgDomain")
         .and_then(Value::as_str)
@@ -968,16 +944,13 @@ pub async fn deno_deploy(
 /// deploy request with the digests it is missing, and only those are uploaded.
 pub async fn netlify_deploy(
     State(state): State<AppState>,
-    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+    JsonBody(payload): JsonBody,
 ) -> Response {
     use crate::services::netlify_relay::{
         DeployPoll, NETLIFY_API, NETLIFY_FUNCTION_NAME, build_index_file, build_relay_function_zip,
         build_relay_url, deploy_poll_decision, sanitize_site_name,
     };
 
-    let Ok(Json(payload)) = body else {
-        return ApiError::internal("Deploy failed").into_response();
-    };
     let token = payload
         .get("netlifyToken")
         .and_then(Value::as_str)

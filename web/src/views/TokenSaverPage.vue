@@ -1,270 +1,157 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted } from "vue";
 
+import SegmentedControl from "@/components/ui/SegmentedControl.vue";
+import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
+import { useSettingsStore } from "@/stores/settings";
 
-interface CavemanLevel {
-	id: string;
+interface Level {
+	value: string;
 	label: string;
-	desc: string;
+	effect: string;
 }
 
-const CAVEMAN_LEVELS: CavemanLevel[] = [
-	{ id: "lite", label: "Lite", desc: "Drop filler, keep grammar" },
-	{ id: "full", label: "Full", desc: "Drop articles, fragments OK" },
-	{ id: "ultra", label: "Ultra", desc: "Telegraphic, max compression" },
+interface StyleSaver {
+	title: string;
+	name: string;
+	url: string;
+	description: string;
+	enabledField: string;
+	levelField: string;
+	levels: Level[];
+}
+
+/** Savers that add a style instruction to the system prompt. */
+const STYLE_SAVERS: StyleSaver[] = [
+	{
+		title: "Shorter answers",
+		name: "Caveman",
+		url: "https://github.com/JuliusBrussee/caveman",
+		description: "Asks the model to answer in fewer words.",
+		enabledField: "cavemanEnabled",
+		levelField: "cavemanLevel",
+		levels: [
+			{ value: "lite", label: "Lite", effect: "Drops filler and keeps full sentences." },
+			{ value: "full", label: "Full", effect: "Drops articles and allows fragments." },
+			{ value: "ultra", label: "Ultra", effect: "Writes in telegram style." },
+		],
+	},
+	{
+		title: "Less code",
+		name: "Ponytail",
+		url: "https://github.com/DietrichGebert/ponytail",
+		description: "Asks the model for the smallest change that works.",
+		enabledField: "ponytailEnabled",
+		levelField: "ponytailLevel",
+		levels: [
+			{ value: "lite", label: "Lite", effect: "Builds what you ask and mentions a simpler option." },
+			{ value: "full", label: "Full", effect: "Tries the standard library and native features first." },
+			{ value: "ultra", label: "Ultra", effect: "Prefers deleting code to adding it." },
+		],
+	},
 ];
 
-const PONYTAIL_LEVELS: CavemanLevel[] = [
-	{ id: "lite", label: "Lite", desc: "Build asked, name lazier option" },
-	{ id: "full", label: "Full", desc: "Ladder enforced: stdlib/native first" },
-	{ id: "ultra", label: "Ultra", desc: "YAGNI extremist, deletion first" },
-];
+const settingsStore = useSettingsStore();
+const settings = computed<Record<string, any>>(() => settingsStore.settings ?? {});
 
-const rtkEnabled = ref(true);
-const cavemanEnabled = ref(false);
-const cavemanLevel = ref("full");
-const ponytailEnabled = ref(false);
-const ponytailLevel = ref("full");
-const customPromptEnabled = ref(false);
-const customPrompt = ref("");
+/** The server treats a level it does not know as `full`. */
+function level(saver: StyleSaver): Level {
+	const stored = settings.value[saver.levelField];
+	return saver.levels.find((option) => option.value === stored) ?? saver.levels[1];
+}
 
-async function patchSetting(patch: Record<string, unknown>): Promise<void> {
-	try {
-		await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(patch),
-		});
-	} catch (error) {
-		console.log("Error updating setting:", error);
+async function savePrompt(event: Event) {
+	const customPrompt = (event.target as HTMLTextAreaElement).value;
+	if (customPrompt !== (settings.value.customPrompt || "")) {
+		await settingsStore.patchSettings({ customPrompt });
 	}
 }
 
-async function handleRtkEnabled(value: boolean): Promise<void> {
-	try {
-		const res = await fetch("/api/settings", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ rtkEnabled: value }),
-		});
-		if (res.ok) rtkEnabled.value = value;
-	} catch (error) {
-		console.log("Error updating rtkEnabled:", error);
-	}
-}
-
-function handleCavemanEnabled(value: boolean): void {
-	cavemanEnabled.value = value;
-	patchSetting({ cavemanEnabled: value });
-}
-
-function handleCavemanLevel(level: string): void {
-	cavemanLevel.value = level;
-	patchSetting({ cavemanLevel: level });
-}
-
-function handlePonytailEnabled(value: boolean): void {
-	ponytailEnabled.value = value;
-	patchSetting({ ponytailEnabled: value });
-}
-
-function handlePonytailLevel(level: string): void {
-	ponytailLevel.value = level;
-	patchSetting({ ponytailLevel: level });
-}
-
-function handleCustomPromptEnabled(value: boolean): void {
-	customPromptEnabled.value = value;
-	patchSetting({ customPromptEnabled: value });
-}
-
-// Saved on blur, not on every keystroke: a PATCH per character would be one
-// write per character and the textarea is not a form.
-function handleCustomPromptBlur(): void {
-	patchSetting({ customPrompt: customPrompt.value });
-}
-
-onMounted(async () => {
-	try {
-		const res = await fetch("/api/settings");
-		if (res.ok) {
-			const data = (await res.json()) as {
-				rtkEnabled?: boolean;
-				cavemanEnabled?: boolean;
-				cavemanLevel?: string;
-				ponytailEnabled?: boolean;
-				ponytailLevel?: string;
-				customPromptEnabled?: boolean;
-				customPrompt?: string;
-			};
-			rtkEnabled.value = data.rtkEnabled !== false;
-			cavemanEnabled.value = !!data.cavemanEnabled;
-			// A stored level the backend has no prompt for falls back to full.
-			cavemanLevel.value = CAVEMAN_LEVELS.some((lvl) => lvl.id === data.cavemanLevel)
-				? (data.cavemanLevel as string)
-				: "full";
-			ponytailEnabled.value = !!data.ponytailEnabled;
-			ponytailLevel.value = data.ponytailLevel || "full";
-			customPromptEnabled.value = !!data.customPromptEnabled;
-			customPrompt.value = data.customPrompt || "";
-		}
-	} catch {
-		// Keep the defaults when settings cannot be loaded.
-	}
-});
+onMounted(() => settingsStore.fetchSettings({ force: true }));
 </script>
 
 <template>
-  <div class="space-y-6 p-6">
-    <Card id="rtk">
-      <div class="flex items-center justify-between mb-2">
-        <h2 class="text-lg font-semibold flex items-center gap-2">
-          <AppIcon name="bolt" class="text-primary" />
-          Token Saver
-        </h2>
-      </div>
-      <div class="flex items-center justify-between pt-2 pb-4 border-b border-border gap-4">
-        <div class="min-w-0 flex-1">
-          <p class="font-medium">
-            Compress tool output
-            <a
-              href="https://github.com/rtk-ai/rtk"
-              target="_blank"
-              rel="noreferrer"
-              class="text-xs font-normal text-primary underline hover:opacity-80"
-            >
-              (RTK)
-            </a>
-          </p>
-          <p class="text-sm text-text-muted">
-            git/grep/ls/tree/logs → 60-90% fewer input tokens
-          </p>
+  <Card>
+    <div v-if="settingsStore.error && !settingsStore.settings" role="alert" class="flex flex-wrap items-center justify-between gap-3 text-sm text-danger">
+      Could not load settings.
+      <Button variant="outline" @click="settingsStore.fetchSettings()">Retry</Button>
+    </div>
+    <div v-else class="divide-y divide-border">
+      <div class="flex items-center justify-between gap-4 pb-4">
+        <div class="min-w-0">
+          <h2 class="font-medium">
+            Shorter tool output
+            <a href="https://github.com/rtk-ai/rtk" target="_blank" rel="noreferrer" class="text-xs font-normal text-primary underline">RTK</a>
+          </h2>
+          <p class="text-sm text-text-muted">Compresses git, grep, ls, tree and log output before it reaches the model.</p>
         </div>
-        <Toggle aria-label="RTK"
-          :model-value="rtkEnabled"
-          @update:model-value="handleRtkEnabled"
+        <Toggle
+          aria-label="Shorter tool output"
+          :disabled="!settingsStore.settings"
+          :model-value="settings.rtkEnabled !== false"
+          @update:model-value="settingsStore.patchSettings({ rtkEnabled: $event })"
         />
       </div>
-      <div class="flex items-center justify-between pt-4 border-t border-border gap-4 flex-wrap">
-        <div class="min-w-0 flex-1">
-          <p class="font-medium">
-            Compress LLM output
-            <a
-              href="https://github.com/JuliusBrussee/caveman"
-              target="_blank"
-              rel="noreferrer"
-              class="text-xs font-normal text-primary underline hover:opacity-80"
-            >
-              (Caveman)
-            </a>
-          </p>
-          <p class="text-sm text-text-muted">
-            Terse-style system prompt → ~65% fewer output tokens (up to 87%)
-          </p>
-        </div>
-        <div class="flex items-center gap-3 shrink-0">
-          <div v-if="cavemanEnabled" class="flex flex-col items-end gap-1">
-            <div class="flex items-center gap-1.5">
-              <button
-                v-for="lvl in CAVEMAN_LEVELS"
-                :key="lvl.id"
-                type="button"
-                :title="lvl.desc"
-                :class="[
-                  'px-3 py-1.5 rounded text-xs font-medium border transition-colors',
-                  cavemanLevel === lvl.id
-                    ? 'bg-brand-700 text-white border-primary'
-                    : 'bg-transparent border-border text-text-muted hover:bg-surface-2',
-                ]"
-                @click="handleCavemanLevel(lvl.id)"
-              >
-                {{ lvl.label }}
-              </button>
-            </div>
-            <p class="text-xs text-primary">
-              {{ CAVEMAN_LEVELS.find((lvl) => lvl.id === cavemanLevel)?.desc }}
-            </p>
+
+      <div v-for="saver in STYLE_SAVERS" :key="saver.name" class="py-4">
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <h2 class="font-medium">
+              {{ saver.title }}
+              <a :href="saver.url" target="_blank" rel="noreferrer" class="text-xs font-normal text-primary underline">{{ saver.name }}</a>
+            </h2>
+            <p class="text-sm text-text-muted">{{ saver.description }}</p>
           </div>
-          <Toggle aria-label="Caveman"
-            :model-value="cavemanEnabled"
-            @update:model-value="handleCavemanEnabled"
+          <Toggle
+            :aria-label="saver.title"
+            :disabled="!settingsStore.settings"
+            :model-value="settings[saver.enabledField] === true"
+            @update:model-value="settingsStore.patchSettings({ [saver.enabledField]: $event })"
           />
         </div>
-      </div>
-      <div class="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
-        <div class="min-w-0 flex-1">
-          <p class="font-medium">
-            Lazy senior dev
-            <a
-              href="https://github.com/DietrichGebert/ponytail"
-              target="_blank"
-              rel="noreferrer"
-              class="text-xs font-normal text-primary underline hover:opacity-80"
-            >
-              (Ponytail)
-            </a>
-          </p>
-          <p class="text-sm text-text-muted">
-            Bias the model toward minimal code: YAGNI, reuse stdlib, deletion over addition
-          </p>
+        <div v-if="settings[saver.enabledField] === true" class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <SegmentedControl
+            size="sm"
+            :aria-label="`${saver.title} level`"
+            :options="saver.levels"
+            :model-value="level(saver).value"
+            @update:model-value="settingsStore.patchSettings({ [saver.levelField]: $event })"
+          />
+          <p class="text-sm text-text-muted">{{ level(saver).effect }}</p>
         </div>
-        <div class="flex items-center gap-3 shrink-0">
-          <div v-if="ponytailEnabled" class="flex flex-col items-end gap-1">
-            <div class="flex items-center gap-1.5">
-              <button
-                v-for="lvl in PONYTAIL_LEVELS"
-                :key="lvl.id"
-                type="button"
-                :title="lvl.desc"
-                :class="[
-                  'px-3 py-1.5 rounded text-xs font-medium border transition-colors',
-                  ponytailLevel === lvl.id
-                    ? 'bg-brand-700 text-white border-primary'
-                    : 'bg-transparent border-border text-text-muted hover:bg-surface-2',
-                ]"
-                @click="handlePonytailLevel(lvl.id)"
-              >
-                {{ lvl.label }}
-              </button>
-            </div>
-            <p class="text-xs text-primary">
-              {{ PONYTAIL_LEVELS.find((lvl) => lvl.id === ponytailLevel)?.desc }}
-            </p>
+      </div>
+
+      <div class="pt-4">
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <h2 class="font-medium">Custom system prompt</h2>
+            <p class="text-sm text-text-muted">Adds your own instruction to every request.</p>
           </div>
-          <Toggle aria-label="Ponytail"
-            :model-value="ponytailEnabled"
-            @update:model-value="handlePonytailEnabled"
+          <Toggle
+            aria-label="Custom system prompt"
+            :disabled="!settingsStore.settings"
+            :model-value="settings.customPromptEnabled === true"
+            @update:model-value="settingsStore.patchSettings({ customPromptEnabled: $event })"
           />
         </div>
-      </div>
-      <div class="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
-        <div class="min-w-0 flex-1">
-          <p class="font-medium">Custom system prompt</p>
-          <p class="text-sm text-text-muted">
-            Appends your own instruction to every request, independently of the savers above
+        <div v-if="settings.customPromptEnabled === true" class="mt-3">
+          <!-- Saved on change, which fires when the field loses focus. -->
+          <textarea
+            aria-label="Custom system prompt text"
+            aria-describedby="custom-prompt-help"
+            :value="settings.customPrompt || ''"
+            rows="4"
+            placeholder="Edit existing files instead of creating new ones."
+            class="w-full rounded-lg border border-border bg-surface-2 p-3 text-sm text-text-main focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
+            @change="savePrompt"
+          />
+          <p id="custom-prompt-help" class="mt-1 text-xs text-text-muted">
+            Saved when you leave the field. Applies to every provider and model. An empty prompt adds nothing.
           </p>
         </div>
-        <Toggle aria-label="Custom prompt"
-          :model-value="customPromptEnabled"
-          @update:model-value="handleCustomPromptEnabled"
-        />
       </div>
-      <div v-if="customPromptEnabled" class="pt-3">
-        <label for="custom-prompt" class="sr-only">Custom system prompt</label>
-        <textarea
-          id="custom-prompt"
-          v-model="customPrompt"
-          rows="4"
-          placeholder="e.g. Prefer editing existing files over creating new ones."
-          class="w-full rounded border border-border bg-transparent p-2 text-xs text-text-main focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none"
-          @blur="handleCustomPromptBlur"
-        />
-        <p class="text-xs text-text-muted mt-1">
-          Applied to every provider and model. Sent as-is to upstream; an empty prompt injects nothing.
-        </p>
-      </div>
-    </Card>
-  </div>
+    </div>
+  </Card>
 </template>

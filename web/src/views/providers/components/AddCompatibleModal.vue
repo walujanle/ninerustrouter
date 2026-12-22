@@ -6,6 +6,8 @@ import Button from "@/components/ui/UiButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Select from "@/components/ui/UiSelect.vue";
+import { post } from "@/utils/api";
+import { attempt } from "@/utils/attempt";
 
 const VARIANT_CONFIG = {
 	openai: {
@@ -16,7 +18,6 @@ const VARIANT_CONFIG = {
 		prefixPlaceholder: "oc-prod",
 		baseUrlHint: "Use the base URL (ending in /v1) for your OpenAI-compatible API.",
 		modelIdPlaceholder: "e.g. gpt-4, claude-3-opus",
-		errorLabel: "OpenAI Compatible",
 		hasApiType: true,
 	},
 	anthropic: {
@@ -28,7 +29,6 @@ const VARIANT_CONFIG = {
 		baseUrlHint:
 			"Use the base URL (ending in /v1) for your Anthropic-compatible API. The system will append /messages.",
 		modelIdPlaceholder: "e.g. claude-3-opus",
-		errorLabel: "Anthropic Compatible",
 		hasApiType: false,
 	},
 } as const;
@@ -66,71 +66,37 @@ const checkModelId = ref("");
 const validating = ref(false);
 const validationResult = ref<Record<string, any> | null>(null);
 
-// openai: reset baseUrl when apiType changes; anthropic: reset checks when opened
 watch(
-	() => (config.value.hasApiType ? formData.apiType : props.isOpen),
-	() => {
-		if (config.value.hasApiType) {
-			formData.baseUrl = config.value.defaultBaseUrl;
-		} else if (props.isOpen) {
-			validationResult.value = null;
-			checkKey.value = "";
-			checkModelId.value = "";
-		}
+	() => props.isOpen,
+	(open) => {
+		if (!open) return;
+		Object.assign(formData, initialFormData());
+		validationResult.value = null;
+		checkKey.value = "";
+		checkModelId.value = "";
 	},
 );
 
 async function handleSubmit() {
-	if (
-		!formData.name.trim() ||
-		!formData.prefix.trim() ||
-		!formData.baseUrl.trim()
-	)
-		return;
 	submitting.value = true;
-	try {
-		const res = await fetch("/api/provider-nodes", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				name: formData.name,
-				prefix: formData.prefix,
-				...(config.value.hasApiType ? { apiType: formData.apiType } : {}),
-				baseUrl: formData.baseUrl,
-				type: config.value.type,
-			}),
-		});
-		const data = await res.json();
-		if (res.ok) {
-			emit("created", data.node);
-			Object.assign(formData, initialFormData());
-			checkKey.value = "";
-			validationResult.value = null;
-		}
-	} catch (error) {
-		console.log(`Error creating ${config.value.errorLabel} node:`, error);
-	} finally {
-		submitting.value = false;
-	}
+	await attempt("Could not add the provider.", async () => {
+		const { node } = await post("/api/provider-nodes", { ...formData, type: config.value.type }) as { node: Record<string, any> };
+		emit("created", node);
+	});
+	submitting.value = false;
 }
 
 async function handleValidate() {
 	validating.value = true;
 	try {
-		const res = await fetch("/api/provider-nodes/validate", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				baseUrl: formData.baseUrl,
-				apiKey: checkKey.value,
-				type: config.value.type,
-				modelId: checkModelId.value.trim() || undefined,
-			}),
-		});
-		const data = await res.json();
-		validationResult.value = data;
-	} catch {
-		validationResult.value = { valid: false, error: "Network error" };
+		validationResult.value = await post("/api/provider-nodes/validate", {
+			baseUrl: formData.baseUrl,
+			apiKey: checkKey.value,
+			type: config.value.type,
+			modelId: checkModelId.value.trim() || undefined,
+		}) as Record<string, any>;
+	} catch (error) {
+		validationResult.value = { valid: false, error: (error as Error).message };
 	} finally {
 		validating.value = false;
 	}
@@ -173,7 +139,7 @@ async function handleValidate() {
         v-model="checkModelId"
         label="Model ID (optional)"
         :placeholder="config.modelIdPlaceholder"
-        hint="If provider lacks /models endpoint, enter a model ID to validate via chat/completions instead."
+        hint="Only needed when the provider has no /models endpoint. The check then sends one chat request."
       />
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
         <Button
@@ -188,7 +154,7 @@ async function handleValidate() {
           <template v-if="validationResult.valid">
             <Badge variant="success">Valid</Badge>
             <span v-if="validationResult.method === 'chat'" class="text-sm text-text-muted">
-              (via inference test)
+              (checked with a chat request)
             </span>
           </template>
           <div v-else class="flex flex-col gap-1">

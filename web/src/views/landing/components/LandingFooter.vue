@@ -44,7 +44,7 @@ import BrandMark from "@/components/BrandMark.vue";
       </div>
 
       <div class="border-t border-[#3a2f27] pt-8 flex flex-col md:flex-row justify-between items-center gap-4">
-        <p class="text-gray-400 text-sm">© 2026 NineRustRouter. All rights reserved.</p>
+        <p class="text-gray-400 text-sm">NineRustRouter is open source under the MIT License.</p>
         <div class="flex gap-6">
           <a class="text-gray-400 hover:text-white text-sm transition-colors" href="https://github.com/walujanle/ninerustrouter" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a class="text-gray-400 hover:text-white text-sm transition-colors" href="https://github.com/walujanle/ninerustrouter/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>

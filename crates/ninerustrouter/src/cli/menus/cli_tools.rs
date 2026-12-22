@@ -57,7 +57,7 @@ pub fn show(ctx: &Ctx, breadcrumb: &[String]) {
         ctx.api.endpoint()
     );
     menu::show_menu_with_back(
-        "🔧 CLI Tools",
+        "CLI Tools",
         breadcrumb,
         "← Back",
         0,
@@ -156,7 +156,7 @@ fn show_claude_menu(ctx: &Ctx, breadcrumb: &[String]) {
 
     let mut items = vec![
         Entry::action(
-            |_| "⚡ Quick Setup (recommended)".to_string(),
+            |_| "Quick Setup (recommended)".to_string(),
             move |v| quick(v),
         ),
         Entry::action(
@@ -184,7 +184,7 @@ fn show_claude_menu(ctx: &Ctx, breadcrumb: &[String]) {
     ];
 
     menu::show_menu_with_back(
-        "🔧 Claude Code Settings",
+        "Claude Code Settings",
         breadcrumb,
         "← Back",
         0,
@@ -377,11 +377,11 @@ fn show_codex_menu(ctx: &Ctx, breadcrumb: &[String]) {
         true
     };
     let mut items = vec![
-        Entry::action(|_| "⚡ Quick Setup".to_string(), move |v| quick(v)),
+        Entry::action(|_| "Quick Setup".to_string(), move |v| quick(v)),
         Entry::action(|_| "Reset to Default".to_string(), move |v| reset(v)),
     ];
     menu::show_menu_with_back(
-        "🤖 Codex CLI Settings",
+        "Codex CLI Settings",
         breadcrumb,
         "← Back",
         0,
@@ -491,11 +491,11 @@ fn show_hermes_menu(ctx: &Ctx, breadcrumb: &[String]) {
         true
     };
     let mut items = vec![
-        Entry::action(|_| "⚡ Quick Setup".to_string(), move |v| quick(v)),
+        Entry::action(|_| "Quick Setup".to_string(), move |v| quick(v)),
         Entry::action(|_| "Reset to Default".to_string(), move |v| reset(v)),
     ];
     menu::show_menu_with_back(
-        "⚡ Hermes Agent Settings",
+        "Hermes Agent Settings",
         breadcrumb,
         "← Back",
         0,

@@ -37,19 +37,13 @@
 }
 
 :root {
-	--color-brand-50: #fdf1ed;
-	--color-brand-100: #fadccf;
-	--color-brand-200: #f4b59c;
 	--color-brand-300: #ee8d6a;
-	--color-brand-400: #ea7855;
 	--color-brand-500: #e56a4a;
 	--color-brand-600: #cc5236;
 	--color-brand-700: #a64027;
 	--color-brand-800: #7a2f1d;
-	--color-brand-900: #4d1e12;
 
 	--color-primary: #a23618;
-	--color-primary-hover: #852b12;
 
 	/* Surfaces & backgrounds (light) */
 	--color-bg: #f6f7f9;
@@ -64,10 +58,8 @@
 	--color-border-subtle: #e3e6eb;
 
 	/* Text */
-	--color-text: #191d24;
 	--color-text-main: #191d24;
 	--color-text-muted: #58616e;
-	--color-text-subtle: #697280;
 
 	/* Status */
 	--color-danger: #cf222e;
@@ -75,25 +67,18 @@
 	--color-warning: #935000;
 	--color-info: #2057ad;
 
-	/* Radius */
-	--radius-brand: 10px;
-	--radius-brand-lg: 14px;
-
 	/* Shadows */
 	--shadow-soft: 0 1px 2px 0 rgba(0, 0, 0, 0.04);
 	--shadow-warm: 0 2px 12px -2px rgba(229, 106, 74, 0.18);
-	--shadow-elevated: 0 12px 28px -4px rgba(60, 50, 45, 0.06);
 	--shadow-elev:
 		inset 0 1px 0 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(15, 23, 42, 0.04),
 		0 12px 36px -8px rgba(15, 23, 42, 0.1);
-	--shadow-focus: 0 0 0 3px rgba(229, 106, 74, 0.18);
 
 	color-scheme: light;
 }
 
 .dark {
 	--color-primary: #ff9d78;
-	--color-primary-hover: #ffb397;
 
 	/* Dark surfaces */
 	--color-bg: #161719;
@@ -106,10 +91,8 @@
 	--color-border: #41444b;
 	--color-border-subtle: #36383d;
 
-	--color-text: #ededed;
 	--color-text-main: #ededed;
 	--color-text-muted: #b4bbc6;
-	--color-text-subtle: #a3abb6;
 
 	--color-danger: #ff8888;
 	--color-success: #22c55e;
@@ -118,18 +101,14 @@
 
 	--shadow-soft: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
 	--shadow-warm: 0 2px 12px -2px rgba(229, 106, 74, 0.25);
-	--shadow-elevated: 0 12px 28px -4px rgba(0, 0, 0, 0.45);
 	--shadow-elev:
 		inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.4),
 		0 16px 48px -8px rgba(0, 0, 0, 0.55);
-	--shadow-focus: 0 0 0 3px rgba(229, 106, 74, 0.18);
 
 	color-scheme: dark;
 }
 
-/* ============================================================
-   Fix native select dropdowns in dark mode
-   ============================================================ */
+/* Native select dropdowns follow the theme. */
 select {
 	color-scheme: light;
 	/* Tailwind v4 dropped the default select cursor; restored here rather than in
@@ -149,20 +128,14 @@ select {
 
 @theme inline {
 	/* Brand scale */
-	--color-brand-50: var(--color-brand-50);
-	--color-brand-100: var(--color-brand-100);
-	--color-brand-200: var(--color-brand-200);
 	--color-brand-300: var(--color-brand-300);
-	--color-brand-400: var(--color-brand-400);
 	--color-brand-500: var(--color-brand-500);
 	--color-brand-600: var(--color-brand-600);
 	--color-brand-700: var(--color-brand-700);
 	--color-brand-800: var(--color-brand-800);
-	--color-brand-900: var(--color-brand-900);
 
 	/* Primary aliases */
 	--color-primary: var(--color-primary);
-	--color-primary-hover: var(--color-primary-hover);
 
 	/* Semantic */
 	--color-bg: var(--color-bg);
@@ -173,41 +146,18 @@ select {
 	--color-sidebar: var(--color-sidebar);
 	--color-border: var(--color-border);
 	--color-border-subtle: var(--color-border-subtle);
-	--color-text: var(--color-text);
 	--color-text-main: var(--color-text-main);
-	--color-text-primary: var(--color-text-main);
 	--color-text-muted: var(--color-text-muted);
-	--color-text-subtle: var(--color-text-subtle);
 	--color-accent: var(--color-brand-500);
 	--color-danger: var(--color-danger);
 	--color-success: var(--color-success);
 	--color-warning: var(--color-warning);
 	--color-info: var(--color-info);
 
-	/* Static fallbacks (explicit per-mode usage if needed) */
-	--color-bg-light: #fcfbf9;
-	--color-bg-dark: #161719;
-	--color-surface-light: #ffffff;
-	--color-surface-dark: #202124;
-	--color-sidebar-light: #f4f1ec;
-	--color-sidebar-dark: #1f1f1e;
-	--color-border-light: #d8dce2;
-	--color-border-dark: #41444b;
-	--color-text-main-light: #191d24;
-	--color-text-main-dark: #ededed;
-	--color-text-muted-light: #58616e;
-	--color-text-muted-dark: #697280;
-
-	/* Radius */
-	--radius-brand: var(--radius-brand);
-	--radius-brand-lg: var(--radius-brand-lg);
-
 	/* Shadows */
 	--shadow-soft: var(--shadow-soft);
 	--shadow-warm: var(--shadow-warm);
-	--shadow-elevated: var(--shadow-elevated);
 	--shadow-elev: var(--shadow-elev);
-	--shadow-focus: var(--shadow-focus);
 
 	/* Fonts - self-hosted Geist (UI) + JetBrains Mono (code). System faces stay in
 	   the stack as the pre-load fallback; the woff2 files win once loaded. */

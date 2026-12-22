@@ -119,8 +119,15 @@ fn main() -> ExitCode {
     // disabled; this is the earliest point it can run.
     router_server::reclaim::tune_allocator();
     let cli = Cli::parse();
-    init_tracing();
-    match run(cli) {
+    let command = cli.command.unwrap_or(Command::Start(cli.listen));
+    // The terminal UI draws on the terminal, so logs may go there only when it
+    // is not running.
+    init_tracing(match command {
+        Command::Serve(_) => true,
+        Command::Start(_) => !cli::term::interactive(),
+        _ => false,
+    });
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ninerustrouter: {e:#}");
@@ -129,8 +136,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> anyhow::Result<()> {
-    match cli.command.unwrap_or(Command::Start(cli.listen)) {
+fn run(command: Command) -> anyhow::Result<()> {
+    match command {
         Command::Interfaces => host::list(),
         Command::ResolveHost { host } => {
             println!("{}", host::checked(host.as_deref())?);
@@ -259,18 +266,15 @@ async fn serve_once(addr: SocketAddr) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Install the Console Log page's capture layer.
+/// Install the Console page's capture layer, plus stderr for a headless server
+/// so a service manager keeps its logs.
 ///
-/// The terminal `fmt` layer is deliberately absent: the server's stdout is
-/// discarded and the app's logging surfaces on the dashboard's Console Log
-/// page. Logs go to the in-memory buffer the SSE route streams, never to the
-/// terminal the TUI is drawing on.
-///
-/// The capture filter is pinned to the app targets at info+ (including
-/// `router_sse`, where the chat request lines are emitted) rather than derived
-/// from `RUST_LOG`, so the page is never mysteriously blank.
-fn init_tracing() {
+/// The page's filter is pinned to the app targets at info+ rather than derived
+/// from `RUST_LOG`, so the page is never mysteriously blank. `RUST_LOG` only
+/// changes what stderr shows.
+fn init_tracing(headless: bool) {
     use router_server::services::console_log::ConsoleLogLayer;
+    use std::io::IsTerminal;
     use tracing_subscriber::EnvFilter;
     // `with_filter` is a `Layer` method; the trait has to be in scope.
     use tracing_subscriber::layer::{Layer, SubscriberExt};
@@ -279,10 +283,18 @@ fn init_tracing() {
     const DEFAULT_TARGETS: &str =
         "ninerustrouter=info,router_server=info,router_db=info,router_sse=info";
 
-    let capture_filter = EnvFilter::new(DEFAULT_TARGETS);
-
+    let stderr = headless.then(|| {
+        tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_ansi(std::io::stderr().is_terminal())
+            .with_filter(
+                EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| EnvFilter::new(DEFAULT_TARGETS)),
+            )
+    });
     let _ = tracing_subscriber::registry()
-        .with(ConsoleLogLayer.with_filter(capture_filter))
+        .with(ConsoleLogLayer.with_filter(EnvFilter::new(DEFAULT_TARGETS)))
+        .with(stderr)
         .try_init();
 }
 

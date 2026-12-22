@@ -11,7 +11,7 @@
 //!   pipes the stream through `pipe_with_disconnect` with the terminal bytes
 //!   the abort path emits.
 //! * [`build_on_stream_complete`] builds the callback that persists the final
-//!   usage row and logs the `📊 done` line.
+//!   usage row and logs the `DONE` line.
 //!
 //! DB-free: the `saveUsage` callback arrives injected, and it returns the
 //! canonicalised usage row for the server layer to write.
@@ -191,7 +191,6 @@ pub async fn handle_streaming_response(
         if let Some(log) = &request.log {
             log.error_line(
                 request.req_tag,
-                "✗",
                 &format!(
                     "BLOCKED {status} · {}/{} · non-SSE ({upstream_content_type})\n    {short_msg}",
                     request.provider, request.model
@@ -339,7 +338,7 @@ fn sanitize_upstream_message(body_text: &str, content_type: &str) -> String {
 
 /// `buildOnStreamComplete({…})`.
 ///
-/// The callback persists the stream's usage row and logs the `📊 done` line.
+/// The callback persists the stream's usage row and logs the `DONE` line.
 #[allow(clippy::too_many_arguments)]
 pub fn build_on_stream_complete(
     provider: String,
@@ -362,7 +361,7 @@ pub fn build_on_stream_complete(
             "total": elapsed
         });
 
-        // Persist the stream usage row (the "📊 done" line below is authoritative).
+        // Persist the stream usage row (the "DONE" line below is authoritative).
         if let Some(row) = save_usage_stats(
             &provider,
             &model,
@@ -376,7 +375,7 @@ pub fn build_on_stream_complete(
             save_usage(row);
         }
         if let Some(log) = &log {
-            log.line(&req_tag, "📊", &format_done_line(usage.as_ref(), &latency));
+            log.line(&req_tag, &format_done_line(usage.as_ref(), &latency));
         }
     };
 
@@ -415,7 +414,7 @@ mod tests {
             connection_id: None,
             tool_name_map: None,
             responses_tools: ResponsesTools::default(),
-            req_tag: "🟢",
+            req_tag: "[REQ1]",
             log: None,
             session_id: None,
             on_stream_complete: None,
@@ -507,13 +506,13 @@ mod tests {
 
         struct TestLog(Arc<Mutex<Vec<String>>>);
         impl ChatLog for TestLog {
-            fn line(&self, _tag: &str, _symbol: &str, message: &str) {
+            fn line(&self, _tag: &str, message: &str) {
                 self.0
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(message.to_string());
             }
-            fn error_line(&self, _tag: &str, _symbol: &str, _message: &str) {}
+            fn error_line(&self, _tag: &str, _message: &str) {}
         }
         impl crate::executors::executor::ExecutorLog for TestLog {
             fn debug(&self, _tag: &str, _message: &str) {}
@@ -529,7 +528,7 @@ mod tests {
             Some("sk-1".into()),
             1_000,
             Some("/v1/chat".into()),
-            "🟢".into(),
+            "[REQ1]".into(),
             Some(Arc::new(TestLog(Arc::clone(&lines)))),
             Arc::new(move |row| {
                 usages_cb

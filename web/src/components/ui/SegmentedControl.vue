@@ -21,7 +21,7 @@ const sizes: Record<string, string> = {
 </script>
 
 <template>
-  <div :class="cn('inline-flex items-center p-1 rounded-[10px] overflow-x-auto', 'bg-surface-2', props.className)">
+  <fieldset :class="cn('inline-flex min-w-0 items-center p-1 rounded-[10px] overflow-x-auto', 'bg-surface-2', props.className)">
     <button
       v-for="option in props.options"
       :key="option.value"
@@ -37,5 +37,5 @@ const sizes: Record<string, string> = {
       <AppIcon v-if="option.icon" :name="option.icon" class="text-[16px] mr-1.5" />
       {{ option.label }}
     </button>
-  </div>
+  </fieldset>
 </template>

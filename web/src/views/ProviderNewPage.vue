@@ -92,7 +92,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         <AppIcon name="arrow_back" class="text-lg" />
         Back to Providers
       </RouterLink>
-      <h1 class="text-3xl font-semibold tracking-tight">Add New Provider</h1>
+      <h2 class="text-3xl font-semibold tracking-tight">Add New Provider</h2>
       <p class="text-text-muted mt-2">
         Configure a new AI provider to use with your applications.
       </p>
