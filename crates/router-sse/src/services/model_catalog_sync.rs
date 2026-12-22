@@ -864,6 +864,7 @@ mod tests {
                 thinking_effort_supported: false,
                 context_window: 100_000,
                 max_output: 32_000,
+                thinking_levels: None,
             },
         }];
         let (models, providers) = build(&catalog, &entries);

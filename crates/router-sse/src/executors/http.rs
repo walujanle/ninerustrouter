@@ -499,7 +499,16 @@ pub async fn prepare_send(
     url: &str,
     proxy_options: &ProxyOptions,
 ) -> Result<SendTarget, SendError> {
-    prepare_send_inner(url, proxy_options, None).await
+    prepare_send_inner(url, proxy_options, None, false).await
+}
+
+/// [`prepare_send`] for a credentialed request to a fixed vendor URL: a redirect
+/// comes back as the 3xx it is, so the token never follows it to another host.
+pub(crate) async fn prepare_send_no_redirect(
+    url: &str,
+    proxy_options: &ProxyOptions,
+) -> Result<SendTarget, SendError> {
+    prepare_send_inner(url, proxy_options, None, true).await
 }
 
 /// Public searches must recheck redirects and keep direct connections on
@@ -508,8 +517,8 @@ pub(crate) async fn prepare_send_inner(
     url: &str,
     proxy_options: &ProxyOptions,
     public_addresses: Option<&[SocketAddr]>,
+    no_redirect: bool,
 ) -> Result<SendTarget, SendError> {
-    let no_redirect = public_addresses.is_some();
     if let Some(relay) = proxy_options
         .vercel_relay_url
         .as_deref()

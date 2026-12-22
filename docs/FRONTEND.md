@@ -142,13 +142,24 @@ The media-providers tree serves the four kinds in `MEDIA_PROVIDER_KINDS`: `embed
 ## Client-side constants coupling
 
 The dashboard guard loads `GET /api/registry` into `useRegistryStore` before dashboard components
-mount. The payload contains the provider categories, media kinds, usage provider IDs, model tables
-and aliases. `src/constants/providers.ts` and `src/constants/models.ts` read these tables synchronously
+mount. The payload contains the provider categories, media kinds, usage provider IDs, model tables,
+aliases and `modelListProviders`, the providers that publish their own model list. `src/constants/providers.ts` and `src/constants/models.ts` read these tables synchronously
 from the store.
 
 `ProvidersPage` renders one section per category that has entries — Free, Free Tier, OAuth and API
 Key. A category the page does not render is a provider no user can reach, so a new category needs a
 section here before a provider can use it.
+
+**A saved model list goes ahead of the shipped table.** `GET /api/providers?include=models` adds
+`liveModels`, the saved list of every active provider, so a picker needs one request instead of one
+per account. `ModelSelectModal` and Basic Chat fall back to the registry table for a provider without
+one. The provider page reads `GET /api/providers/{id}/models` and shows when the list was synced.
+Its Refresh button sends a `POST` to the same path to fetch again. A failed fetch keeps the old
+list and returns a `warning`. `src/utils/liveModels.ts` reads capabilities off a list row for models
+`/api/models` does not know.
+
+`sortProviderCards` (`src/utils/providerCards.ts`) orders each provider section: providers that can
+serve a request now, then registry priority, then name.
 
 Model capabilities (vision / reasoning / context window) come from a separate `GET /api/models` fetch shared by every `useModelCaps` instance (`src/hooks/useModelCaps.ts`). Custom models change at runtime, so that fetch drops its cache and refetches on the `customModelChanged` event.
 

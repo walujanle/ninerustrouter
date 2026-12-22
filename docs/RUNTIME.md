@@ -89,8 +89,8 @@ page; it is diagnostic only and off by default.
 
 ## Schedulers
 
-Three timer loops fire outbound requests with no inbound request to trigger them. All three are
-started from `services::schedulers::start_all`.
+Four timer loops fire outbound requests with no inbound request to trigger them, and a fifth cleans up
+the database. All are started from `services::schedulers::start_all`.
 
 **1. Proactive OAuth token refresh.** 30-minute lead, 5-minute interval, sequential inter-account
 delays (`1.5s + 200ms` jitter) so a batch of refreshes does not look like credential stuffing.
@@ -111,6 +111,17 @@ registry supplies the fallback during startup or upstream outages. Live limits f
 both model entries and combo seat calculations. The snapshot also keeps limits
 for external gateways. A compatible connection can look them up using its
 public prefix.
+
+**4. Provider model lists.** `services/provider_models.rs` in `router-sse` asks each connected
+provider for its own models every six hours and saves the answer in the shared database. One working
+account answers for its provider. A scan runs every minute and starts at most four fetches at a time.
+A failed fetch or an empty answer never replaces a saved list. The next attempt waits half an hour
+and starts from the following account. Changing an account clears the wait. Concurrent callers for
+one provider share one fetch. `/v1/models` and the dashboard pickers read the saved lists.
+CodeBuddy's answer also carries real token limits, which go ahead of the committed table.
+
+**5. Replay cache cleanup.** Hourly, `ThinkingStore::prune_expired` removes stored reasoning past its
+seven days, so it also goes away on an idle install. It makes no outbound request.
 
 ## Ephemeral in-memory state
 

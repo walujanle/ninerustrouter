@@ -672,7 +672,7 @@ fn normalize_opencode_reasoning(model: &str, body: &mut Value) {
     let clean_model = base_model_id(effective_model);
     let supported =
         crate::catalog::get_thinking_levels(Some("opencode"), &clean_model).unwrap_or_default();
-    let is_supported = |level: &str| supported.contains(&level);
+    let is_supported = |level: &str| supported.iter().any(|l| l == level);
     let mut effort = requested.trim().to_lowercase();
     if (effort == "max" || effort == "ultra") && !supported.is_empty() && !is_supported(&effort) {
         if effort == "ultra" && is_supported("max") {

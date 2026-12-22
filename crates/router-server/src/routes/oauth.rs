@@ -297,10 +297,7 @@ async fn import_access_token(state: AppState, provider: &str, token: &str) -> Re
         "testStatus": "active",
     });
 
-    match state
-        .write(move |tx| router_db::repos::connections::create_provider_connection(tx, &data))
-        .await
-    {
+    match state.create_connection(data).await {
         Ok(c) => Json(json!({
             "success": true,
             "connection": {
@@ -325,10 +322,7 @@ async fn save_and_report(
     tokens: Value,
 ) -> Response {
     let data = codex_proxy::connection_payload(provider, auth_type, tokens);
-    match state
-        .write(move |tx| router_db::repos::connections::create_provider_connection(tx, &data))
-        .await
-    {
+    match state.create_connection(data).await {
         Ok(c) => Json(json!({
             "success": true,
             "connection": {
@@ -369,12 +363,7 @@ pub async fn codex_bulk_import(
                 failed += 1;
                 results.push(json!({ "index": i, "ok": false, "error": e }));
             }
-            Ok(data) => match state
-                .write(move |tx| {
-                    router_db::repos::connections::create_provider_connection(tx, &data)
-                })
-                .await
-            {
+            Ok(data) => match state.create_connection(data).await {
                 Ok(c) => {
                     success += 1;
                     results.push(json!({
@@ -472,10 +461,7 @@ pub async fn codex_import_token(
         "testStatus": "active",
     });
 
-    match state
-        .write(move |tx| router_db::repos::connections::create_provider_connection(tx, &data))
-        .await
-    {
+    match state.create_connection(data).await {
         Ok(c) => Json(json!({
             "success": true,
             "connection": {

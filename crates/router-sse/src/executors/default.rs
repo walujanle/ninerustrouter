@@ -631,6 +631,7 @@ impl Executor for DefaultExecutor {
         {
             obj.shift_remove("client_metadata");
         }
+        force_nonempty_content(&self.config, model, &mut transformed);
         if transformed.is_object() {
             strip_unsupported_params(Some(self.provider.as_str()), model, &mut transformed);
         }
@@ -664,6 +665,29 @@ fn quirk_truthy(config: &Transport, key: &str) -> bool {
         .as_ref()
         .and_then(|q| q.get(key))
         .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))
+}
+
+/// `quirks.forceNonEmptyContentModels`: ask the chat template of the listed
+/// models for a visible answer. Without it they can spend the whole reply on
+/// reasoning and return an empty message.
+fn force_nonempty_content(config: &Transport, model: &str, body: &mut Value) {
+    let target = body.get("model").and_then(Value::as_str).unwrap_or(model);
+    let listed = config
+        .quirks
+        .as_ref()
+        .and_then(|q| q.get("forceNonEmptyContentModels"))
+        .and_then(Value::as_array)
+        .is_some_and(|models| models.iter().any(|id| id == target));
+    let Some(obj) = body.as_object_mut().filter(|_| listed) else {
+        return;
+    };
+    let kwargs = obj
+        .entry("chat_template_kwargs")
+        .or_insert_with(|| json!({}));
+    if !kwargs.is_object() {
+        *kwargs = json!({});
+    }
+    kwargs["force_nonempty_content"] = json!(true);
 }
 
 // ─── refresh ─────────────────────────────────────────────────────────────
@@ -1010,6 +1034,22 @@ mod tests {
         // An unknown id gets an empty transport.
         let unknown = DefaultExecutor::new("not-a-provider");
         assert!(unknown.config().base_url.is_none());
+    }
+
+    #[test]
+    fn listed_nvidia_models_are_asked_for_a_visible_answer() {
+        let executor = DefaultExecutor::new("nvidia");
+        let send = |model: &str| {
+            let body = json!({ "model": model, "messages": [],
+                               "chat_template_kwargs": { "enable_thinking": true } });
+            let body = executor.transform_request(model, body, true, &Credentials::default());
+            body["chat_template_kwargs"].clone()
+        };
+        assert_eq!(
+            send("nvidia/nemotron-3.5-lightning-30b-a3b"),
+            json!({ "enable_thinking": true, "force_nonempty_content": true })
+        );
+        assert_eq!(send("nvidia/other"), json!({ "enable_thinking": true }));
     }
 
     fn nous_credentials(base_url: &str) -> Credentials {

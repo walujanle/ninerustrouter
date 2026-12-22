@@ -13,5 +13,5 @@ pub use catalog::{
     capabilities_from_service_kind, capabilities_without_catalog_source, combo_seat_limits,
     default_pricing, get_capabilities_for_model, get_pricing_for_model, get_thinking_levels,
     invalidate_catalog, looks_like_vision_model, match_pattern, set_catalog_source,
-    supports_reasoning,
+    set_live_codebuddy_caps, supports_reasoning,
 };

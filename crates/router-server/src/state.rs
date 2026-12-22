@@ -9,6 +9,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use router_db::{Db, Paths};
+use router_sse::services::provider_models::ProviderModelSync;
+use serde_json::Value;
 
 use crate::auth::login_limiter::Limiter;
 use crate::auth::session::Session;
@@ -25,6 +27,7 @@ pub struct AppState {
     pub paths: Arc<Paths>,
     pub session: Arc<Session>,
     pub limiter: Arc<Limiter>,
+    pub provider_models: Arc<ProviderModelSync>,
     /// `getCliToken()`'s module-level cache. `std::sync::OnceLock` rather than
     /// `tokio`'s, because the guard reads it from a sync context.
     cli_token: Arc<OnceLock<String>>,
@@ -34,6 +37,7 @@ impl AppState {
     pub fn new(db: Db, paths: Paths) -> router_db::DbResult<Self> {
         let session = Session::load(&paths)?;
         Ok(Self {
+            provider_models: Arc::new(ProviderModelSync::new(db.clone())),
             db,
             listener_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, resolve_port())),
             paths: Arc::new(paths),
@@ -45,6 +49,17 @@ impl AppState {
 
     pub(crate) fn local_url(&self) -> String {
         format!("http://{}", local_destination(self.listener_addr))
+    }
+
+    /// Store a new or re-authorized account, then fetch its provider's models.
+    pub async fn create_connection(&self, data: Value) -> router_db::DbResult<Value> {
+        let connection = self
+            .write(move |tx| router_db::repos::connections::create_provider_connection(tx, &data))
+            .await?;
+        if let Some(provider) = connection.get("provider").and_then(Value::as_str) {
+            self.provider_models.connections_changed(provider);
+        }
+        Ok(connection)
     }
 
     /// `getCliToken()`: the machine id under `9r-cli-auth`, computed once.

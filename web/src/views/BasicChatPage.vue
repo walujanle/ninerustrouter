@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Modal from "@/components/ui/UiModal.vue";
-import { useModels } from "@/constants/models";
+import { getModelKind, useModels } from "@/constants/models";
 import {
 	isAnthropicCompatibleProvider,
 	isOpenAICompatibleProvider,
@@ -163,6 +163,11 @@ function getProviderLabel(connection: Record<string, any> | null | undefined): s
 	return connection?.name || humanize(connection?.provider || connection?.id || "provider");
 }
 
+function isChatModel(model: unknown): boolean {
+	const kind = typeof model === "object" ? getModelKind(model as Record<string, any>) : null;
+	return !kind || kind === "llm" || kind === "imageToText";
+}
+
 function normalizeStaticModel(
 	model: Record<string, any>,
 	connection: Record<string, any>,
@@ -199,7 +204,8 @@ function normalizeLiveModel(model: unknown, connection: Record<string, any>): Ch
 	const isCompatible =
 		isOpenAICompatibleProvider(connection.provider) ||
 		isAnthropicCompatibleProvider(connection.provider);
-	if (isCompatible && !rawId.includes("/")) {
+	const prefixed = isCompatible ? rawId.includes("/") : rawId.startsWith(`${connection.provider}/`);
+	if (!prefixed) {
 		requestModel = `${connection.provider}/${rawId}`;
 	}
 
@@ -357,7 +363,7 @@ async function loadData() {
 	loadError.value = "";
 
 	try {
-		const providersRes = await fetch("/api/providers", { cache: "no-store", signal: modelLoad.signal });
+		const providersRes = await fetch("/api/providers?include=models", { cache: "no-store", signal: modelLoad.signal });
 		const providersData = (await providersRes.json().catch(() => ({}))) as Record<string, any>;
 		const connections = Array.isArray(providersData.connections)
 			? providersData.connections.filter(
@@ -399,14 +405,26 @@ async function loadData() {
 			group.providerType = group.providerType || providerType;
 			group.connections.push(connection);
 
-			const staticModels = getModelsByProviderId(providerId)
-				.map((model) => normalizeStaticModel(model, connection))
-				.filter(Boolean) as ChatModel[];
-			group.models.push(...staticModels);
+			if (group.connections.length > 1) continue;
+			const saved = providersData.liveModels?.[providerId] as unknown[] | undefined;
+			const listed = saved?.length
+				? saved.filter(isChatModel).map((model) => normalizeLiveModel(model, connection))
+				: getModelsByProviderId(providerId)
+						.filter(isChatModel)
+						.map((model) => normalizeStaticModel(model, connection));
+			group.models = listed.filter(Boolean) as ChatModel[];
 		}
 
+		// Compatible nodes have no saved list. One of a node's accounts answers for it.
+		const nodeConnections = Array.from(providerMap.values())
+			.filter(
+				({ providerId }) =>
+					isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId),
+			)
+			.map((group) => group.connections[0]);
+
 		const liveResults = await Promise.all(
-			connections.map(async (connection: Record<string, any>) => {
+			nodeConnections.map(async (connection: Record<string, any>) => {
 				try {
 					const response = await fetch(`/api/providers/${connection.id}/models`, {
 						cache: "no-store",
@@ -415,6 +433,7 @@ async function loadData() {
 					const data = (await response.json().catch(() => ({}))) as Record<string, any>;
 					if (!response.ok) return { connection, models: [] as ChatModel[] };
 					const models = parseProviderModelsPayload(data)
+						.filter(isChatModel)
 						.map((model) => normalizeLiveModel(model, connection))
 						.filter(Boolean) as ChatModel[];
 					return { connection, models };

@@ -125,7 +125,7 @@ The guard fails closed. `/systemone` is listed among the public LLM prefixes so 
 
 **Frontend is built, not generated.** `web/` is Vue 3 + Vite + Tailwind + Biome; the release build embeds `web/dist` into the binary.
 
-**The process is a daemon, not a router.** Three schedulers run on timers (proactive token refresh, quota auto-ping, model-catalog sync), several process-global state maps are deliberately ephemeral, and the outbound proxy is applied at boot and on every settings write. A request-path reading of the code misses all of this. See `docs/RUNTIME.md`.
+**The process is a daemon, not a router.** Five schedulers run on timers (proactive token refresh, quota auto-ping, model-catalog sync, provider model lists, replay-cache cleanup), several process-global state maps are deliberately ephemeral, and the outbound proxy is applied at boot and on every settings write. A request-path reading of the code misses all of this. See `docs/RUNTIME.md`.
 
 **Naming splits by audience.** Every user-visible string reads NineRustRouter; every functional identifier stays `9router`. The `~/.9router` data directory (`APP_NAME` in `crates/router-db/src/paths.rs`), the `sk_9router` default key, the `9router.cliTool*` localStorage keys, the `model_provider = "9router"` / `[model_providers.9router]` TOML keys and the `x-9router-token-saver` header are each a stored or on-the-wire contract with something outside this process: a shared database, a saved browser preset, a configured CLI tool. Renaming one breaks that contract, so the two spellings are deliberate.
 
@@ -137,7 +137,7 @@ The guard fails closed. `/systemone` is listed among the public LLM prefixes so 
 
 Full detail in `docs/DB-PARITY.md`. The short version:
 
-- 11 tables, declared in `crates/router-db/src/schema.rs` with exact column order and types. `kv` keeps its composite `PRIMARY KEY (scope, key)`; `settings` keeps `CHECK (id = 1)`.
+- 12 tables, declared in `crates/router-db/src/schema.rs` with exact column order and types. `kv` keeps its composite `PRIMARY KEY (scope, key)`; `settings` keeps `CHECK (id = 1)`.
 - PRAGMA set at open: `journal_mode=WAL`, `synchronous=NORMAL`, `temp_store=MEMORY`, `mmap_size=30000000`, `cache_size=-64000`, `foreign_keys=ON`, `busy_timeout=5000`. Those are the shared-file contract and stay byte-identical. ninerustrouter then applies a connection-local `MEMORY_PRAGMA_SQL` overlay (`cache_size = -2000`) that never reaches the file header; see `docs/DB-PARITY.md`.
 - JSON-in-TEXT is `JSON.stringify(v ?? null)`. In Rust that means `preserve_order` (IndexMap) and **no** `skip_serializing_if`: `undefined` becomes `null` and the key stays.
 - Timestamps are `Date.toISOString()`: UTC, millisecond precision, trailing `Z`. Use `router_db::time::to_iso`.
@@ -187,7 +187,7 @@ Detail in `docs/FRONTEND.md`. Summary:
 | R11 | **Frontend constants coupling.** Client files need provider/model/capability data. | Serve it from the Rust API; do not duplicate the tables in TypeScript. |
 | R12 | **Translator edge cases.** Translation is lossy by design and some pairs carry documented quirks. | Per-pair tests; a fix carries its own changelog entry. |
 | R13 | **Launcher behaviour.** Kill-by-port, crash-restart, readiness poll, update check. | Folded into the binary as `ninerustrouter serve` / `start`. |
-| R14 | **Autonomous schedulers.** Three timer loops fire outbound calls with no inbound request; a request-path reading of the code misses them entirely. | Enumerated in `RUNTIME.md`. |
+| R14 | **Autonomous schedulers.** Four timer loops fire outbound calls with no inbound request; a request-path reading of the code misses them entirely. | Enumerated in `RUNTIME.md`. |
 | R15 | **Ephemeral state with load-bearing semantics.** Combo rotation resets on restart, and losing it changes which account serves a request. | Keep the semantics; mark the rest explicitly "reset on restart, correct". |
 | R16 | **Files outside the database.** `jwt-secret`, `cli-secret`, machine ID, `model-catalog.json`, backups, updater status. Regenerating the secrets invalidates live API keys and CLI tokens. | Keep every path and format; see the table in `DB-PARITY.md`. |
 | R17 | **Startup ordering.** The DB has to be migrated before any scheduler starts, or the schedulers read connections the moment they come up. | Recreate the sequence explicitly in `main.rs`; DB adapter before schedulers. |

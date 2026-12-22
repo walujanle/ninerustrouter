@@ -16,6 +16,7 @@ export interface RegistryPayload {
 	mediaProviderKinds: Array<Record<string, any>>;
 	usageSupportedProviders: string[];
 	usageApikeyProviders: string[];
+	modelListProviders: string[];
 	providerModels: Record<string, Array<Record<string, any>>>;
 	providerIdToAlias: Record<string, string>;
 }
@@ -47,6 +48,7 @@ export const useRegistryStore = defineStore("registry", {
 			state.payload?.usageSupportedProviders || [],
 		USAGE_APIKEY_PROVIDERS: (state) =>
 			state.payload?.usageApikeyProviders || [],
+		MODEL_LIST_PROVIDERS: (state) => state.payload?.modelListProviders || [],
 		PROVIDER_MODELS: (state) => state.payload?.providerModels || {},
 		PROVIDER_ID_TO_ALIAS: (state) => state.payload?.providerIdToAlias || {},
 	},

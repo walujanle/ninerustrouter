@@ -13,6 +13,7 @@ import {
 import { useModelCaps } from "@/hooks/useModelCaps";
 import { get } from "@/utils/api";
 import { getDeactivatedProviderIds } from "@/utils/connectionStatus";
+import { liveModelCaps } from "@/utils/liveModels";
 import { filterModelsByQuery, matchesSearch, parseSearchQuery } from "@/utils/modelSearchFilter";
 
 interface ActiveProvider {
@@ -78,6 +79,10 @@ const combos = ref<Array<Record<string, any>>>([]);
 const providerNodes = ref<Array<Record<string, any>>>([]);
 const customModels = ref<Array<Record<string, any>>>([]);
 const disabledModels = ref<Record<string, string[]>>({});
+// Each provider's own saved model list; the shipped catalog covers the rest.
+const liveModels = ref<Record<string, Array<Record<string, any>>>>({});
+const catalogModels = (providerId: string) =>
+	liveModels.value[providerId] ?? getModelsByProviderId(providerId);
 
 /**
  * The connection list is refetched on open because the prop goes stale: a
@@ -102,7 +107,10 @@ watch(
 			}
 		}
 
-		void load("/api/providers", (data) => { fetchedConnections.value = data.connections ?? null; });
+		void load("/api/providers?include=models", (data) => {
+			fetchedConnections.value = data.connections ?? null;
+			liveModels.value = data.liveModels ?? {};
+		});
 		void load("/api/combos", (data) => { combos.value = data.combos ?? []; });
 		void load("/api/provider-nodes", (data) => { providerNodes.value = data.nodes ?? []; });
 		void load("/api/models/custom", (data) => { customModels.value = data.models ?? []; });
@@ -250,7 +258,7 @@ const groupedModels = computed<Record<string, any>>(() => {
 				const registeredTyped = customRegisteredModels.filter((m) => getModelKind(m) === props.kindFilter);
 				combined = [
 					...registeredTyped,
-					...getModelsByProviderId(providerId)
+					...catalogModels(providerId)
 						.filter((m) => getModelKind(m) === props.kindFilter)
 						.map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) }))
 						.filter((m) => !registeredTyped.some((registered) => registered.value === m.value)),
@@ -264,9 +272,9 @@ const groupedModels = computed<Record<string, any>>(() => {
 				// LLM/null kind: merge hardcoded models with user-added models
 				const registeredLlms = customRegisteredModels.filter((m) => !getModelKind(m) || getModelKind(m) === "llm");
 				const seen = new Set([...aliasModels, ...registeredLlms].map((m) => m.value));
-				const hardcoded = getModelsByProviderId(providerId)
+				const hardcoded = catalogModels(providerId)
 					.filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
-					.map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) }))
+					.map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) }))
 					.filter((m) => !seen.has(m.value));
 				combined = [
 					...registeredLlms,
@@ -340,7 +348,7 @@ const groupedModels = computed<Record<string, any>>(() => {
 				hasModels: mergedModels.length > 0,
 			};
 		} else {
-			const hardcodedModels = getModelsByProviderId(providerId);
+			const hardcodedModels = catalogModels(providerId);
 			const hardcodedIds = new Set(hardcodedModels.map((m) => m.id));
 
 			// Custom models: if no hardcoded models (e.g. openrouter), show all aliases for
@@ -366,7 +374,7 @@ const groupedModels = computed<Record<string, any>>(() => {
 				.map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, isCustom: true }));
 
 			const merged = [
-				...hardcodedModels.map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) })),
+				...hardcodedModels.map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) })),
 				...customAliasModels,
 				...customRegisteredModels,
 			];
@@ -406,7 +414,7 @@ const groupedModels = computed<Record<string, any>>(() => {
 			...(disabledModels.value[providerId] || []),
 		]);
 		if (disabledIds.size === 0) continue;
-		group.models = group.models.filter((m: any) => !disabledIds.has(m.id));
+		group.models = disabledIds.has("*") ? [] : group.models.filter((m: any) => !disabledIds.has(m.id));
 		if (group.models.length === 0) delete groups[providerId];
 	}
 
@@ -468,7 +476,7 @@ const filteredGroups = computed(() => {
 		// Filter by input-modality capability (vision/pdf/audioInput/videoInput).
 		if (props.capFilter) {
 			models = models.filter(
-				(m: any) => (getCaps(m.value) as Record<string, any> | null)?.[props.capFilter as string] === true,
+				(m: any) => ((getCaps(m.value) ?? m.caps) as Record<string, any> | null)?.[props.capFilter as string] === true,
 			);
 			if (models.length === 0) continue;
 		}
@@ -703,11 +711,11 @@ function handleClose() {
               <template v-else-if="model.isCustom">
                 {{ model.name }}
                 <span class="text-[9px] opacity-60 font-normal">custom</span>
-                <CapacityBadges :caps="getCaps(model.value)" />
+                <CapacityBadges :caps="getCaps(model.value) ?? model.caps" />
               </template>
               <template v-else>
                 {{ model.name }}
-                <CapacityBadges :caps="getCaps(model.value)" />
+                <CapacityBadges :caps="getCaps(model.value) ?? model.caps" />
               </template>
             </span>
           </button>

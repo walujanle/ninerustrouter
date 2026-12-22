@@ -1,4 +1,4 @@
-//! The three process-level schedulers, started once from `serve_once`.
+//! The five process-level schedulers, started once from `serve_once`.
 //! See `docs/RUNTIME.md`.
 //!
 //! 1. **Proactive OAuth token refresh.** The due-connection predicate is the
@@ -10,9 +10,13 @@
 //!    rides the same usage read.
 //! 3. **Model catalog sync**, a self-contained task in
 //!    `router_sse::services::model_catalog_sync`.
+//! 4. **Provider model lists**, every six hours per provider, in
+//!    `router_sse::services::provider_models`.
+//! 5. **Replay cache cleanup**, hourly, so expired reasoning goes away on an
+//!    idle install too.
 //!
 //! Fail-open everywhere: a tick error or a per-connection failure never kills
-//! the interval. The three loops run on the runtime the server is served from,
+//! the interval. The loops run on the runtime the server is served from,
 //! so they stop when the process stops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +25,7 @@ use std::time::Duration;
 use dashmap::DashMap;
 use serde_json::{Value, json};
 
+use router_db::repos::thinking::ThinkingStore;
 use router_sse::credentials::Credentials;
 use router_sse::executors::executor::ExecuteRequest;
 use router_sse::executors::get_executor;
@@ -46,6 +51,8 @@ pub async fn start_all(state: AppState) {
     model_catalog_sync::install_catalog_source().await;
 
     start_background_token_refresh(state.clone());
+    state.provider_models.start();
+    start_thinking_cleanup(&state);
 
     let settings = state
         .read(router_db::repos::settings::get_settings)
@@ -64,6 +71,8 @@ const REFRESH_INITIAL_DELAY_MS: Duration = Duration::from_secs(10);
 /// Delay between two connection refreshes in one sweep.
 const NORMAL_DELAY_MS: u64 = 1_500;
 
+const THINKING_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 /// Reads an environment flag: `1`, `true`, `yes` or `on` is true.
 fn truthy_env(name: &str) -> bool {
     std::env::var(name)
@@ -80,6 +89,17 @@ fn env_ms(name: &str, fallback: u64) -> u64 {
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(fallback)
+}
+
+fn start_thinking_cleanup(state: &AppState) {
+    let store = std::sync::Arc::new(ThinkingStore::new(state.db.clone()));
+    tokio::spawn(async move {
+        loop {
+            let store = std::sync::Arc::clone(&store);
+            let _ = tokio::task::spawn_blocking(move || store.prune_expired()).await;
+            tokio::time::sleep(THINKING_CLEANUP_INTERVAL).await;
+        }
+    });
 }
 
 fn start_background_token_refresh(state: AppState) {

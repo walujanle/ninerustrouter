@@ -20,6 +20,7 @@ pub mod model_catalog_sync;
 pub mod nous;
 pub mod oauth_flow;
 pub mod ping;
+pub mod provider_models;
 pub mod proxy_test;
 pub mod single_flight;
 pub mod stats_emitter;

@@ -48,6 +48,10 @@ const PATTERN_THINKING: Array<{
 		levels: ["none", "low", "medium", "high", "xhigh"],
 	},
 	{
+		pattern: "*muse-ember*",
+		levels: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+	},
+	{
 		pattern: "*deepseek-v4.*",
 		levels: ["none", "low", "medium", "high", "xhigh", "max"],
 	},

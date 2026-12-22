@@ -203,10 +203,7 @@ async fn callback(
     };
 
     let data = connection_payload("codex", "oauth", tokens);
-    let created = match state
-        .write(move |tx| router_db::repos::connections::create_provider_connection(tx, &data))
-        .await
-    {
+    let created: Value = match state.create_connection(data).await {
         Ok(c) => c,
         Err(e) => return fail(&state_key, &e.to_string()),
     };

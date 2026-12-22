@@ -14,6 +14,7 @@ import { getModelKind, useModels } from "@/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider, useProviders } from "@/constants/providers";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/hooks/useModelCaps";
+import { liveModelCaps } from "@/utils/liveModels";
 import { getProviderCustomModelRows } from "@/utils/providerCustomModels";
 import { getProviderIconSrc, markProviderIconMissing } from "@/utils/providerIcon";
 import { fetchSuggestedModels } from "@/utils/providerModelsFetcher";
@@ -42,7 +43,7 @@ const router = useRouter();
 const providerId = String(route.params.id || "");
 
 const { getCaps } = useModelCaps();
-const { getModelsByProviderId, PROVIDER_MODELS } = useModels();
+const { getModelsByProviderId, hasModelList, PROVIDER_MODELS } = useModels();
 const {
 	OAUTH_PROVIDERS,
 	APIKEY_PROVIDERS,
@@ -133,7 +134,19 @@ const supportsApiKeyAuth = computed(
 	() => !!APIKEY_PROVIDERS[providerId] || authModes.value.includes("apikey"),
 );
 const isFreeNoAuth = computed(() => !!FREE_PROVIDERS[providerId]?.noAuth);
-const models = computed(() => getModelsByProviderId(providerId));
+// The provider's own list once it is synced, else the shipped catalog.
+const liveModels = ref<Array<Record<string, any>>>([]);
+const modelSyncedAt = ref<number | null>(null);
+const modelSyncError = ref("");
+const syncingModels = ref(false);
+const models = computed(() =>
+	liveModels.value.length > 0 ? liveModels.value : getModelsByProviderId(providerId),
+);
+const liveCapsById = computed(
+	() => new Map(liveModels.value.map((model) => [model.id, liveModelCaps(model)])),
+);
+const capsFor = (modelId: string) =>
+	getCaps(`${providerId}/${modelId}`) || liveCapsById.value.get(modelId) || null;
 const providerAlias = computed(() => getProviderAlias(providerId));
 const isOpenAICompatible = computed(() => isOpenAICompatibleProvider(providerId));
 const isAnthropicCompatible = computed(() => isAnthropicCompatibleProvider(providerId));
@@ -156,7 +169,7 @@ function resolveThinkingSuffix(modelId: string): string | null {
 	const levels = getThinkingLevels(
 		providerId,
 		modelId,
-		getCaps(`${providerId}/${modelId}`),
+		capsFor(modelId),
 		providerModelRows.value,
 	);
 	return levels?.includes(thinkingMode.value) ? thinkingMode.value : null;
@@ -173,7 +186,7 @@ const providerThinkingLevels = computed(() => {
 		const levels = getThinkingLevels(
 			providerId,
 			modelId,
-			getCaps(`${providerId}/${modelId}`),
+			capsFor(modelId),
 			providerModelRows.value,
 		);
 		if (levels) for (const l of levels) if (l !== "none") set.add(l);
@@ -311,6 +324,58 @@ async function fetchCustomModels() {
 	} catch (error) {
 		console.log("Error fetching custom models:", error);
 	}
+}
+
+// Any of the provider's accounts can answer; the server picks one that works.
+const catalogConnection = computed(() =>
+	isCompatible.value || !hasModelList(providerId)
+		? undefined
+		: connections.value.find((connection) => connection.isActive !== false),
+);
+
+let modelRequest = 0;
+async function loadModels(refresh = false) {
+	const request = ++modelRequest;
+	modelSyncError.value = "";
+	const connection = catalogConnection.value;
+	if (!connection) {
+		liveModels.value = [];
+		modelSyncedAt.value = null;
+		syncingModels.value = false;
+		return;
+	}
+	syncingModels.value = true;
+	try {
+		const res = await fetch(`/api/providers/${encodeURIComponent(connection.id)}/models`, {
+			method: refresh ? "POST" : "GET",
+			cache: "no-store",
+		});
+		const data = await res.json();
+		if (request !== modelRequest) return;
+		if (!res.ok) throw new Error(data.error || "Could not load models");
+		modelSyncError.value = data.warning || "";
+		modelSyncedAt.value = data.syncedAt ?? null;
+		liveModels.value = data.models || [];
+	} catch (error) {
+		if (request === modelRequest)
+			modelSyncError.value = (error as Error).message || "Could not load models";
+	} finally {
+		if (request === modelRequest) syncingModels.value = false;
+	}
+}
+
+// The suggested free models matter only while there is no full list.
+async function loadSuggestedModels() {
+	const fetcher = (
+		OAUTH_PROVIDERS[providerId] ||
+		APIKEY_PROVIDERS[providerId] ||
+		FREE_PROVIDERS[providerId] ||
+		FREE_TIER_PROVIDERS[providerId]
+	)?.modelsFetcher;
+	suggestedModels.value = [];
+	if (!fetcher || catalogConnection.value) return;
+	const list = await fetchSuggestedModels(fetcher);
+	if (!catalogConnection.value) suggestedModels.value = list;
 }
 
 async function fetchConnections() {
@@ -1029,20 +1094,18 @@ onMounted(() => {
 	fetchAliases();
 	fetchCustomModels();
 	fetchDisabledModels();
-
-	// Fetch suggested models from the provider's public API (if configured).
-	const fetcher = (
-		OAUTH_PROVIDERS[providerId] ||
-		APIKEY_PROVIDERS[providerId] ||
-		FREE_PROVIDERS[providerId] ||
-		FREE_TIER_PROVIDERS[providerId]
-	)?.modelsFetcher;
-	if (fetcher) {
-		fetchSuggestedModels(fetcher).then((list) => {
-			suggestedModels.value = list;
-		});
-	}
 });
+
+// Runs once the connections are in, and again when the account behind the list
+// changes.
+watch(
+	() => [loading.value, catalogConnection.value?.id, catalogConnection.value?.updatedAt],
+	([isLoading]) => {
+		if (isLoading) return;
+		void loadModels();
+		void loadSuggestedModels();
+	},
+);
 
 // Drop selections whose connection no longer exists.
 watch(connections, () => {
@@ -1404,7 +1467,15 @@ watch(connections, () => {
             <option v-for="opt in thinkingOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
         </div>
-        <div v-if="!isCompatible" class="flex gap-2">
+        <div v-if="!isCompatible" class="flex flex-wrap items-center gap-2">
+          <template v-if="catalogConnection">
+            <span v-if="modelSyncedAt" class="text-xs text-text-muted">
+              Last sync {{ new Date(modelSyncedAt).toLocaleString() }}
+            </span>
+            <Button size="sm" variant="secondary" icon="refresh" :disabled="syncingModels" @click="loadModels(true)">
+              {{ syncingModels ? "Syncing..." : "Refresh" }}
+            </Button>
+          </template>
           <Button
             v-if="disabledModelIds.length > 0"
             size="sm"
@@ -1425,6 +1496,7 @@ watch(connections, () => {
           </Button>
         </div>
       </div>
+      <p v-if="modelSyncError" role="status" class="mb-3 text-xs text-red-500 wrap-break-word">{{ modelSyncError }}</p>
       <div v-if="modelsTestError" class="mb-3">
         <p class="text-xs text-red-500 wrap-break-word">{{ modelsTestError }}</p>
         <div v-if="showChinaLink" class="mt-1.5">
@@ -1486,7 +1558,7 @@ watch(connections, () => {
           :is-testing="testingModelIds.has(model.id)"
           :is-free="model.isFree"
           :has-disable="true"
-          :caps="getCaps(`${providerId}/${model.id}`)"
+          :caps="capsFor(model.id)"
           :thinking-suffix="resolveThinkingSuffix(model.id)"
           @copy="copy"
           @delete-alias="handleDeleteExistingAlias(model.id)"

@@ -51,6 +51,11 @@ pub struct Capabilities {
     pub thinking_effort_supported: bool,
     pub context_window: i64,
     pub max_output: i64,
+    /// The exact effort set the endpoint accepts, when the table declares one.
+    /// Read through [`get_thinking_levels`], which also applies the pattern and
+    /// format defaults, so the raw row stays out of the JSON projection.
+    #[serde(default, skip_serializing)]
+    pub thinking_levels: Option<Vec<String>>,
 }
 
 /// `thinkingRange`: `{ min, max }` for budget formats.
@@ -80,6 +85,7 @@ struct CapsPatch {
     thinking_effort_supported: Option<bool>,
     context_window: Option<i64>,
     max_output: Option<i64>,
+    thinking_levels: Option<Vec<String>>,
 }
 
 impl CapsPatch {
@@ -111,6 +117,10 @@ impl CapsPatch {
                 .unwrap_or(base.thinking_effort_supported),
             context_window: self.context_window.unwrap_or(base.context_window),
             max_output: self.max_output.unwrap_or(base.max_output),
+            thinking_levels: self
+                .thinking_levels
+                .clone()
+                .or_else(|| base.thinking_levels.clone()),
         }
     }
 }
@@ -484,6 +494,9 @@ pub fn capabilities_without_catalog_source(provider: Option<&str>, model: &str) 
 
 fn compute_capabilities(provider: Option<&str>, model: &str, use_source: bool) -> Capabilities {
     let default = &CATALOG.default_capabilities;
+    // The tables are keyed by provider id, while combo seats and the picker
+    // name a provider by its alias (`cbai`, `bzl`, `ocg`).
+    let provider = provider.map(|p| crate::providers::registry::registry().resolve_alias(p));
 
     let base_model = model.rsplit('/').next().unwrap_or(model);
 
@@ -508,7 +521,14 @@ fn compute_capabilities(provider: Option<&str>, model: &str, use_source: bool) -
         return caps;
     }
 
-    // 1. Provider-specific override
+    // 1. Provider-specific override, the vendor's live numbers ahead of the
+    // committed snapshot.
+    if use_source
+        && provider == Some(CODEBUDDY)
+        && let Some(live) = live_codebuddy_caps(base_model)
+    {
+        return live.apply(default);
+    }
     if let Some(provider) = provider
         && let Some(provider_caps) = CATALOG.provider_capabilities.get(provider)
     {
@@ -528,9 +548,18 @@ fn compute_capabilities(provider: Option<&str>, model: &str, use_source: bool) -
         return p.apply(default);
     }
 
-    // 3. Pattern match, first hit wins
+    // 3. Pattern match, first hit wins. A display-style id ("DeepSeek V4 Pro")
+    // is tried with its separators folded to the hyphens the patterns use.
+    let hyphenated = base_model
+        .contains([' ', '_', '\t'])
+        .then(|| SEPARATORS.replace_all(base_model, "-"));
     for entry in &CATALOG.pattern_capabilities {
-        if match_pattern(&entry.pattern, base_model) || match_pattern(&entry.pattern, model) {
+        if match_pattern(&entry.pattern, base_model)
+            || match_pattern(&entry.pattern, model)
+            || hyphenated
+                .as_deref()
+                .is_some_and(|id| match_pattern(&entry.pattern, id))
+        {
             return refine(Some(&entry.caps), provider, model, use_source);
         }
     }
@@ -538,6 +567,39 @@ fn compute_capabilities(provider: Option<&str>, model: &str, use_source: bool) -
     // 4. Floor
     refine(None, provider, model, use_source)
 }
+
+const CODEBUDDY: &str = "codebuddy-intl";
+
+/// CodeBuddy's capability rows as its config endpoint last published them, keyed
+/// by model id and alias. Empty until the first sync, or a saved one, lands.
+static LIVE_CODEBUDDY: LazyLock<std::sync::RwLock<HashMap<String, CapsPatch>>> =
+    LazyLock::new(Default::default);
+
+fn live_codebuddy_caps(model: &str) -> Option<CapsPatch> {
+    let model = crate::thinking::strip_thinking_suffix(model);
+    LIVE_CODEBUDDY.read().ok()?.get(&model).cloned()
+}
+
+/// Replace the live CodeBuddy rows. An unreadable row is dropped, so its model
+/// keeps the committed numbers.
+pub fn set_live_codebuddy_caps(rows: impl Iterator<Item = (String, Value)>) {
+    let rows = rows
+        .filter_map(|(id, caps)| Some((id, serde_json::from_value(caps).ok()?)))
+        .collect();
+    if let Ok(mut live) = LIVE_CODEBUDDY.write() {
+        *live = rows;
+    }
+    invalidate_catalog();
+}
+
+/// Held by the tests that bump the process-wide generation or need it to stand
+/// still.
+#[cfg(test)]
+pub(crate) static GENERATION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Runs of the separators a display-style model id uses in place of `-`.
+static SEPARATORS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\s_]+").expect("static pattern"));
 
 /// Access to the models.dev snapshot installed by the catalog sync service.
 pub struct CatalogSource {
@@ -793,6 +855,7 @@ static PRICING_CACHE: LazyLock<std::sync::RwLock<HashMap<ModelKey, Option<&'stat
     LazyLock::new(Default::default);
 
 fn resolve_pricing(provider: Option<&str>, model: &str) -> Option<&'static Pricing> {
+    let provider = provider.map(|p| crate::providers::registry::registry().resolve_alias(p));
     if let Some(provider) = provider
         && let Some(p) = CATALOG
             .provider_pricing
@@ -880,6 +943,9 @@ fn format_levels(thinking_format: Option<&str>) -> &'static [&'static str] {
     }
 }
 
+/// Muse Ember's levels, identical on every lane that serves it.
+const MUSE_EMBER_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /// `CODEX_GPT_5_6_LEVELS`.
 const CODEX_GPT_5_6_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -906,6 +972,19 @@ static PATTERN_THINKING: LazyLock<Vec<ThinkingPattern>> = LazyLock::new(|| {
             ],
         ),
         (Some("codex"), "*gpt-5.6-luna*", CODEX_GPT_5_6_LEVELS),
+        (
+            None,
+            "*gemini-helium*",
+            &["minimal", "low", "medium", "high", "xhigh"],
+        ),
+        (None, "*gemini-4-neon*", &["low", "medium", "high", "xhigh"]),
+        (
+            None,
+            "*gemini-4-hydrogen*",
+            &["low", "medium", "high", "xhigh"],
+        ),
+        // The rest of Gemini 4 rejects "minimal" with a 400.
+        (None, "*gemini-4*", &["low", "medium", "high"]),
         // Codex cannot disable thinking.
         (None, "*codex*", &["low", "medium", "high", "xhigh"]),
         (
@@ -913,6 +992,7 @@ static PATTERN_THINKING: LazyLock<Vec<ThinkingPattern>> = LazyLock::new(|| {
             "*mimo*v2.6*",
             &["none", "low", "medium", "high", "xhigh"],
         ),
+        (None, "*muse-ember*", MUSE_EMBER_LEVELS),
         // DeepSeek v4.*: "none" on the anthropic route is a 400 (disable instead).
         (
             None,
@@ -930,21 +1010,53 @@ static PATTERN_THINKING: LazyLock<Vec<ThinkingPattern>> = LazyLock::new(|| {
 /// `getThinkingLevels(provider, model)`: the valid level set for the UI picker,
 /// or `None` when the model cannot reason. A model that cannot disable thinking
 /// drops `"none"` from its set.
-pub fn get_thinking_levels(provider: Option<&str>, model: &str) -> Option<Vec<&'static str>> {
+///
+/// A declared set wins over the pattern table: Codex declares it on the registry
+/// row, every other provider in its capability row.
+pub fn get_thinking_levels(provider: Option<&str>, model: &str) -> Option<Vec<String>> {
+    let provider = provider.map(|p| crate::providers::registry::registry().resolve_alias(p));
     let caps = get_capabilities_for_model(provider, model);
     if !caps.reasoning {
         return None;
     }
+    let declared = if provider == Some("codex") {
+        codex_model_levels(&crate::thinking::strip_thinking_suffix(model))
+    } else {
+        caps.thinking_levels.clone()
+    };
     let hit = PATTERN_THINKING.iter().find(|(p, pattern, _)| {
         p.is_none_or(|p| Some(p) == provider) && match_pattern(pattern, model)
     });
-    let mut levels = hit
-        .map(|(_, _, levels)| levels.to_vec())
-        .unwrap_or_else(|| format_levels(caps.thinking_format.as_deref()).to_vec());
+    let mut levels = declared.unwrap_or_else(|| {
+        hit.map(|(_, _, levels)| *levels)
+            .unwrap_or_else(|| format_levels(caps.thinking_format.as_deref()))
+            .iter()
+            .map(|level| (*level).to_string())
+            .collect()
+    });
     if !caps.thinking_can_disable {
-        levels.retain(|l| *l != "none");
+        levels.retain(|l| l != "none");
     }
     Some(levels)
+}
+
+/// `thinkingLevels` off a Codex registry row.
+fn codex_model_levels(model: &str) -> Option<Vec<String>> {
+    crate::providers::registry::registry()
+        .get("codex")?
+        .models
+        .as_ref()?
+        .iter()
+        .find(|entry| entry.id == model)?
+        .extra
+        .get("thinkingLevels")?
+        .as_array()
+        .map(|levels| {
+            levels
+                .iter()
+                .filter_map(|level| level.as_str().map(str::to_string))
+                .collect()
+        })
 }
 
 /// `calculateCostFromTokens(tokens, pricing)`: `prompt_tokens` is
@@ -1007,6 +1119,43 @@ pub fn calculate_cost_from_tokens(tokens: &serde_json::Value, pricing: &Pricing)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_levels_and_provider_aliases_reach_the_picker() {
+        let levels = |p: &str, m: &str| get_thinking_levels(Some(p), m).unwrap();
+        assert_eq!(
+            levels("codex", "gpt-6.3-astra"),
+            ["low", "medium", "high", "xhigh", "max", "persistent"]
+        );
+        assert_eq!(levels("codebuddy-intl", "hy4std"), ["high"]);
+        // The dashboard names CodeBuddy and BazaarLink by alias.
+        assert_eq!(
+            levels("cbai", "deepseek-v4.1-flash"),
+            ["low", "high", "max"]
+        );
+        assert_eq!(levels("bzl", "qwen4-max"), ["none", "low", "high", "xhigh"]);
+        assert_eq!(
+            levels("openrouter", "meta/muse-ember-1.1"),
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+    }
+
+    #[test]
+    fn deepseek_v4_1_spellings_share_the_million_token_window() {
+        for id in [
+            "deepseek-v4-1-flash",
+            "DeepSeek V4 1 Flash",
+            "deepseek_v41_flash",
+        ] {
+            let caps = get_capabilities_for_model(None, id);
+            assert!(caps.vision && caps.reasoning, "{id}");
+            assert_eq!(
+                (caps.context_window, caps.max_output),
+                (1_000_000, 128_000),
+                "{id}"
+            );
+        }
+    }
     use serde_json::json;
 
     #[test]
@@ -1161,7 +1310,7 @@ mod tests {
 
     #[test]
     fn catalog_parses_with_the_expected_shape() {
-        assert_eq!(CATALOG.model_capabilities.len(), 65);
+        assert_eq!(CATALOG.model_capabilities.len(), 67);
         let caps = get_capabilities_for_model(None, "glm-5-4");
         assert!(caps.vision && caps.pdf && caps.video_input);
         assert_eq!(caps.context_window, 1_000_000);
@@ -1205,11 +1354,11 @@ mod tests {
         // `claude-opus-4.8` declares `claude-adaptive` and leaves
         // `thinkingCanDisable` at its default, so "none" survives.
         let levels = get_thinking_levels(None, "claude-opus-4.8").unwrap();
-        assert!(levels.contains(&"none"));
+        assert!(levels.contains(&"none".to_string()));
 
         // A model that declares `thinkingCanDisable: false` drops "none".
         let levels = get_thinking_levels(None, "claude-fable-5-1").unwrap();
-        assert!(!levels.contains(&"none"));
+        assert!(!levels.contains(&"none".to_string()));
 
         // Pattern override beats the format default (codex cannot disable).
         let levels = get_thinking_levels(Some("codex"), "gpt-5.1-codex").unwrap();
@@ -1217,7 +1366,7 @@ mod tests {
 
         // A per-model pattern carries "ultra".
         let levels = get_thinking_levels(Some("codex"), "gpt-5.6-sol").unwrap();
-        assert!(levels.contains(&"ultra"));
+        assert!(levels.contains(&"ultra".to_string()));
 
         // A non-reasoning model has no levels at all.
         assert!(get_thinking_levels(None, "llama-3.1-8b").is_none());
@@ -1287,6 +1436,9 @@ mod tests {
     /// those wrong answers to everyone.
     #[test]
     fn a_new_catalog_source_discards_the_memoised_answers() {
+        let _generation = GENERATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         const MODEL: &str = "vendor/memo-probe-1";
 
         // `refine` passes the model through as the caller wrote it, so the

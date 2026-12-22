@@ -228,7 +228,10 @@ pub fn router(state: AppState) -> Router {
             "/api/providers/{id}/test-models",
             post(providers::test_models),
         )
-        .route("/api/providers/{id}/models", get(providers::models))
+        .route(
+            "/api/providers/{id}/models",
+            get(providers::models).post(providers::refresh_models),
+        )
         .route(
             "/api/providers/{id}/overrides",
             get(providers::get_overrides).put(providers::put_overrides),

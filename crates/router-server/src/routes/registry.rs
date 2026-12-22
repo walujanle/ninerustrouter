@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use router_sse::providers::registry::{raw_models_for, registry};
 use router_sse::providers::ui::{media_provider_kinds, provider_categories};
+use router_sse::services::provider_models::supports_live_catalog;
 
 use crate::static_assets::{revalidated, weak_etag};
 
@@ -30,6 +31,7 @@ use crate::static_assets::{revalidated, weak_etag};
 /// - `providers`: the four category maps (`free`, `freeTier`, `oauth`,
 ///   `apikey`), each `id → buildProviderEntry`.
 /// - `mediaProviderKinds`: `MEDIA_PROVIDER_KINDS`.
+/// - `modelListProviders`: the providers that publish their own model list.
 /// - `usageSupportedProviders` / `usageApikeyProviders`: `features.usage` and
 ///   `features.usageApikey` ids in registry order.
 /// - `providerModels`: `PROVIDER_MODELS`, keyed `alias || id`.
@@ -78,6 +80,12 @@ fn build_payload() -> Value {
         "mediaProviderKinds": media_provider_kinds(),
         "usageSupportedProviders": registry().usage_supported(),
         "usageApikeyProviders": registry().usage_apikey(),
+        "modelListProviders": registry()
+            .entries()
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .filter(|id| supports_live_catalog(id))
+            .collect::<Vec<_>>(),
         "providerModels": provider_models,
         "providerIdToAlias": provider_id_to_alias,
     })

@@ -435,7 +435,7 @@ fn normalize_reasoning_effort(model: &str, value: &str) -> String {
     let supports = |level: &str| {
         supported
             .as_ref()
-            .is_some_and(|levels| levels.contains(&level))
+            .is_some_and(|levels| levels.iter().any(|l| l == level))
     };
     if supports(value) {
         return value.to_string();

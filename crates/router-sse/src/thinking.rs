@@ -18,6 +18,12 @@ use crate::translator::concerns::primitives::js_json_number;
 /// `EFFORT_LEVELS`, ordered low to high.
 pub const EFFORT_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// Codex manages long-running turns locally. The level is a picker spelling: on
+/// the wire the fixed effort is switched off with [`CODEX_PERSISTENT_WIRE`].
+pub const CODEX_PERSISTENT: &str = "persistent";
+/// What Codex receives as `reasoning.effort` for [`CODEX_PERSISTENT`].
+pub const CODEX_PERSISTENT_WIRE: &str = "disabled";
+
 /// `LEVEL_TO_BUDGET`. `none` is present here but absent from `EFFORT_LEVELS`.
 fn level_to_budget(level: &str) -> Option<i64> {
     Some(match level {
@@ -194,7 +200,7 @@ pub fn parse_suffix(model: &str) -> (String, Option<ThinkingMode>) {
     let override_ = match raw.as_str() {
         "none" | "off" => Some(ThinkingMode::None),
         "auto" => Some(ThinkingMode::Auto),
-        "ultra" => Some(ThinkingMode::Level("ultra".to_string())),
+        "ultra" | CODEX_PERSISTENT => Some(ThinkingMode::Level(raw)),
         _ if raw.chars().all(|c| c.is_ascii_digit()) && !raw.is_empty() => {
             raw.parse::<f64>().ok().map(ThinkingMode::Budget)
         }
@@ -457,6 +463,33 @@ fn strip_all(body: &mut Value) {
     }
 }
 
+/// Move a level the endpoint does not list onto one it does.
+///
+/// Only a model whose capability row declares its own set is clamped: the
+/// pattern and format defaults are picker hints, and the format arms already
+/// fold their own out-of-range levels.
+fn clamp_to_declared_levels(
+    cfg: &ThinkingMode,
+    caps: &Capabilities,
+    supported: Option<&[String]>,
+) -> ThinkingMode {
+    let (Some(_), Some(supported), Some(level)) = (&caps.thinking_levels, supported, to_level(cfg))
+    else {
+        return cfg.clone();
+    };
+    let Some(highest) = supported.last() else {
+        return cfg.clone();
+    };
+    if supported.contains(&level) {
+        return cfg.clone();
+    }
+    ThinkingMode::Level(match level.as_str() {
+        "minimal" => "low".to_string(),
+        "xhigh" | "max" | "ultra" => highest.clone(),
+        _ => "high".to_string(),
+    })
+}
+
 /// `applyFormat(fmt, body, cfg, caps, supportedLevels, display)`.
 fn apply_format(
     fmt: &str,
@@ -473,7 +506,7 @@ fn apply_format(
     let eff = if none && !can_disable {
         ThinkingMode::Level("minimal".to_string())
     } else {
-        cfg.clone()
+        clamp_to_declared_levels(cfg, caps, supported_levels)
     };
     let display_field = display.map(|d| ("display".to_string(), json!(d)));
 
@@ -738,14 +771,24 @@ pub fn apply_thinking(
         strip_all(body);
         return;
     }
+    let supported_levels = crate::catalog::get_thinking_levels(provider, &clean_model);
+    // `(persistent)` on a model without that level falls back to what the
+    // request itself asked for.
+    let unsupported_persistent = matches!(
+        &override_,
+        Some(ThinkingMode::Level(level)) if level == CODEX_PERSISTENT
+            && !supported_levels.as_ref().is_some_and(|l| l.contains(level))
+    );
+    let cfg = if unsupported_persistent {
+        intent.or(extracted.as_ref())
+    } else {
+        cfg
+    };
     let Some(cfg) = cfg else {
         return;
     };
 
     let fmt = resolve_format(target_format, provider, &caps);
-    let supported_levels = crate::catalog::get_thinking_levels(provider, &clean_model);
-    let supported_levels: Option<Vec<String>> =
-        supported_levels.map(|levels| levels.into_iter().map(str::to_string).collect());
     // Anthropic's `display` (summarized | omitted) decides whether thinking text
     // comes back at all, so keep what the client asked for instead of resetting it.
     let display = body
@@ -772,6 +815,38 @@ pub fn apply_thinking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_level_sets_clamp_what_the_endpoint_rejects() {
+        let effort = |model: &str, level: &str| {
+            let mut body = json!({"reasoning_effort": level});
+            apply_thinking("openai", model, &mut body, Some("opencode-go"), None);
+            body["reasoning_effort"].as_str().unwrap_or("").to_string()
+        };
+        assert_eq!(effort("glm-5.3-fast", "medium"), "high");
+        assert_eq!(effort("glm-5.3-fast", "minimal"), "low");
+        assert_eq!(effort("glm-5.3-fast", "xhigh"), "max");
+        assert_eq!(effort("glm-5.3-fast", "low"), "low");
+    }
+
+    #[test]
+    fn persistent_suffix_falls_back_to_the_request_when_unlisted() {
+        let run = |model: &str| {
+            let mut body = json!({"reasoning": {"effort": "high"}});
+            apply_thinking("openai-responses", model, &mut body, Some("codex"), None);
+            body
+        };
+        assert!(
+            run("gpt-6.3-astra(persistent)")
+                .to_string()
+                .contains("persistent")
+        );
+        let other = run("gpt-6-sol(persistent)").to_string();
+        assert!(
+            other.contains("high") && !other.contains("persistent"),
+            "{other}"
+        );
+    }
 
     #[test]
     fn suffix_parsing_covers_level_number_auto_and_none() {

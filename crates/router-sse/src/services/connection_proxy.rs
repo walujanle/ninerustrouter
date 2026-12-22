@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use router_db::Db;
 
+use crate::executors::http::ProxyOptions;
 use crate::translator::concerns::primitives::js_string;
 
 /// The resolved proxy configuration.
@@ -27,6 +28,20 @@ pub struct ResolvedProxyConfig {
     pub connection_no_proxy: String,
     pub strict_proxy: bool,
     pub vercel_relay_url: String,
+}
+
+impl ResolvedProxyConfig {
+    /// The options a send through this connection uses.
+    pub fn to_options(&self) -> ProxyOptions {
+        let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        ProxyOptions {
+            enabled: self.connection_proxy_enabled,
+            url: non_empty(&self.connection_proxy_url),
+            no_proxy: non_empty(&self.connection_no_proxy),
+            strict_proxy: self.strict_proxy,
+            vercel_relay_url: non_empty(&self.vercel_relay_url),
+        }
+    }
 }
 
 /// `normalizeString(value)`: `undefined`/`null` → `""`, else `String(v).trim()`.

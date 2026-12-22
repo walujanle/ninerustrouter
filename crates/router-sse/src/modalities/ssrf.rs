@@ -380,9 +380,10 @@ pub async fn fetch_public_with_max_redirects(
         let mut current_url = public_url(url)?;
         for hop in 0..=max_redirects {
             let addresses = resolve_public(&current_url).await?;
-            let target = prepare_send_inner(current_url.as_str(), proxy_options, Some(&addresses))
-                .await
-                .map_err(|e| BlockedUrl(e.to_string()))?;
+            let target =
+                prepare_send_inner(current_url.as_str(), proxy_options, Some(&addresses), true)
+                    .await
+                    .map_err(|e| BlockedUrl(e.to_string()))?;
             let client = target.client;
 
             let mut request = match method {

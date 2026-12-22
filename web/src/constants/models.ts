@@ -56,6 +56,10 @@ export function useModels() {
 		return store.PROVIDER_MODELS[alias] || [];
 	}
 
+	/** Whether the provider publishes a list of its own to sync. */
+	const hasModelList = (providerId: string) =>
+		store.MODEL_LIST_PROVIDERS.includes(providerId);
+
 	return {
 		PROVIDER_MODELS: store.PROVIDER_MODELS,
 		PROVIDER_ID_TO_ALIAS: store.PROVIDER_ID_TO_ALIAS,
@@ -63,5 +67,6 @@ export function useModels() {
 		AI_MODELS,
 		isValidModel,
 		getModelsByProviderId,
+		hasModelList,
 	};
 }

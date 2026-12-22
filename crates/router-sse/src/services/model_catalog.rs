@@ -6,7 +6,7 @@
 //! handlers are thin: parse the query, call one of these, serialize.
 
 use crate::executors::http::metadata_json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -21,6 +21,7 @@ use crate::providers::model::Model;
 use crate::providers::registry::registry;
 use crate::providers::ui::{is_anthropic_compatible_provider, is_openai_compatible_provider};
 use crate::services::model_catalog_sync::{OPENCODE, opencode_models};
+use crate::services::provider_models::{saved_models_by_provider, select_catalog_account};
 
 /// LLM kind sentinel — combos and models with no explicit kind default to LLM.
 const LLM_KIND: &str = "llm";
@@ -234,6 +235,23 @@ pub async fn fetch_compatible_model_ids(connection: &Value) -> Vec<String> {
     out
 }
 
+/// Limits and features off a saved provider row, laid over the local table.
+fn apply_live_capabilities(caps: &mut Value, live: &Value) {
+    for (from, to) in [
+        ("contextLength", "contextWindow"),
+        ("maxOutputTokens", "maxOutput"),
+    ] {
+        if live[from].is_number() {
+            caps[to] = live[from].clone();
+        }
+    }
+    for (from, to) in [("isVL", "vision"), ("isReasoning", "reasoning")] {
+        if live[from].is_boolean() {
+            caps[to] = live[from].clone();
+        }
+    }
+}
+
 /// Build the catalog: combos first, then each active connection's models, or
 /// the static registry plus custom models when there are no connections.
 pub async fn build_models_list(
@@ -263,8 +281,11 @@ pub async fn build_models_list(
         disabled_by_alias
             .get(alias)
             .and_then(Value::as_array)
-            .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(model_id)))
+            .is_some_and(|ids| ids.iter().any(|v| v == "*" || v == model_id))
     };
+    let mut saved_models = db
+        .with_conn(|conn| saved_models_by_provider(conn, &connections))
+        .unwrap_or_default();
 
     let mut active_by_provider: Vec<(String, Value)> = Vec::new();
     for conn in &connections {
@@ -448,6 +469,14 @@ pub async fn build_models_list(
                 .unwrap_or_else(|| get_provider_alias(provider_id))
                 .trim()
                 .to_string();
+            // `"*"` hides the whole provider. Checked here, ahead of the listing
+            // call a compatible node needs.
+            if [&output_alias, &static_alias, provider_id]
+                .iter()
+                .any(|alias| is_disabled(alias, "*"))
+            {
+                continue;
+            }
             let provider_models = registry().models_for(&static_alias);
             let enabled_models = conn
                 .get("providerSpecificData")
@@ -479,8 +508,28 @@ pub async fn build_models_list(
             };
 
             if is_compatible && raw_model_ids.is_empty() && !skip_dynamic_fetch {
-                raw_model_ids = fetch_compatible_model_ids(conn).await;
+                let accounts: Vec<Value> = connections
+                    .iter()
+                    .filter(|c| c["provider"] == provider_id.as_str())
+                    .cloned()
+                    .collect();
+                let account = select_catalog_account(&accounts, None);
+                raw_model_ids = fetch_compatible_model_ids(account.unwrap_or(conn)).await;
             }
+            let saved = saved_models
+                .remove(provider_id)
+                .filter(|_| !has_explicit_enabled_models)
+                .unwrap_or_default();
+            if !saved.is_empty() {
+                raw_model_ids = saved
+                    .iter()
+                    .filter_map(|m| m["id"].as_str().map(str::to_string))
+                    .collect();
+            }
+            let saved_by_id: HashMap<&str, &Value> = saved
+                .iter()
+                .filter_map(|m| Some((m["id"].as_str()?, m)))
+                .collect();
             let live_models = opencode_live.as_deref().filter(|_| provider_id == OPENCODE);
             if !has_explicit_enabled_models && let Some(live) = live_models {
                 raw_model_ids.extend(live.keys().cloned());
@@ -571,8 +620,11 @@ pub async fn build_models_list(
                         .filter(|live| live.contains_key(&model_id))
                         .map(|_| LLM_KIND)
                 });
+                let saved_model = saved_by_id.get(model_id.as_str()).copied();
+                let saved_kind = saved_model.map(|m| m["kind"].as_str().unwrap_or(LLM_KIND));
                 let kind: &str = custom_kind
                     .or(static_kind)
+                    .or(saved_kind)
                     .unwrap_or_else(|| infer_kind_from_unknown_model_id(&model_id));
                 let allow_as_llm = kind == "imageToText" && kind_filter.contains(&LLM_KIND);
                 if !kind_filter.contains(&kind) && !allow_as_llm {
@@ -604,7 +656,12 @@ pub async fn build_models_list(
                         ))
                     })
                 });
-                if let Some(caps_value) = caps.take() {
+                if let Some(mut caps_value) = caps.take() {
+                    if kind == LLM_KIND
+                        && let Some(live) = saved_model
+                    {
+                        apply_live_capabilities(&mut caps_value, live);
+                    }
                     model.insert("capabilities".into(), caps_value.clone());
                     if kind == LLM_KIND || allow_as_llm {
                         let mut context_window =
@@ -963,5 +1020,83 @@ mod tests {
         assert_eq!(kind_slug_map("web"), Some(&["webSearch", "webFetch"][..]));
         assert_eq!(kind_slug_map("image"), Some(&["image"][..]));
         assert_eq!(kind_slug_map("nope"), None);
+    }
+
+    /// A scratch database, removed with its folder when the test ends.
+    struct Scratch(Db, std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            self.0.close();
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+
+    fn scratch(name: &str, connection: Value) -> (Scratch, Value) {
+        let dir = std::env::temp_dir().join(format!("nrr-models-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(dir.join("data.sqlite"), 2).unwrap();
+        db.with_conn(router_db::migrations::ensure_schema).unwrap();
+        let row = db
+            .write(|tx| router_db::repos::connections::create_provider_connection(tx, &connection))
+            .unwrap();
+        (Scratch(db, dir), row)
+    }
+
+    fn find<'a>(models: &'a [Value], id: &str) -> Option<&'a Value> {
+        models.iter().find(|m| m["id"] == id)
+    }
+
+    #[tokio::test]
+    async fn a_saved_list_replaces_the_committed_one_with_its_own_limits() {
+        let account = json!({
+            "provider": "deepseek", "authType": "apikey", "name": "one", "apiKey": "k",
+        });
+        let (scratch, connection) = scratch("saved", account);
+        let committed = build_models_list(&scratch.0, &["llm"], false).await;
+        assert!(find(&committed, "ds/brand-new").is_none());
+
+        let catalog = json!({ "provider": "deepseek", "syncedAt": 1, "models": [{
+            "id": "brand-new", "name": "Brand New", "contextLength": 123_456,
+            "maxOutputTokens": 789, "isVL": true, "isReasoning": false,
+        }, { "id": "brand-new-embed", "name": "E", "kind": "embedding" }] });
+        scratch
+            .0
+            .write(|tx| {
+                router_db::repos::provider_catalogs::save_provider_catalog(
+                    tx,
+                    &connection,
+                    &catalog,
+                )
+            })
+            .unwrap();
+        let live = build_models_list(&scratch.0, &["llm"], false).await;
+        let model = find(&live, "ds/brand-new").expect("listed from the saved catalog");
+        assert_eq!(model["context_length"], json!(123_456.0));
+        assert_eq!(model["max_completion_tokens"], json!(789.0));
+        assert_eq!(model["capabilities"]["contextWindow"], 123_456);
+        assert_eq!(model["capabilities"]["vision"], true);
+        assert!(find(&live, "ds/brand-new-embed").is_none());
+        let of_deepseek = live.iter().filter(|m| m["owned_by"] == "ds").count();
+        assert_eq!(of_deepseek, 1);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_provider_is_neither_listed_nor_asked() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let node = json!({
+            "provider": "openai-compatible-chat-x", "authType": "apikey", "name": "node",
+            "apiKey": "k", "providerSpecificData": { "prefix": "mynode", "baseUrl": base },
+        });
+        let (scratch, _) = scratch("wildcard", node);
+        scratch
+            .0
+            .write(|tx| router_db::repos::aliases::disable_models(tx, "mynode", &["*".into()]))
+            .unwrap();
+        let models = build_models_list(&scratch.0, &["llm"], false).await;
+        assert!(!models.iter().any(|m| m["owned_by"] == "mynode"));
+        let asked = tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept());
+        assert!(asked.await.is_err(), "no request reached the node");
     }
 }

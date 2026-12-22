@@ -145,24 +145,6 @@ pub fn normalize_free_models(payload: &Value) -> Vec<Value> {
     out
 }
 
-/// The live list is emitted as `nous/<upstream id>` because `parse_model` splits
-/// at the first `/`: a bare `moonshotai/kimi-k2:free` would resolve to the
-/// `moonshotai` provider instead of Nous.
-pub fn prefix_model_ids(models: Vec<Value>) -> Vec<Value> {
-    models
-        .into_iter()
-        .map(|model| {
-            let Some(id) = model.get("id").and_then(Value::as_str).map(str::to_string) else {
-                return model;
-            };
-            let mut out = model.as_object().cloned().unwrap_or_default();
-            out.insert("id".into(), json!(format!("nous/{id}")));
-            out.insert("upstreamModelId".into(), json!(id));
-            Value::Object(out)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,15 +203,5 @@ mod tests {
         let models = normalize_free_models(&payload);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0]["id"], json!("free/big"));
-    }
-
-    #[test]
-    fn live_ids_are_provider_prefixed() {
-        let models = prefix_model_ids(vec![json!({ "id": "poolside/laguna-xs-2.1:free" })]);
-        assert_eq!(models[0]["id"], json!("nous/poolside/laguna-xs-2.1:free"));
-        assert_eq!(
-            models[0]["upstreamModelId"],
-            json!("poolside/laguna-xs-2.1:free")
-        );
     }
 }

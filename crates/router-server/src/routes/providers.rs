@@ -10,7 +10,7 @@
 //!   through the connection proxy, which is the same relay → proxy → direct
 //!   resolution `prepare_send` performs.
 
-use router_sse::executors::http::{metadata_json, metadata_text};
+use router_sse::executors::http::metadata_json;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -30,17 +30,18 @@ use router_sse::executors::oauth::{
 };
 use router_sse::modalities::ssrf;
 use router_sse::providers::normalize::{normalize_provider_id, normalize_provider_specific_data};
-use router_sse::providers::registry::{raw_models_for, registry};
+use router_sse::providers::registry::registry;
 use router_sse::providers::ui::{
     is_anthropic_compatible_provider, is_custom_embedding_provider, is_openai_compatible_provider,
 };
 use router_sse::services::auth::credentials_from_connection;
-use router_sse::services::connection_proxy::{
-    ResolvedProxyConfig, resolve_connection_proxy_config,
-};
+use router_sse::services::connection_proxy::resolve_connection_proxy_config;
 use router_sse::services::oauth_flow::extract_codex_account_info;
+use router_sse::services::provider_models::{
+    merge_static_models, saved_models_by_provider, supports_live_catalog,
+};
 use router_sse::services::proxy_test::test_proxy_url;
-use router_sse::services::token_refresh::{refresh_token_by_provider, update_provider_credentials};
+use router_sse::services::token_refresh::refresh_token_by_provider;
 use router_sse::translator::concerns::primitives::{js_string, js_truthy};
 
 use crate::error::ApiError;
@@ -286,9 +287,15 @@ fn lookup_proxy_pool(state: &AppState, id: &str) -> bool {
 // ─── GET /api/providers ───────────────────────────────────────────────────
 
 /// `GET /api/providers`.
-pub async fn list(State(state): State<AppState>) -> Response {
+pub async fn list(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    // `?include=models` adds each active provider's saved list, so a picker needs
+    // one request instead of one per account.
+    let include_models = query.get("include").is_some_and(|v| v == "models");
     let result = state
-        .read(|conn| {
+        .read(move |conn| {
             let connections =
                 router_db::repos::connections::get_provider_connections(conn, None, None)?;
             // A node-read failure leaves the map empty rather than failing the
@@ -332,7 +339,11 @@ pub async fn list(State(state): State<AppState>) -> Response {
                 })
                 .collect();
 
-            Ok(json!({ "connections": safe }))
+            let mut body = json!({ "connections": safe });
+            if include_models {
+                body["liveModels"] = json!(saved_models_by_provider(conn, &connections)?);
+            }
+            Ok(body)
         })
         .await;
 
@@ -510,10 +521,7 @@ pub async fn create(
     data.insert("allowOverwrite".into(), Value::Bool(allow_overwrite));
     let data = Value::Object(data);
 
-    match state
-        .write(move |tx| router_db::repos::connections::create_provider_connection(tx, &data))
-        .await
-    {
+    match state.create_connection(data).await {
         Ok(connection) => {
             let result = hide_secrets(&connection);
             (StatusCode::CREATED, Json(json!({ "connection": result }))).into_response()
@@ -968,6 +976,13 @@ pub async fn update(
         update_data.insert("providerSpecificData".into(), Value::Object(psd));
     }
 
+    // A new key, region or proxy, or a resumed account, may reach the model list
+    // the last attempt could not.
+    let may_reach_models = update_data.contains_key("apiKey")
+        || body.contains_key("providerSpecificData")
+        || has_any_proxy_field
+        || has_proxy_pool_field
+        || update_data.get("isActive") == Some(&Value::Bool(true));
     let update_data = Value::Object(update_data);
     let updated = state
         .write({
@@ -979,6 +994,9 @@ pub async fn update(
         .await;
     match updated {
         Ok(Some(connection)) => {
+            if may_reach_models && let Some(provider) = conn_str(&connection, "provider") {
+                state.provider_models.connections_changed(provider);
+            }
             Json(json!({ "connection": Value::Object(hide_secrets(&connection)) })).into_response()
         }
         Ok(None) => Json(json!({ "connection": {} })).into_response(),
@@ -1090,364 +1108,22 @@ fn model_result(model: &TestModel, result: Value) -> Value {
 
 // ─── GET /api/providers/{id}/models ───────────────────────────────────────
 
-/// `getStaticProviderModels(providerId)`: `{...model, id, name: name || id}`
-/// with the raw key order preserved.
-fn static_provider_models(provider_id: &str) -> Vec<Value> {
-    let alias = registry().alias_for(provider_id);
-    let Some(raw) = raw_models_for(alias) else {
-        return Vec::new();
-    };
-    raw.iter()
-        .map(|model| {
-            let mut out = model.as_object().cloned().unwrap_or_default();
-            let id = out.get("id").cloned().unwrap_or(Value::Null);
-            let name = out
-                .get("name")
-                .filter(|n| !n.is_null())
-                .cloned()
-                .unwrap_or_else(|| id.clone());
-            out.insert("id".into(), id);
-            out.insert("name".into(), name);
-            Value::Object(out)
-        })
-        .collect()
+/// `GET /api/providers/{id}/models`: the saved list, fetched first when there is
+/// none or it is older than six hours. A compatible node is always asked.
+pub async fn models(state: State<AppState>, id: Path<String>) -> Response {
+    list_models(state, id, false).await
 }
 
-/// `parseOpenAIStyleModels(data)`: an array, or `data.data || data.models ||
-/// data.results || []`.
-fn parse_openai_style_models(data: &Value) -> Vec<Value> {
-    if let Some(list) = data.as_array() {
-        return list.clone();
-    }
-    for key in ["data", "models", "results"] {
-        if let Some(list) = data.get(key).and_then(Value::as_array) {
-            return list.clone();
-        }
-    }
-    Vec::new()
+/// `POST /api/providers/{id}/models`: fetch the list again now.
+pub async fn refresh_models(state: State<AppState>, id: Path<String>) -> Response {
+    list_models(state, id, true).await
 }
 
-/// `appendCodexReviewModels(models)`.
-fn append_codex_review_models(models: Vec<Value>) -> Vec<Value> {
-    let mut out = Vec::with_capacity(models.len());
-    for model in models {
-        let id = ["id", "slug", "model", "name"]
-            .iter()
-            .find_map(|k| model.get(k).and_then(Value::as_str))
-            .map(str::to_string);
-        let Some(id) = id else {
-            continue;
-        };
-        let name = ["display_name", "displayName", "name"]
-            .iter()
-            .find_map(|k| model.get(k).and_then(Value::as_str))
-            .map(str::to_string)
-            .unwrap_or_else(|| id.clone());
-        let mut normalized = model.as_object().cloned().unwrap_or_default();
-        normalized.insert("id".into(), json!(id));
-        normalized.insert("name".into(), json!(name));
-
-        let model_type = model.get("type").and_then(Value::as_str).unwrap_or("llm");
-        let is_chat_model = model_type != "image" && !id.to_lowercase().contains("embed");
-        if !is_chat_model || id.ends_with("-review") {
-            out.push(Value::Object(normalized));
-            continue;
-        }
-        out.push(Value::Object(normalized.clone()));
-        normalized.insert("id".into(), json!(format!("{id}-review")));
-        normalized.insert("name".into(), json!(format!("{name} Review")));
-        normalized.insert("upstreamModelId".into(), json!(id));
-        normalized.insert("quotaFamily".into(), json!("review"));
-        out.push(Value::Object(normalized));
-    }
-    out
-}
-
-/// The static GET-config table, restricted to the kept provider ids.
-struct ModelsConfig {
-    url: &'static str,
-    method: Method,
-    headers: &'static [(&'static str, &'static str)],
-    auth_header: Option<&'static str>,
-    auth_prefix: &'static str,
-    auth_query: Option<&'static str>,
-    body: bool,
-    parse: fn(&Value) -> Vec<Value>,
-}
-
-fn models_config(provider_id: &str) -> Option<ModelsConfig> {
-    let openai = |url: &'static str| ModelsConfig {
-        url,
-        method: Method::GET,
-        headers: &[("Content-Type", "application/json")],
-        auth_header: Some("Authorization"),
-        auth_prefix: "Bearer ",
-        auth_query: None,
-        body: false,
-        parse: parse_openai_style_models,
-    };
-    match provider_id {
-        "deepseek" => Some(openai("https://api.deepseek.com/models")),
-        "mistral" => Some(openai("https://api.mistral.ai/v1/models")),
-        "nvidia" => Some(openai("https://integrate.api.nvidia.com/v1/models")),
-        "openrouter" => Some(openai("https://openrouter.ai/api/v1/models")),
-        "tokenharbor" => Some(openai("https://tokenharbor.ai/v1/models")),
-        "dahl" => Some(openai("https://inference.dahl.global/v1/models")),
-        "atria" => Some(openai("https://api.atria-asi.ai/v1/models")),
-        "agnes" => Some(openai("https://apihub.agnes-ai.com/v1/models")),
-        "bai" => Some(openai("https://api.b.ai/v1/models")),
-        _ => None,
-    }
-}
-
-/// The result of a custom resolver: models, an optional warning, or an error.
-enum ResolverOutcome {
-    Models(Vec<Value>, Option<String>),
-    Error(String, StatusCode),
-}
-
-/// The per-provider live resolver table.
-async fn custom_resolver(
-    state: &AppState,
-    provider_id: &str,
-    connection: &Value,
-) -> Option<ResolverOutcome> {
-    match provider_id {
-        // `buildOAuthResolver` has no static fallback: an empty live list comes
-        // back as `models: []` plus a warning, never a silent zero list.
-        "codex" => Some(codex_live_models(state, connection).await),
-        "nous" => Some(nous_live_models(state, connection).await),
-        "commandcode" => Some(commandcode_live_models().await),
-        _ => None,
-    }
-}
-
-/// `COMMANDCODE_MODELS_URL`: the public catalog the vendor CLI itself polls.
-const COMMANDCODE_MODELS_URL: &str = "https://api.commandcode.ai/provider/v1/models?view=client";
-
-/// `parseCommandCodeModels(data)`: the catalog rows the dashboard shape needs.
-/// `hidden` entries are the free/stealth aliases the CLI keeps out of its
-/// picker.
-fn parse_commandcode_models(data: &Value) -> Vec<Value> {
-    let Some(rows) = data.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    rows.iter()
-        .filter(|m| m.get("id").is_some_and(js_truthy))
-        .filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true))
-        .map(|m| {
-            let id = m.get("id").cloned().unwrap_or(Value::Null);
-            let name = m
-                .pointer("/display/label")
-                .or_else(|| m.get("name"))
-                .filter(|n| js_truthy(n))
-                .cloned()
-                .unwrap_or_else(|| id.clone());
-            let description = m
-                .pointer("/display/description")
-                .cloned()
-                .unwrap_or(Value::Null);
-            let modalities = m
-                .get("inputModalities")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let efforts = m
-                .get("reasoningEfforts")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let mut out = Map::new();
-            out.insert("id".into(), id);
-            out.insert("name".into(), name);
-            out.insert("description".into(), description);
-            out.insert(
-                "contextLength".into(),
-                m.get("context_length").cloned().unwrap_or(Value::Null),
-            );
-            if let Some(max_output) = m.get("maxOutputTokens").filter(|v| !v.is_null()) {
-                out.insert("maxOutputTokens".into(), max_output.clone());
-            }
-            out.insert(
-                "isVL".into(),
-                json!(modalities.iter().any(|v| v == "image")),
-            );
-            out.insert("isReasoning".into(), json!(!efforts.is_empty()));
-            Value::Object(out)
-        })
-        .collect()
-}
-
-/// `resolveCommandCodeModels`: the live catalog with the CLI identity headers.
-/// Falls back to the static list with a warning, so a vendor outage does not
-/// blank the picker.
-async fn commandcode_live_models() -> ResolverOutcome {
-    let static_models = static_provider_models("commandcode");
-    let Some(client) = probe_client() else {
-        return ResolverOutcome::Models(static_models, None);
-    };
-    let mut request = client.get(COMMANDCODE_MODELS_URL);
-    if let Some(headers) = registry()
-        .transport("commandcode")
-        .and_then(|t| t.headers.as_ref())
-    {
-        for (name, value) in headers {
-            if let Some(value) = value.as_str() {
-                request = request.header(name.as_str(), value);
-            }
-        }
-    }
-    let Ok(res) = request.send().await else {
-        return ResolverOutcome::Models(
-            static_models,
-            Some("CommandCode catalog unreachable; falling back to the static list.".into()),
-        );
-    };
-    if !res.status().is_success() {
-        return ResolverOutcome::Models(
-            static_models,
-            Some("CommandCode returned no live models; falling back to the static list.".into()),
-        );
-    }
-    let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
-    let models = parse_commandcode_models(&data);
-    if models.is_empty() {
-        return ResolverOutcome::Models(
-            static_models,
-            Some("CommandCode returned no live models; falling back to the static list.".into()),
-        );
-    }
-    ResolverOutcome::Models(models, None)
-}
-
-/// `resolveNousModels`: the live catalogue, prefixed with `nous/` so a model id
-/// cannot resolve to another provider. Falls back to the static eight with a
-/// warning rather than blanking the picker.
-async fn nous_live_models(state: &AppState, connection: &Value) -> ResolverOutcome {
-    let token = conn_str(connection, "apiKey")
-        .filter(|s| !s.is_empty())
-        .or_else(|| conn_str(connection, "accessToken").filter(|s| !s.is_empty()));
-    let Some(token) = token else {
-        return ResolverOutcome::Models(
-            static_provider_models("nous"),
-            Some("No Nous credential found; using static catalog.".into()),
-        );
-    };
-    let Some(client) = probe_client() else {
-        return ResolverOutcome::Models(static_provider_models("nous"), None);
-    };
-    let _ = state;
-    let response = client
-        .get(router_sse::services::nous::NOUS_MODELS_URL)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
-        .await;
-    match response {
-        Ok(res) if res.status().is_success() => {
-            let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
-            let models = router_sse::services::nous::prefix_model_ids(
-                router_sse::services::nous::normalize_models(&data),
-            );
-            if models.is_empty() {
-                ResolverOutcome::Models(
-                    static_provider_models("nous"),
-                    Some("Nous returned no live models; using static catalog.".into()),
-                )
-            } else {
-                ResolverOutcome::Models(models, None)
-            }
-        }
-        Ok(res) => ResolverOutcome::Models(
-            static_provider_models("nous"),
-            Some(format!(
-                "Failed to fetch Nous models: {}; using static catalog.",
-                res.status().as_u16()
-            )),
-        ),
-        Err(_) => ResolverOutcome::Models(
-            static_provider_models("nous"),
-            Some("Failed to fetch Nous models; using static catalog.".into()),
-        ),
-    }
-}
-
-/// `buildOAuthResolver`'s fetch step, for the codex live-models endpoint: a
-/// 401/403 triggers a refresh, the credentials are persisted, and the request
-/// retries once. A missing access token is the resolver's 401; otherwise the
-/// outcome carries the models, or an empty list plus a warning.
-async fn codex_live_models(state: &AppState, connection: &Value) -> ResolverOutcome {
-    let Some(access_token) = conn_str(connection, "accessToken").filter(|s| !s.is_empty()) else {
-        return ResolverOutcome::Error("No valid token found".into(), StatusCode::UNAUTHORIZED);
-    };
-    let Some(client) = probe_client() else {
-        return ResolverOutcome::Models(
-            Vec::new(),
-            Some("Failed to fetch Codex models: Network error".into()),
-        );
-    };
-
-    let client_version = registry()
-        .transport("codex")
-        .and_then(|t| t.client_version.clone())
-        .unwrap_or_else(|| "0.144.6".to_string());
-    let url =
-        format!("https://chatgpt.com/backend-api/codex/models?client_version={client_version}");
-    let fetch = |token: &str| {
-        client
-            .get(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .header("Authorization", format!("Bearer {token}"))
-            .header("originator", "codex_cli_rs")
-            .send()
-    };
-
-    let refresh_token = conn_str(connection, "refreshToken").unwrap_or("");
-    let mut response = match fetch(access_token).await {
-        Ok(response) => response,
-        Err(err) => {
-            return ResolverOutcome::Models(
-                Vec::new(),
-                Some(format!("Failed to fetch Codex models: {err}")),
-            );
-        }
-    };
-
-    if (response.status().as_u16() == 401 || response.status().as_u16() == 403)
-        && !refresh_token.is_empty()
-        && let Some(patch) = refresh_oauth_token(state, "codex", connection).await
-    {
-        let id = conn_str(connection, "id").unwrap_or("");
-        update_provider_credentials(&state.db, id, &patch);
-        if let Some(token) = patch.get("accessToken").and_then(Value::as_str)
-            && let Ok(retry) = fetch(token).await
-        {
-            response = retry;
-        }
-    }
-
-    if response.status().is_success() {
-        let data: Value = metadata_json(response).await.unwrap_or(Value::Null);
-        let models = append_codex_review_models(parse_openai_style_models(&data));
-        if !models.is_empty() {
-            return ResolverOutcome::Models(models, None);
-        }
-        return ResolverOutcome::Models(Vec::new(), None);
-    }
-    let status = response.status().as_u16();
-    let error_text = metadata_text(response).await.unwrap_or_default();
-    ResolverOutcome::Models(
-        Vec::new(),
-        Some(format!(
-            "Failed to fetch Codex models: {status} {error_text}"
-        )),
-    )
-}
-
-/// `GET /api/providers/{id}/models`.
-pub async fn models(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn list_models(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    force: bool,
+) -> Response {
     let connection = state
         .read({
             let id = id.clone();
@@ -1459,6 +1135,9 @@ pub async fn models(State(state): State<AppState>, Path(id): Path<String>) -> Re
     let Some(connection) = connection else {
         return ApiError::not_found("Connection not found").into_response();
     };
+    if connection.get("isActive") == Some(&Value::Bool(false)) {
+        return ApiError::bad_request("This connection is paused").into_response();
+    }
 
     let provider_id = conn_str(&connection, "provider").unwrap_or("").to_string();
     let connection_id = conn_str(&connection, "id").unwrap_or("").to_string();
@@ -1546,80 +1225,29 @@ pub async fn models(State(state): State<AppState>, Path(id): Path<String>) -> Re
         };
     }
 
-    if let Some(outcome) = custom_resolver(&state, &provider_id, &connection).await {
-        return match outcome {
-            ResolverOutcome::Models(models, warning) => match warning {
-                Some(warning) => Json(json!({
-                    "provider": provider_id,
-                    "connectionId": connection_id,
-                    "models": models,
-                    "warning": warning,
-                }))
-                .into_response(),
-                None => Json(json!({
-                    "provider": provider_id,
-                    "connectionId": connection_id,
-                    "models": models,
-                }))
-                .into_response(),
-            },
-            ResolverOutcome::Error(error, status) => ApiError::new(status, error).into_response(),
-        };
-    }
-
-    let Some(config) = models_config(&provider_id) else {
+    if !supports_live_catalog(&provider_id) {
         return ApiError::bad_request(format!(
             "Provider {provider_id} does not support models listing"
         ))
         .into_response();
-    };
-
-    let token = connection
-        .get("providerSpecificData")
-        .and_then(|p| p.get("copilotToken"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| conn_str(&connection, "accessToken").filter(|s| !s.is_empty()))
-        .or_else(|| Some(api_key).filter(|s| !s.is_empty()));
-    let Some(token) = token else {
-        return ApiError::unauthorized("No valid token found").into_response();
-    };
-
-    let mut url = config.url.to_string();
-    if let Some(query) = config.auth_query {
-        url = format!("{url}?{query}={token}");
     }
-
-    let Some(client) = probe_client() else {
-        return ApiError::internal("Failed to fetch models").into_response();
-    };
-    let mut request = client.request(config.method.clone(), &url);
-    for (name, value) in config.headers {
-        request = request.header(*name, *value);
+    let result = state.provider_models.get(&provider_id, force).await;
+    if let Some(error) = result.error {
+        let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_GATEWAY);
+        return ApiError::new(status, error.message).into_response();
     }
-    if let Some(auth_header) = config.auth_header
-        && config.auth_query.is_none()
-    {
-        request = request.header(auth_header, format!("{}{token}", config.auth_prefix));
+    let mut body = json!({
+        "provider": provider_id,
+        "connectionId": connection_id,
+        "models": merge_static_models(&provider_id, &result.models),
+    });
+    if let Some(synced_at) = result.synced_at {
+        body["syncedAt"] = json!(synced_at);
     }
-    if config.body && config.method == Method::POST {
-        request = request.json(&json!({}));
+    if let Some(warning) = result.warning {
+        body["warning"] = json!(warning);
     }
-
-    match request.send().await {
-        Ok(res) if res.status().is_success() => {
-            let data: Value = metadata_json(res).await.unwrap_or(Value::Null);
-            let models = (config.parse)(&data);
-            Json(json!({
-                "provider": provider_id,
-                "connectionId": connection_id,
-                "models": models,
-            }))
-            .into_response()
-        }
-        Ok(res) => status_error("Failed to fetch models", res.status()),
-        Err(_) => ApiError::internal("Failed to fetch models").into_response(),
-    }
+    Json(body).into_response()
 }
 
 /// A `{ error: "..." }` body carrying the upstream's own status.
@@ -1923,19 +1551,6 @@ pub async fn test_batch(
 
 // ─── connection testing ───────────────────────────────────────────────────
 
-/// `proxyOptions` for a connection probe, built from the resolved
-/// per-connection proxy config.
-fn proxy_options(resolved: &ResolvedProxyConfig) -> ProxyOptions {
-    let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    ProxyOptions {
-        enabled: resolved.connection_proxy_enabled,
-        url: non_empty(&resolved.connection_proxy_url),
-        no_proxy: non_empty(&resolved.connection_no_proxy),
-        strict_proxy: resolved.strict_proxy,
-        vercel_relay_url: non_empty(&resolved.vercel_relay_url),
-    }
-}
-
 /// Send a probe through the connection's own proxy, or the relay, or direct.
 /// Every probe is capped at 15 seconds.
 async fn send_probe(
@@ -2018,7 +1633,7 @@ async fn refresh_oauth_token(
         .cloned();
     let resolved = resolve_connection_proxy_config(&state.db, psd.as_ref());
     let refreshed =
-        refresh_token_by_provider(provider, &credentials, &proxy_options(&resolved)).await?;
+        refresh_token_by_provider(provider, &credentials, &resolved.to_options()).await?;
     let patch = merge_refreshed_credentials(
         provider,
         &credentials,
@@ -2437,7 +2052,7 @@ async fn test_single_connection(state: &AppState, id: &str) -> TestOutcome {
         .and_then(Value::as_object)
         .cloned();
     let resolved = resolve_connection_proxy_config(&state.db, psd.as_ref());
-    let proxy = proxy_options(&resolved);
+    let proxy = resolved.to_options();
 
     if resolved.connection_proxy_enabled
         && !resolved.connection_proxy_url.is_empty()
@@ -3151,38 +2766,6 @@ mod tests {
                 "{provider} must be kept"
             );
         }
-    }
-
-    #[test]
-    fn the_commandcode_catalog_maps_to_the_dashboard_shape() {
-        let data = json!({"data": [
-            {
-                "id": "claude-fable-5-2",
-                "display": {"label": "Claude Fable 5.2", "description": "top"},
-                "context_length": 1000000,
-                "maxOutputTokens": 384000,
-                "inputModalities": ["text", "image"],
-                "reasoningEfforts": ["low", "high"],
-            },
-            {"id": "hidden-alias", "hidden": true, "display": {"label": "Alias"}},
-            {"display": {"label": "no id"}},
-            {"id": "text-only", "name": "Text Only"},
-        ]});
-        let models = parse_commandcode_models(&data);
-        assert_eq!(models.len(), 2, "{models:?}");
-        assert_eq!(models[0]["id"], json!("claude-fable-5-2"));
-        assert_eq!(models[0]["name"], json!("Claude Fable 5.2"));
-        assert_eq!(models[0]["contextLength"], json!(1000000));
-        assert_eq!(models[0]["isVL"], json!(true));
-        assert_eq!(models[0]["isReasoning"], json!(true));
-        // No display label falls back to the id; no modalities/efforts reads false.
-        assert_eq!(models[1]["name"], json!("Text Only"));
-        assert_eq!(models[1]["isVL"], json!(false));
-        assert_eq!(models[1]["isReasoning"], json!(false));
-        assert!(
-            models[1].get("maxOutputTokens").is_none(),
-            "absent, not null"
-        );
     }
 
     #[test]
