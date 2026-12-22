@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{DbError, DbResult};
 use crate::json_col::{opt_string, parse_json, stringify_json, take_rest};
+use crate::kv_store::{self, SCOPE_PROVIDER_MODELS};
+use crate::repos::provider_catalogs::{clear_unused_catalog, source_changed};
 use crate::time::now_iso;
 
 /// `OPTIONAL_FIELDS`: copied onto a new row only when present and non-null.
@@ -359,6 +361,7 @@ pub fn create_provider_connection(conn: &Connection, data: &Value) -> DbResult<V
         }
         let normalized = reset_health_state_on_activation(&existing, data);
         let merged = merge_objects(&existing, &normalized, &now);
+        clear_catalog_if_changed(conn, &existing, &merged)?;
         upsert(conn, &merged)?;
         return Ok(merged);
     }
@@ -438,6 +441,15 @@ fn merge_objects(existing: &Value, patch: &Value, now: &str) -> Value {
     }
     out.insert("updatedAt".into(), json!(now));
     Value::Object(out)
+}
+
+/// A repointed account may reach other models, so its saved list goes.
+fn clear_catalog_if_changed(conn: &Connection, before: &Value, after: &Value) -> DbResult<()> {
+    if !source_changed(before, after) {
+        return Ok(());
+    }
+    let text = |key: &str| before.get(key).and_then(Value::as_str).unwrap_or_default();
+    clear_unused_catalog(conn, text("provider"), text("id"))
 }
 
 /// The create-time dedup rules, in order.
@@ -522,6 +534,7 @@ pub fn update_provider_connection(
     };
     let normalized = reset_health_state_on_activation(&existing, data);
     let merged = merge_objects(&existing, &normalized, &now_iso());
+    clear_catalog_if_changed(conn, &existing, &merged)?;
     upsert(conn, &merged)?;
     if data.get("priority").is_some() {
         let provider = existing
@@ -546,6 +559,7 @@ pub fn delete_provider_connection(conn: &Connection, id: &str) -> DbResult<bool>
         return Ok(false);
     };
     conn.execute("DELETE FROM providerConnections WHERE id = ?", [id])?;
+    clear_unused_catalog(conn, &provider, id)?;
     reorder_in_tx(conn, &provider)?;
     Ok(true)
 }
@@ -560,6 +574,7 @@ pub fn delete_provider_connections_by_provider(
         [provider_id],
         |r| r.get(0),
     )?;
+    kv_store::remove(conn, SCOPE_PROVIDER_MODELS, provider_id)?;
     conn.execute(
         "DELETE FROM providerConnections WHERE provider = ?",
         [provider_id],
@@ -609,8 +624,10 @@ mod tests {
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(&crate::schema::create_table_sql("providerConnections").unwrap())
-            .unwrap();
+        for table in ["providerConnections", "kv"] {
+            conn.execute_batch(&crate::schema::create_table_sql(table).unwrap())
+                .unwrap();
+        }
         conn
     }
 

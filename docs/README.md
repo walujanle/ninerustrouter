@@ -27,12 +27,13 @@ that break without a code change.
 | `FRONTEND.md` | you are working in `web/` |
 | `CLI-TOOLS.md` | you are working on the Codex, Claude Code, or Hermes config writers |
 | `RUNTIME.md` | you are touching startup, schedulers, outbound proxy, or the launcher behaviour |
+| `USAGE-BY-KEY.md` | you want usage totals per API key from a script |
 | `TESTING.md` | you are setting up tests or the test harness |
 | `RELEASING.md` | you are cutting a release |
 
 ## Four things to know before reading any of it
 
 1. **Port 20129, same SQLite file, schema 100% identical.** The database is shared with 9router and the schema is byte-identical, so a schema or payload-byte divergence is a bug even when it "works". Both installs can run at once.
-2. **The process is a daemon.** Three schedulers run on timers, and about a dozen state stores are deliberately ephemeral. `RUNTIME.md` lists them.
+2. **The process is a daemon.** Five schedulers run on timers, and about a dozen state stores are deliberately ephemeral. `RUNTIME.md` lists them.
 3. **The frontend is a Vue 3 app.** `web/` is Vue 3 + Vite + Tailwind, built into the binary.
 4. **The provider registry is committed data.** `crates/router-sse/src/providers/registry.json` is the source of truth, edited directly (no generator); `registry.rs` and the frontend constants read from it, so a second copy would drift.

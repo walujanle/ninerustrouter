@@ -169,6 +169,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(cli_tools::hermes_delete),
         )
         .route("/api/usage/stats", get(usage::stats))
+        .route("/api/usage/keys", get(usage::keys))
         .route("/api/usage/chart", get(usage::chart))
         .route("/api/usage/history", get(usage::history))
         .route("/api/usage/logs", get(usage::logs))

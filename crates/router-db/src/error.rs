@@ -5,6 +5,9 @@ use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
+    #[error("thinking cache: {0}")]
+    ThinkingCache(&'static str),
+
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 

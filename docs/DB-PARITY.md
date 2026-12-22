@@ -34,7 +34,7 @@ This is a connection-local setting: it is never written to the file header, so a
 
 `Db::spawn_checkpoint_task` runs `PRAGMA wal_checkpoint(TRUNCATE)` every `CHECKPOINT_INTERVAL` (60 s). The first tick of a `tokio::time::interval` fires immediately and is skipped, so startup does not block on a checkpoint nobody asked for. After each checkpoint the same task calls `shrink_idle`: when every pooled connection is idle (`open == idle.len()`), all but one are dropped and the survivor runs `PRAGMA shrink_memory`. The call is a no-op while any connection is checked out, so it can never shrink the pool under a live request. `shrink_memory` frees the connection's heap cache into the process C heap and does not change `cache_size`; handing those pages back to the OS is `router_server::reclaim`'s job, not this call's.
 
-## The 11 tables
+## The 12 tables
 
 Column order and type strings are declared in `TABLES` in `schema.rs`. `TableDef::create_sql` joins `"{name} {type}"` with `", "` and appends `primary_key` last.
 
@@ -156,6 +156,19 @@ CREATE INDEX IF NOT EXISTS idx_rd_model ON requestDetails(model)
 CREATE INDEX IF NOT EXISTS idx_rd_conn ON requestDetails(connectionId)
 ```
 
+`thinkingCache` sits between `kv` and `usageHistory` in `TABLES`:
+
+```sql
+CREATE TABLE IF NOT EXISTS thinkingCache (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  expiresAt INTEGER NOT NULL,
+  sizeBytes INTEGER NOT NULL,
+  payload TEXT NOT NULL
+)
+CREATE INDEX IF NOT EXISTS idx_thinking_expiry ON thinkingCache(expiresAt, sizeBytes)
+```
+
 ## Traps
 
 **`kv` keeps its composite primary key.** `INSERT ... ON CONFLICT(scope, key) DO UPDATE` requires that exact PK or every write throws. Do not "simplify" it to a single-column key.
@@ -205,6 +218,10 @@ The history table keeps the original UTC timestamp.
 
 **`requestDetails.id` shape:** `${ISO timestamp}-${6 base36 chars}-${model with non-alphanumerics replaced by '-'}`. Nothing in this build writes the table; `get_distinct_providers` reads its `provider` column for `GET /api/usage/providers`, and the table and its indexes stay because the schema is shared.
 
+**`thinkingCache` rows are encrypted** (`repos/thinking.rs`). `payload` is AES-256-GCM over the JSON value, bound to the row's `key` and `expiresAt`, so an edited row fails to open. The 32-byte key lives in `DATA_DIR/auth/thinking-cache.key`, never in the database. Rows live seven days. The table is held to 30,000 rows and 128 MiB, dropping the entries that expire first, and one entry may take 3 MiB. A row that does not open is a miss, never an error. 9router uses the same row format and key file.
+
+**Saved model lists** (`repos/provider_catalogs.rs`) are one `kv` row per provider in the `providerModels` scope: `{provider, models, syncedAt, routable?, metadata?}`. A list describes what one account can reach. Changing the account's key, region or endpoint drops the row, unless the provider has another connection. So does removing its last connection.
+
 ### Auto quota tracker (NineRustRouter-only)
 
 `repos/quota_tracker.rs` layers a ninerustrouter behaviour on the shared rows, gated by `settings.quotaAutoTrackerEnabled` (default off) and run from the auto-ping loop in `services/schedulers.rs` on the same usage read. A connection with any exhausted quota window is set `isActive: false` and marked with `quotaAutoDisabled` and `quotaAutoDisabledAt` in its `data` blob; once a reading is available again the tracker clears both keys and re-activates the row. A window is exhausted when `remaining <= 0`, or when `remaining` is absent and `used >= total` with a positive `total`; `unlimited: true` never exhausts, and a numeric string reads as a number. Two rules keep it from fighting the user: only a connection carrying the marker is re-enabled (a user-disabled row has none and is left alone), and a connection with no quota reading is never disabled. Both marker keys live in the free-form connection blob, so 9router preserves them across a round trip.
@@ -213,7 +230,7 @@ The history table keeps the original UTC timestamp.
 
 **There is no JSON import step.** The data lives in `DATA_DIR/db/data.sqlite`. `Paths` declares the legacy JSON paths and the `db/.migrated-from-json` marker for layout compatibility, and nothing reads or writes them.
 
-**KV scopes in use:** `modelAliases`, `customModels`, `mitmAlias`, `pricing`, `disabledModels`. `kv_store::get_all` relies on rowid order, which is insertion order, and has no `ORDER BY`; callers serialise the result, so sorting here changes response bytes.
+**KV scopes in use:** `modelAliases`, `customModels`, `mitmAlias`, `pricing`, `disabledModels`, `providerModels`. `kv_store::get_all` relies on rowid order, which is insertion order, and has no `ORDER BY`; callers serialise the result, so sorting here changes response bytes.
 
 **KV key shapes.** `modelAliases` stores the model value as JSON under the alias. `customModels` keys are `${providerAlias}|${id}|${type}` and the value is the whole model object. `disabledModels` holds one row per provider alias whose value is the JSON array of disabled model ids. `mitmAlias` has no accessor: rows written by 9router stay readable, but this build never writes the scope.
 
@@ -225,7 +242,7 @@ An empty or whitespace-only `oidcClientSecret` in a settings patch is removed be
 
 `DATA_DIR` = env `DATA_DIR`, else Windows `%APPDATA%/9router`, else `~/.9router`. Windows ignores Unix-style `/...` paths. `DB_DIR = DATA_DIR/db`, `DATA_FILE = DATA_DIR/db/data.sqlite`, plus `BACKUPS_DIR`.
 
-Files ninerustrouter also writes under `DATA_DIR`: `jwt-secret` (generated if absent), `auth/cli-secret`, `machine-id`, `model-catalog.json` (and `model-catalog-raw.json`).
+Files ninerustrouter also writes under `DATA_DIR`: `jwt-secret` (generated if absent), `auth/cli-secret`, `auth/thinking-cache.key` (generated if absent, mode 0600), `machine-id`, `model-catalog.json` (and `model-catalog-raw.json`).
 
 **`jwt-secret` resolution.** A nonblank `JWT_SECRET` is used verbatim. Otherwise the file is read and trimmed. An absent, empty, or whitespace-only file is treated as absent and regenerated: 32 random bytes in hex, mode 0600. A truncated file therefore cannot leave every session signed with an empty key. (`identity::jwt_secret`.)
 
@@ -245,7 +262,7 @@ API key format: `sk-${machineId}-${keyId}-${crc8}`, where `crc8 = HMAC-SHA256(AP
 
 ## Backup
 
-`backup_db_lite` uses `ATTACH DATABASE`, recreates tables with `CREATE TABLE bak.<name>` and copies with `INSERT INTO bak.x SELECT * FROM main.x`. `requestDetails` is excluded; `KEEP_BACKUPS = 3` prunes. Reproduce both or backups balloon. The pre-change backup triggers when the stored `_meta.backupSchemaVersion` is lower than the code's `SCHEMA_VERSION`, and only when the DB is not fresh. The `requestDetails` exclusion stays: the table is shared and its rows can be large.
+`backup_db_lite` uses `ATTACH DATABASE`, recreates tables with `CREATE TABLE bak.<name>` and copies with `INSERT INTO bak.x SELECT * FROM main.x`. `requestDetails` and `thinkingCache` are excluded; `KEEP_BACKUPS = 3` prunes. Reproduce both or backups balloon. The pre-change backup triggers when the stored `_meta.backupSchemaVersion` is lower than the code's `SCHEMA_VERSION`, and only when the DB is not fresh. The `requestDetails` exclusion stays: the table is shared and its rows can be large.
 
 The boot sequence is `migrate_on_boot` in `crates/router-db/src/migrations.rs`: capture freshness, prune, bootstrap `_meta`, take the pre-change backup (best-effort, a failure logs and continues), run the versioned chain, sync additive columns and indexes, then stamp `backupSchemaVersion`.
 
@@ -282,14 +299,14 @@ request body, separate from any hash in the backup's settings.
 
 **Per-key access control.** `accessRestricted` / `accessAllow` are the only
 columns added since v1. They are additive, so `sync_schema_from_tables` adds them
-on boot and every existing row reads `accessRestricted = 0` (unrestricted). The
-reference declares the same two columns at `SCHEMA_VERSION = 2` while its
-migration registry still tops out at `m001`, so the additive sync is the only
-actor on both sides; adding a ninerustrouter migration here would stamp a version
+on boot and every existing row reads `accessRestricted = 0` (unrestricted).
+`SCHEMA_VERSION = 2` marks those columns and `3` marks the `thinkingCache` table.
+The reference makes the same changes while its migration registry still tops out
+at `m001`, so the additive sync is the only actor on both sides; adding a ninerustrouter migration here would stamp a version
 9router never writes. `export_db` / `import_db` carry the pair, because an
 import that dropped them would silently widen a restricted key.
 
-**What `import_db` actually clears.** For a full backup the wipe is six tables — `settings`, `providerConnections`, `providerNodes`, `proxyPools`, `apiKeys`, `combos` — plus `kv` rows in the `modelAliases`, `customModels`, `mitmAlias` and `pricing` scopes. A section the payload omits is skipped entirely, so a scoped file touches only what it carries. `usageHistory`, `usageDaily`, `requestDetails` and the `disabledModels` scope are not touched, and `export_db` never emits them, so the payload carries configuration only and an import replaces configuration while leaving usage and disabled-model state in place. Only a literal JSON `false` in `isActive` deactivates a row on import; `null`, a missing key, `0` and `""` all import as active. `combos.models` goes through `JSON.stringify(models || [])`, so any falsy value becomes `[]`. `export_db` spreads each row's `data` blob first and then overlays the fixed columns, so a column always wins over a same-named key in the blob and the payload's key order is the order the dashboard sees.
+**What `import_db` actually clears.** For a full backup the wipe is six tables — `settings`, `providerConnections`, `providerNodes`, `proxyPools`, `apiKeys`, `combos` — plus `kv` rows in the `modelAliases`, `customModels`, `mitmAlias` and `pricing` scopes. A section the payload omits is skipped entirely, so a scoped file touches only what it carries. Replacing connections also drops the saved model lists of their providers. `usageHistory`, `usageDaily`, `requestDetails` and the `disabledModels` scope are not touched, and `export_db` never emits them, so the payload carries configuration only and an import replaces configuration while leaving usage and disabled-model state in place. Only a literal JSON `false` in `isActive` deactivates a row on import; `null`, a missing key, `0` and `""` all import as active. `combos.models` goes through `JSON.stringify(models || [])`, so any falsy value becomes `[]`. `export_db` spreads each row's `data` blob first and then overlays the fixed columns, so a column always wins over a same-named key in the blob and the payload's key order is the order the dashboard sees.
 
 ## Driver chain
 
@@ -349,6 +366,7 @@ Schema-identical is necessary but not sufficient. An upgrade of an existing inst
 | `DATA_DIR/jwt-secret` | `identity::jwt_secret` (`crates/router-db/src/identity.rs`), read by `auth/session.rs` | Regenerating invalidates every session cookie |
 | `auth/cli-secret` | `identity::consistent_machine_id` (`load_cli_secret`) | Feeds the CLI-token machine ID |
 | `DATA_DIR/machine-id` | `identity::raw_machine_id` | Same |
+| `auth/thinking-cache.key` | `repos::thinking::ThinkingStore` | A new key makes the stored reasoning unreadable. Conversations continue without it |
 | `DATA_DIR/model-catalog.json` (+ `-raw`) | `services::model_catalog_sync` (`crates/router-sse/src/services/model_catalog_sync.rs`) | Capability overlay |
 | `DATA_DIR/db/backups/` | `backup.rs` | Backup retention |
 | `cwd/logs/translator` | `routes/translator.rs` | Note: cwd-relative, not `DATA_DIR` |

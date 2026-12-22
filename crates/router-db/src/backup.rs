@@ -2,6 +2,8 @@
 //!
 //! `requestDetails` is excluded: it is an auto-pruned observability log, and
 //! including it turns a few-MB backup into a copy of the whole database.
+//! `thinkingCache` is excluded for the same reason, and because its rows cannot
+//! be read without the local key file.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +11,7 @@ use crate::error::{DbError, DbResult};
 use crate::paths::Paths;
 
 pub const KEEP_BACKUPS: usize = 3;
-pub const BACKUP_EXCLUDE_TABLES: &[&str] = &["requestDetails"];
+pub const BACKUP_EXCLUDE_TABLES: &[&str] = &["requestDetails", "thinkingCache"];
 
 /// `makeBackupDir(label)`: `${label}-${version}-${timestampSlug()}`.
 pub fn make_backup_dir(paths: &Paths, label: &str, app_version: &str) -> DbResult<PathBuf> {
@@ -29,7 +31,7 @@ pub fn make_backup_dir(paths: &Paths, label: &str, app_version: &str) -> DbResul
 ///
 /// The structure is recreated by string-replacing `CREATE TABLE ` with
 /// `CREATE TABLE bak.` on the stored DDL. SQLite's own backup API would be
-/// cleaner, but the copy deliberately omits `requestDetails` — so the table
+/// cleaner, but the copy deliberately omits some tables, so the table
 /// list is read from `sqlite_master` and filtered here too.
 pub fn backup_db_lite(conn: &rusqlite::Connection, dest: &Path) -> DbResult<PathBuf> {
     if dest.exists() {

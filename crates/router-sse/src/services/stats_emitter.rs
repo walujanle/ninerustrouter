@@ -40,6 +40,11 @@ pub fn subscribe() -> broadcast::Receiver<StatsEvent> {
     sender().subscribe()
 }
 
+/// How many streams are listening now.
+pub fn subscriber_count() -> usize {
+    sender().receiver_count()
+}
+
 static UPDATE_SCHEDULED: AtomicBool = AtomicBool::new(false);
 static PENDING_SCHEDULED: AtomicBool = AtomicBool::new(false);
 

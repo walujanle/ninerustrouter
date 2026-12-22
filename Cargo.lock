@@ -2019,6 +2019,8 @@ dependencies = [
 name = "router-db"
 version = "0.1.19"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "dirs",
  "hmac",
  "indexmap",

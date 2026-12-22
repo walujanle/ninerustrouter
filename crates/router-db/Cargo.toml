@@ -7,6 +7,10 @@ license.workspace = true
 description = "SQLite persistence for ninerustrouter: schema, migrations, repositories"
 
 [dependencies]
+# The library rustls already links, with the features rustls asks for, so the
+# replay cache adds no second crypto backend.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+base64.workspace = true
 jiff.workspace = true
 dirs.workspace = true
 hmac.workspace = true

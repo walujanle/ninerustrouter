@@ -7,12 +7,13 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::DbResult;
 
-/// The four scopes the application actually uses. `mitmAlias` rows are read
+/// The five scopes the application actually uses. `mitmAlias` rows are read
 /// back but never written, so they are addressed by literal in the export path.
 pub const SCOPE_MODEL_ALIASES: &str = "modelAliases";
 pub const SCOPE_CUSTOM_MODELS: &str = "customModels";
 pub const SCOPE_PRICING: &str = "pricing";
 pub const SCOPE_DISABLED_MODELS: &str = "disabledModels";
+pub const SCOPE_PROVIDER_MODELS: &str = "providerModels";
 
 pub fn get(conn: &Connection, scope: &str, key: &str) -> DbResult<Option<String>> {
     Ok(conn

@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{DbError, DbResult};
 use crate::json_col::{parse_json, stringify_json, take_rest};
+use crate::kv_store::SCOPE_PROVIDER_MODELS;
 use crate::repos::settings;
 use crate::time::now_iso;
 
@@ -332,8 +333,14 @@ pub fn restore_config(conn: &Connection, payload: &Value) -> DbResult<()> {
     }
     if let Some(scope) = payload.get("scope") {
         conn.execute("DELETE FROM providerConnections WHERE authType='apikey' AND provider IN (SELECT value FROM json_each(?))",[scope["providers"].to_string()])?;
+        // A saved model list describes the accounts it was fetched with.
+        conn.execute(
+            "DELETE FROM kv WHERE scope = ? AND key IN (SELECT value FROM json_each(?))",
+            [SCOPE_PROVIDER_MODELS, &scope["providers"].to_string()],
+        )?;
     } else if payload.contains_key("providerConnections") {
         conn.execute("DELETE FROM providerConnections", [])?;
+        conn.execute("DELETE FROM kv WHERE scope = ?", [SCOPE_PROVIDER_MODELS])?;
     }
     for scope in ["modelAliases", "customModels", "mitmAlias", "pricing"] {
         if payload.contains_key(scope) {
@@ -566,6 +573,7 @@ fn falsy_to_array(v: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kv_store;
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -778,6 +786,31 @@ mod tests {
             "untouched"
         );
         assert_eq!(full["settings"]["cloudEnabled"], json!(true), "untouched");
+    }
+
+    #[test]
+    fn a_restore_drops_the_model_lists_of_the_accounts_it_replaces() {
+        let conn = db();
+        let saved = |conn: &Connection| {
+            ["deepseek", "mistral"].map(|provider| {
+                kv_store::get(conn, SCOPE_PROVIDER_MODELS, provider)
+                    .unwrap()
+                    .is_some()
+            })
+        };
+        for provider in ["deepseek", "mistral"] {
+            kv_store::set(&conn, SCOPE_PROVIDER_MODELS, provider, "{}").unwrap();
+        }
+        import_db(&conn, &json!({ "combos": [] })).unwrap();
+        assert_eq!(saved(&conn), [true, true]);
+        let mut scoped = export_db_scoped(&conn, &["deepseek"]).unwrap();
+        scoped["providerConnections"] = json!([
+            {"id": "new", "provider": "deepseek", "authType": "apikey", "apiKey": "sk-d"},
+        ]);
+        import_db(&conn, &scoped).unwrap();
+        assert_eq!(saved(&conn), [false, true]);
+        import_db(&conn, &json!({ "providerConnections": [] })).unwrap();
+        assert_eq!(saved(&conn), [false, false]);
     }
 
     #[test]

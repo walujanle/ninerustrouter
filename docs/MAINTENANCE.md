@@ -24,7 +24,7 @@ and periodically while the project is idle. Use a separate `DATA_DIR` for testin
 ## Recovery
 
 A dashboard or CLI JSON export restores configuration and credentials.
-It omits usage history, disabled models and identity files. Keep a separate
+It omits usage history, disabled models, saved model lists, stored reasoning and identity files. Keep a separate
 private copy of the complete data directory for disaster recovery.
 
 - Stop all processes writing to the shared database before copying the directory.

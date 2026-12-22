@@ -58,16 +58,29 @@ const AUTH_EXPIRED_PATTERNS: [&str; 5] = [
 
 /// The `?period=` parameter, defaulted and validated. `Err` is the message the
 /// caller turns into a 400.
-fn period_param(params: &HashMap<String, String>) -> Result<String, &'static str> {
-    let period = params
-        .get("period")
-        .filter(|p| !p.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "7d".to_string());
-    if !VALID_PERIODS.contains(&period.as_str()) {
+fn period_param(period: Option<&String>) -> Result<String, &'static str> {
+    let period = period.filter(|p| !p.is_empty()).map_or("7d", |p| p);
+    if !VALID_PERIODS.contains(&period) {
         return Err("Invalid period");
     }
-    Ok(period)
+    Ok(period.to_string())
+}
+
+/// The period and the optional `?keyId=`. An empty or repeated key id is an
+/// error: ignoring it would answer a question about one key with everyone's
+/// usage.
+fn usage_query(params: &[(String, String)]) -> Result<(String, Option<String>), &'static str> {
+    let mut period = None;
+    let mut key_id = None;
+    for (name, value) in params {
+        match name.as_str() {
+            "period" if period.is_none() => period = Some(value),
+            "keyId" if key_id.is_some() || value.trim().is_empty() => return Err("Invalid keyId"),
+            "keyId" => key_id = Some(value.clone()),
+            _ => {}
+        }
+    }
+    Ok((period_param(period)?, key_id))
 }
 
 /// `getUsageStats(period)`, with the context reads the Rust repo needs folded in.
@@ -76,7 +89,13 @@ fn period_param(params: &HashMap<String, String>) -> Result<String, &'static str
 /// `spawn_blocking` handoff: they all run on the same pool connection anyway,
 /// and the SSE stream calls this on every stats event, so the round-trip count
 /// is the cost that matters under load.
-async fn compute_stats(state: &AppState, period: &str) -> Option<Value> {
+///
+/// `Ok(None)` when `key_id` names no key.
+async fn compute_stats(
+    state: &AppState,
+    period: &str,
+    key_id: Option<String>,
+) -> Result<Option<Value>, ApiError> {
     let period = period.to_string();
     let now_ms = router_db::repos::usage::current_ms();
 
@@ -122,6 +141,21 @@ async fn compute_stats(state: &AppState, period: &str) -> Option<Value> {
                 })
                 .collect();
 
+            let key = match &key_id {
+                None => None,
+                Some(id) => {
+                    let text = |k: &Value, field: &str| k[field].as_str().map(str::to_string);
+                    let found = api_keys.iter().find(|k| k["id"].as_str() == Some(id));
+                    let Some(secret) = found
+                        .and_then(|k| text(k, "key"))
+                        .filter(|secret| !secret.is_empty())
+                    else {
+                        return Ok(None);
+                    };
+                    Some((id.as_str(), secret))
+                }
+            };
+
             let mut api_key_map = Map::new();
             for k in &api_keys {
                 let Some(key) = k.get("key").and_then(Value::as_str) else {
@@ -144,25 +178,49 @@ async fn compute_stats(state: &AppState, period: &str) -> Option<Value> {
                 provider_node_name_map: &provider_node_name_map,
                 api_key_map: &api_key_map,
                 now_ms,
+                key: key
+                    .as_ref()
+                    .map(|(id, secret)| router_db::repos::usage::SelectedKey { id, secret }),
             };
-            router_db::repos::usage::get_usage_stats(conn, &period, &ctx)
+            router_db::repos::usage::get_usage_stats(conn, &period, &ctx).map(Some)
         })
         .await
-        .ok()
+        .map_err(|_| ApiError::internal("Failed to fetch usage stats"))
 }
 
 /// `GET /api/usage/stats`.
 pub async fn stats(
     State(state): State<AppState>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(params): Query<Vec<(String, String)>>,
 ) -> Response {
-    let period = match period_param(&params) {
-        Ok(p) => p,
+    let (period, key_id) = match usage_query(&params) {
+        Ok(query) => query,
         Err(message) => return ApiError::bad_request(message).into_response(),
     };
-    match compute_stats(&state, &period).await {
-        Some(stats) => Json(stats).into_response(),
-        None => ApiError::internal("Failed to fetch usage stats").into_response(),
+    match compute_stats(&state, &period, key_id).await {
+        Ok(Some(stats)) => Json(stats).into_response(),
+        Ok(None) => ApiError::not_found("Unknown keyId").into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// `GET /api/usage/keys`: one row of totals per configured API key.
+pub async fn keys(
+    State(state): State<AppState>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Response {
+    let (period, key_id) = match usage_query(&params) {
+        Ok(query) => query,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let wanted = period.clone();
+    let rows = state
+        .read(move |conn| router_db::repos::usage::get_key_usage(conn, &wanted, key_id.as_deref()))
+        .await;
+    match rows {
+        Ok(Some(keys)) => Json(json!({ "period": period, "keys": keys })).into_response(),
+        Ok(None) => ApiError::not_found("Unknown keyId").into_response(),
+        Err(_) => ApiError::internal("Failed to fetch usage stats").into_response(),
     }
 }
 
@@ -171,7 +229,7 @@ pub async fn chart(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let period = match period_param(&params) {
+    let period = match period_param(params.get("period")) {
         Ok(p) => p,
         Err(message) => return ApiError::bad_request(message).into_response(),
     };
@@ -188,9 +246,9 @@ pub async fn chart(
 /// `GET /api/usage/history` — `getUsageStats()` with the service default
 /// `"all"`, not the route default `"7d"`.
 pub async fn history(State(state): State<AppState>) -> Response {
-    match compute_stats(&state, "all").await {
-        Some(stats) => Json(stats).into_response(),
-        None => ApiError::internal("Failed to fetch usage stats").into_response(),
+    match compute_stats(&state, "all", None).await {
+        Ok(stats) => Json(stats).into_response(),
+        Err(error) => error.into_response(),
     }
 }
 
@@ -319,7 +377,7 @@ pub async fn providers(State(state): State<AppState>) -> Response {
 pub async fn stream(State(state): State<AppState>) -> Response {
     let stream = async_stream::stream! {
         let mut rx = stats_emitter::subscribe();
-        let Some(snapshot) = compute_stats(&state, "all").await else {
+        let Ok(Some(snapshot)) = compute_stats(&state, "all", None).await else {
             return;
         };
         yield Ok::<Bytes, Infallible>(sse_frame(&snapshot));
@@ -403,7 +461,7 @@ async fn live_fields(state: &AppState) -> Value {
     // `recentRequests` comes from the same `ORDER BY id DESC LIMIT 100` probe
     // the full aggregation uses: index-only, ~200 rows, not a table scan.
     let recent = state
-        .read(|conn| router_db::repos::usage::recent_requests_from_history(conn, 100, true))
+        .read(|conn| router_db::repos::usage::recent_requests_from_history(conn, 100, true, None))
         .await
         .unwrap_or_default();
 
@@ -854,14 +912,58 @@ mod tests {
 
     #[test]
     fn period_defaults_and_rejects_unknown() {
-        let mut params = HashMap::new();
-        assert_eq!(period_param(&params).unwrap(), "7d");
-        params.insert("period".into(), String::new());
-        assert_eq!(period_param(&params).unwrap(), "7d");
-        params.insert("period".into(), "24h".into());
-        assert_eq!(period_param(&params).unwrap(), "24h");
-        params.insert("period".into(), "1y".into());
-        assert_eq!(period_param(&params).unwrap_err(), "Invalid period");
+        let period = |value: &str| period_param(Some(&value.to_string()));
+        assert_eq!(period_param(None).unwrap(), "7d");
+        assert_eq!(period("").unwrap(), "7d");
+        assert_eq!(period("24h").unwrap(), "24h");
+        assert_eq!(period("1y").unwrap_err(), "Invalid period");
+    }
+
+    fn scratch_state(name: &str) -> AppState {
+        let dir = std::env::temp_dir().join(format!("nrr-usage-{name}-{}", std::process::id()));
+        // Windows reuses process ids, so an earlier run may have left this one.
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = router_db::Paths::new(dir);
+        paths.ensure_dirs().expect("create scratch data dir");
+        let db = router_db::Db::open(&paths.data_file, 1).expect("open scratch db");
+        db.with_conn(router_db::migrations::ensure_schema)
+            .expect("create tables");
+        AppState::new(db, paths).expect("build app state")
+    }
+
+    #[tokio::test]
+    async fn a_bad_key_id_never_falls_back_to_global_usage() {
+        let state = scratch_state("keys");
+        for (query, status) in [
+            (vec![("keyId", "")], StatusCode::BAD_REQUEST),
+            (
+                vec![("keyId", "a"), ("keyId", "b")],
+                StatusCode::BAD_REQUEST,
+            ),
+            (vec![("period", "invalid")], StatusCode::BAD_REQUEST),
+            (vec![("keyId", "missing")], StatusCode::NOT_FOUND),
+            (vec![], StatusCode::OK),
+        ] {
+            let query: Vec<(String, String)> = query
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let keys = keys(State(state.clone()), Query(query.clone())).await;
+            let stats = stats(State(state.clone()), Query(query.clone())).await;
+            assert_eq!(keys.status(), status, "{query:?}");
+            assert_eq!(stats.status(), status, "{query:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_stream_drops_its_subscription() {
+        let before = stats_emitter::subscriber_count();
+        let response = stream(State(scratch_state("stream"))).await;
+        let mut frames = response.into_body().into_data_stream();
+        futures::StreamExt::next(&mut frames).await;
+        assert!(stats_emitter::subscriber_count() > before);
+        drop(frames);
+        assert_eq!(stats_emitter::subscriber_count(), before);
     }
 
     #[test]

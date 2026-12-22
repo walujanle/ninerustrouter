@@ -469,6 +469,80 @@ pub struct StatsContext<'a> {
     /// api key value to `{name, id, createdAt}`.
     pub api_key_map: &'a Map<String, Value>,
     pub now_ms: i64,
+    /// Report only the traffic of this key.
+    pub key: Option<SelectedKey<'a>>,
+}
+
+/// An API key picked by its public id, with the secret its usage rows carry.
+#[derive(Clone, Copy)]
+pub struct SelectedKey<'a> {
+    pub id: &'a str,
+    pub secret: &'a str,
+}
+
+/// Where a period starts in `usageHistory`: local calendar days that include
+/// today, except for the rolling `24h` window. Empty for `all`.
+fn usage_start(period: &str) -> String {
+    let today = jiff::ZonedDateTime::now().date();
+    let days = match period {
+        "today" => 1,
+        "7d" => 7,
+        "30d" => 30,
+        "60d" => 60,
+        "24h" => {
+            let day = std::time::Duration::from_secs(86_400);
+            return crate::time::to_iso(jiff::Timestamp::now() - day);
+        }
+        _ => return String::new(),
+    };
+    (today - jiff::Span::new().days(days - 1))
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .and_then(|day| day.start_of_day())
+        .map_or_else(|_| now_iso(), |day| crate::time::to_iso(day.timestamp()))
+}
+
+/// One row per configured API key, unused ones included. `None` for a key id
+/// that does not exist.
+///
+/// The rows carry the public id and never the secret.
+pub fn get_key_usage(
+    conn: &Connection,
+    period: &str,
+    key_id: Option<&str>,
+) -> DbResult<Option<Vec<Value>>> {
+    // The time predicate sits in the join, or an unused key would lose its row.
+    let sql = format!(
+        "SELECT k.id, k.name, COUNT(h.id), COALESCE(SUM(h.promptTokens), 0),
+                COALESCE(SUM(h.completionTokens), 0), COALESCE(SUM(h.cost), 0),
+                MAX(h.timestamp)
+         FROM apiKeys k
+         LEFT JOIN usageHistory h ON h.apiKey = k.key AND h.timestamp >= ?
+         {} GROUP BY k.id, k.name ORDER BY k.createdAt, k.id",
+        if key_id.is_some() {
+            "WHERE k.id = ?"
+        } else {
+            ""
+        }
+    );
+    let start = usage_start(period);
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params_from_iter(std::iter::once(start.as_str()).chain(key_id)),
+            |r| {
+                Ok(json!({
+                    "keyId": r.get::<_, String>(0)?,
+                    "keyName": r.get::<_, Option<String>>(1)?,
+                    "requests": r.get::<_, i64>(2)?,
+                    "promptTokens": r.get::<_, i64>(3)?,
+                    "completionTokens": r.get::<_, i64>(4)?,
+                    "cost": r.get::<_, f64>(5)?,
+                    "lastUsed": r.get::<_, Option<String>>(6)?,
+                }))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((key_id.is_none() || !rows.is_empty()).then_some(rows))
 }
 
 /// The full usage stats payload for a period.
@@ -482,10 +556,12 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
     let mut total_completion = 0i64;
     let mut total_cached = 0i64;
     let mut total_cost = 0.0f64;
+    let secret = ctx.key.map(|key| key.secret);
 
-    let recent_requests = recent_requests_from_history(conn, 100, true)?;
+    let recent_requests = recent_requests_from_history(conn, 100, true, secret)?;
 
-    let use_daily_summary = period != "24h" && period != "today";
+    // Daily totals do not keep the account and endpoint each key used.
+    let use_daily_summary = secret.is_none() && period != "24h" && period != "today";
 
     if use_daily_summary {
         let max_days = match period {
@@ -649,34 +725,30 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
             &mut by_endpoint,
         )?;
     } else {
-        let cutoff = if period == "today" {
-            crate::time::local_midnight()
-                .map(crate::time::to_iso)
-                .unwrap_or_else(now_iso)
-        } else {
-            let dt = jiff::Timestamp::now() - std::time::Duration::from_secs(86_400);
-            crate::time::to_iso(dt)
-        };
-
-        let mut stmt = conn.prepare(
-            "SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, tokens, promptTokens, completionTokens FROM usageHistory WHERE timestamp >= ?",
-        )?;
+        let cutoff = usage_start(period);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, tokens, promptTokens, completionTokens FROM usageHistory WHERE timestamp >= ? {}",
+            and_key(secret),
+        ))?;
         let rows: Vec<Value> = stmt
-            .query_map([&cutoff], |r| {
-                let tokens: Option<String> = r.get("tokens")?;
-                Ok(json!({
-                    "timestamp": r.get::<_, String>("timestamp")?,
-                    "provider": r.get::<_, Option<String>>("provider")?,
-                    "model": r.get::<_, Option<String>>("model")?,
-                    "connectionId": r.get::<_, Option<String>>("connectionId")?,
-                    "apiKey": r.get::<_, Option<String>>("apiKey")?,
-                    "endpoint": r.get::<_, Option<String>>("endpoint")?,
-                    "cost": r.get::<_, Option<f64>>("cost")?,
-                    "tokens": parse_json_opt(tokens.as_deref(), json!({})),
-                    "promptTokens": r.get::<_, Option<i64>>("promptTokens")?,
-                    "completionTokens": r.get::<_, Option<i64>>("completionTokens")?,
-                }))
-            })?
+            .query_map(
+                rusqlite::params_from_iter(std::iter::once(cutoff.as_str()).chain(secret)),
+                |r| {
+                    let tokens: Option<String> = r.get("tokens")?;
+                    Ok(json!({
+                        "timestamp": r.get::<_, String>("timestamp")?,
+                        "provider": r.get::<_, Option<String>>("provider")?,
+                        "model": r.get::<_, Option<String>>("model")?,
+                        "connectionId": r.get::<_, Option<String>>("connectionId")?,
+                        "apiKey": r.get::<_, Option<String>>("apiKey")?,
+                        "endpoint": r.get::<_, Option<String>>("endpoint")?,
+                        "cost": r.get::<_, Option<f64>>("cost")?,
+                        "tokens": parse_json_opt(tokens.as_deref(), json!({})),
+                        "promptTokens": r.get::<_, Option<i64>>("promptTokens")?,
+                        "completionTokens": r.get::<_, Option<i64>>("completionTokens")?,
+                    }))
+                },
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
 
@@ -776,10 +848,11 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                             format!("{}...", api_key.chars().take(8).collect::<String>())
                         });
                     // Key by the FULL key: masking here merged every key that
-                    // shares an 8-character prefix into one bucket.
+                    // shares an 8-character prefix into one bucket. A report on
+                    // one key names it by its public id instead.
                     let ak_key = format!(
                         "{}|{}|{}",
-                        api_key,
+                        ctx.key.map_or(api_key, |key| key.id),
                         js_str(model),
                         js_or_unknown(provider.and_then(Value::as_str))
                     );
@@ -838,8 +911,18 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
         }
     }
 
-    let last10_minutes = last_10_minutes(conn, ctx.now_ms)?;
-    let active = stats::active_requests(ctx.connection_map);
+    let last10_minutes = last_10_minutes(conn, ctx.now_ms, secret)?;
+    // Live state is global: it cannot be attributed to one key.
+    let (pending, active, error_provider) = if secret.is_some() {
+        let pending = json!({ "byModel": {}, "byAccount": {} });
+        (pending, vec![], String::new())
+    } else {
+        (
+            stats::pending_snapshot(),
+            stats::active_requests(ctx.connection_map),
+            stats::recent_error_provider(ctx.now_ms),
+        )
+    };
 
     // `totalRequests` is the sum over byProvider — not the lifetime counter.
     let total_requests: i64 = by_provider
@@ -859,11 +942,20 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
         "byApiKey": by_api_key,
         "byEndpoint": by_endpoint,
         "last10Minutes": last10_minutes,
-        "pending": stats::pending_snapshot(),
+        "pending": pending,
         "activeRequests": active,
         "recentRequests": recent_requests,
-        "errorProvider": stats::recent_error_provider(ctx.now_ms),
+        "errorProvider": error_provider,
     }))
+}
+
+/// The extra condition that narrows a history query to one key.
+fn and_key(secret: Option<&str>) -> &'static str {
+    if secret.is_some() {
+        "AND apiKey = ?"
+    } else {
+        ""
+    }
 }
 
 fn zero_counters() -> Value {
@@ -989,12 +1081,14 @@ pub fn recent_requests_from_history(
     conn: &Connection,
     limit: i64,
     include_cached: bool,
+    secret: Option<&str>,
 ) -> DbResult<Vec<Value>> {
-    let mut stmt = conn.prepare(
-        "SELECT timestamp, provider, model, tokens, status FROM usageHistory ORDER BY id DESC LIMIT ?",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT timestamp, provider, model, tokens, status FROM usageHistory {} ORDER BY id DESC LIMIT {limit}",
+        if secret.is_some() { "WHERE apiKey = ?" } else { "" },
+    ))?;
     let rows: Vec<Value> = stmt
-        .query_map([limit], |r| {
+        .query_map(rusqlite::params_from_iter(secret), |r| {
             let tokens: Option<String> = r.get("tokens")?;
             let t = parse_json_opt(tokens.as_deref(), json!({}));
             let mut out = serde_json::Map::new();
@@ -1173,7 +1267,7 @@ fn touch_last_used_iso(entry: &mut Value, candidate: &str) {
 }
 
 /// `last10Minutes` — ten one-minute buckets ending at the current minute.
-fn last_10_minutes(conn: &Connection, now_ms: i64) -> DbResult<Vec<Value>> {
+fn last_10_minutes(conn: &Connection, now_ms: i64, secret: Option<&str>) -> DbResult<Vec<Value>> {
     const BUCKETS: usize = 10;
     const MINUTE_MS: i64 = 60_000;
 
@@ -1191,13 +1285,15 @@ fn last_10_minutes(conn: &Connection, now_ms: i64) -> DbResult<Vec<Value>> {
     let to = crate::time::to_iso(
         jiff::Timestamp::from_millisecond(now_ms).unwrap_or_else(|_| jiff::Timestamp::now()),
     );
-    let mut stmt = conn.prepare(
-        "SELECT timestamp, promptTokens, completionTokens, cost FROM usageHistory WHERE timestamp >= ? AND timestamp <= ?",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT timestamp, promptTokens, completionTokens, cost FROM usageHistory WHERE timestamp >= ? AND timestamp <= ? {}",
+        and_key(secret),
+    ))?;
     let rows: Vec<TokenRow> = stmt
-        .query_map([&from, &to], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
+        .query_map(
+            rusqlite::params_from_iter([from.as_str(), to.as_str()].into_iter().chain(secret)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
 
@@ -1738,6 +1834,7 @@ mod tests {
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
             now_ms: now.as_millisecond(),
+            key: None,
         };
         let stats = get_usage_stats(&conn, "24h", &ctx).unwrap();
         assert_eq!(stats["totalRequests"], json!(2));
@@ -1774,6 +1871,7 @@ mod tests {
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
             now_ms: now.as_millisecond(),
+            key: None,
         };
         let stats = get_usage_stats(&conn, "24h", &ctx).unwrap();
         assert_eq!(stats["totalPromptTokens"], json!(18));
@@ -1800,6 +1898,7 @@ mod tests {
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
             now_ms: now.as_millisecond(),
+            key: None,
         };
         let stats = get_usage_stats(&conn, "24h", &ctx).unwrap();
         assert_eq!(
@@ -1827,6 +1926,7 @@ mod tests {
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
             now_ms: now_ms(),
+            key: None,
         };
         let stats = get_usage_stats(&conn, "all", &ctx).unwrap();
         assert_eq!(stats["totalPromptTokens"], json!(7));
@@ -1852,6 +1952,7 @@ mod tests {
             provider_node_name_map: &node_map,
             api_key_map: &api_map,
             now_ms: now_ms(),
+            key: None,
         };
         let stats = get_usage_stats(&conn, "all", &ctx).unwrap();
         assert_eq!(stats["byModel"]["m (oc)"]["provider"], json!("OpenCode"));
@@ -1863,7 +1964,7 @@ mod tests {
         insert_usage(&conn, "2026-09-26T10:00:00.000Z", "p", "m", 0, 0);
         insert_usage(&conn, "2026-09-26T10:01:00.000Z", "p", "m", 5, 5);
         insert_usage(&conn, "2026-09-26T10:01:30.000Z", "p", "m", 5, 5);
-        let recent = recent_requests_from_history(&conn, 100, true).unwrap();
+        let recent = recent_requests_from_history(&conn, 100, true, None).unwrap();
         assert_eq!(recent.len(), 1, "same minute + same counts is one entry");
     }
 
@@ -1910,5 +2011,92 @@ mod tests {
     fn chart_all_returns_empty_without_data() {
         let conn = db();
         assert!(get_chart_data(&conn, "all", now_ms()).unwrap().is_empty());
+    }
+
+    fn keyed_usage(conn: &Connection) -> String {
+        conn.execute_batch(
+            "INSERT INTO apiKeys(id, name, key, machineId, isActive, createdAt) VALUES
+               ('a','Team','secret-key-one','m',1,'1'), ('b','Team','secret-key-two','m',1,'2'),
+               ('c','Idle','unused','m',0,'3');",
+        )
+        .unwrap();
+        let now = now_iso();
+        for (key, timestamp, model) in [
+            (Some("secret-key-one"), now.as_str(), "first"),
+            (Some("secret-key-one"), now.as_str(), "second"),
+            (Some("secret-key-one"), "2000-01-01T00:00:00.000Z", "old"),
+            (Some("secret-key-two"), now.as_str(), "other"),
+            (None, now.as_str(), "local"),
+        ] {
+            conn.execute(
+                "INSERT INTO usageHistory(apiKey, timestamp, model, provider, connectionId, endpoint,
+                   promptTokens, completionTokens, cost, tokens, status)
+                 VALUES (?, ?, ?, 'provider', 'conn', '/chat', 10, 2, 0.25,
+                   '{\"prompt_tokens\":10,\"completion_tokens\":2}', 'ok')",
+                rusqlite::params![key, timestamp, model],
+            )
+            .unwrap();
+        }
+        now
+    }
+
+    #[test]
+    fn key_report_sums_models_and_keeps_unused_and_same_name_keys() {
+        let conn = db();
+        let now = keyed_usage(&conn);
+        let keys = get_key_usage(&conn, "7d", None).unwrap().unwrap();
+        assert_eq!(
+            keys[0],
+            json!({"keyId": "a", "keyName": "Team", "requests": 2, "promptTokens": 20,
+                   "completionTokens": 4, "cost": 0.5, "lastUsed": now})
+        );
+        assert_eq!(keys[1]["keyId"], "b");
+        assert_eq!(keys[2]["requests"], 0);
+        assert!(keys[2]["lastUsed"].is_null());
+        assert!(!Value::Array(keys).to_string().contains("secret-key"));
+        assert!(
+            get_key_usage(&conn, "7d", Some("missing"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn stats_can_be_scoped_to_one_key() {
+        let conn = db();
+        keyed_usage(&conn);
+        let names = indexmap::IndexMap::new();
+        let api_key_map = Map::new();
+        let ctx = StatsContext {
+            connection_map: &names,
+            provider_node_name_map: &names,
+            api_key_map: &api_key_map,
+            now_ms: current_ms(),
+            key: Some(SelectedKey {
+                id: "a",
+                secret: "secret-key-one",
+            }),
+        };
+        for period in ["today", "24h", "7d", "30d", "60d", "all"] {
+            let out = get_usage_stats(&conn, period, &ctx).unwrap();
+            let keys = get_key_usage(&conn, period, Some("a")).unwrap().unwrap();
+            assert_eq!(
+                out["totalRequests"],
+                if period == "all" { 3 } else { 2 },
+                "{period}"
+            );
+            assert_eq!(out["totalCost"], keys[0]["cost"], "{period}");
+            let minutes = out["last10Minutes"].as_array().unwrap();
+            let recent: i64 = minutes
+                .iter()
+                .map(|m| m["requests"].as_i64().unwrap())
+                .sum();
+            assert_eq!(recent, 2);
+            assert!(!out["recentRequests"].as_array().unwrap().is_empty());
+            let text = out.to_string();
+            for hidden in ["secret-key-", "other", "local"] {
+                assert!(!text.contains(hidden), "{period} shows {hidden}");
+            }
+        }
     }
 }

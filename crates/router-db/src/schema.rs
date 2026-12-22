@@ -6,12 +6,12 @@
 
 /// Bump this whenever a table, column or index below changes. It gates the
 /// pre-migration safety backup.
-/// `2` since per-key access control added two `apiKeys` columns. The reference
-/// declares the same two columns at `SCHEMA_VERSION = 2` while its migration
-/// registry still tops out at `m001`, so the additive sync is the only actor on
-/// both sides. Do not add a `MIGRATIONS` entry for this: it would stamp a
-/// version 9router never writes.
-pub const SCHEMA_VERSION: i64 = 2;
+/// `3` since the thinking replay cache added a table, `2` since per-key access
+/// control added two `apiKeys` columns. The reference makes the same changes
+/// while its migration registry still tops out at `m001`, so the additive sync
+/// is the only actor on both sides. Do not add a `MIGRATIONS` entry for either:
+/// it would stamp a version 9router never writes.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Applied verbatim on every connection. Byte-identical to the 9router set:
 /// `journal_mode`, `auto_vacuum` and the other persisted pragmas live in the
@@ -172,6 +172,22 @@ pub const TABLES: &[TableDef] = &[
         primary_key: Some("PRIMARY KEY (scope, key)"),
         indexes: &["CREATE INDEX IF NOT EXISTS idx_kv_scope ON kv(scope)"],
     },
+    // Encrypted provider reasoning, kept for a few days so a client that drops
+    // it can still continue a conversation. See `repos::thinking`.
+    TableDef {
+        name: "thinkingCache",
+        columns: &[
+            ("key", "TEXT PRIMARY KEY"),
+            ("kind", "TEXT NOT NULL"),
+            ("expiresAt", "INTEGER NOT NULL"),
+            ("sizeBytes", "INTEGER NOT NULL"),
+            ("payload", "TEXT NOT NULL"),
+        ],
+        primary_key: None,
+        indexes: &[
+            "CREATE INDEX IF NOT EXISTS idx_thinking_expiry ON thinkingCache(expiresAt, sizeBytes)",
+        ],
+    },
     TableDef {
         name: "usageHistory",
         columns: &[
@@ -239,7 +255,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eleven_tables_in_reference_order() {
+    fn tables_in_reference_order() {
         let names: Vec<&str> = TABLES.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
@@ -252,6 +268,7 @@ mod tests {
                 "apiKeys",
                 "combos",
                 "kv",
+                "thinkingCache",
                 "usageHistory",
                 "usageDaily",
                 "requestDetails",
