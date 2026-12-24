@@ -95,7 +95,7 @@ const pageInfo = computed<{
 	}
 
 	if (route.name === "basic-chat")
-		return { title: "Chat", description: "Try a model through the router", icon: "chat", breadcrumbs: [] };
+		return { title: "Chat", description: "Talk to a combo, with web search when it helps", icon: "chat", breadcrumbs: [] };
 	if (route.name === "pricing")
 		return {
 			title: "Prices",

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
 	type ChatMessage,
+	knownText,
 	newSession,
 	readSessions,
 	replyText,
@@ -11,12 +12,6 @@ import {
 	titleFor,
 } from "../src/views/chat/chatSessions.ts";
 
-const model = {
-	id: "openai/gpt",
-	name: "GPT",
-	providerId: "openai",
-	providerName: "OpenAI",
-};
 const createdAt = "2026-12-23T00:00:00.000Z";
 const image = { id: "a", name: "a.png", type: "image/png", dataUrl: "data:x" };
 
@@ -61,8 +56,37 @@ test("a failed or empty reply is not sent back to the model", () => {
 	);
 });
 
+test("a reply is sent back with the links it used, each once", () => {
+	const source = { title: "Vue 4", url: "https://vuejs.org/blog" };
+	const step = { status: "done" as const, label: "", sources: [source] };
+	const messages: ChatMessage[] = [
+		{ id: "1", role: "user", content: "see example.com", createdAt },
+		{
+			id: "2",
+			role: "assistant",
+			content: "It is out.",
+			createdAt,
+			status: "done",
+			steps: [
+				{ ...step, id: "a" },
+				{ ...step, id: "b" },
+			],
+		},
+	];
+	assert.equal(
+		requestMessages(messages)[1].content,
+		"It is out.\n\nSources:\n- Vue 4: https://vuejs.org/blog",
+	);
+	// What the model wrote does not make an address safe to open.
+	assert.deepEqual(knownText(messages), [
+		"see example.com",
+		source.url,
+		source.url,
+	]);
+});
+
 test("a history too large for the browser keeps its text", () => {
-	const session = newSession(model);
+	const session = newSession("daily");
 	session.messages = [
 		{
 			id: "1",
@@ -90,7 +114,7 @@ test("an error inside a stream is thrown, text is returned", () => {
 });
 
 test("only the first message names a chat", () => {
-	const session = newSession(model);
+	const session = newSession("daily");
 	assert.equal(titleFor(session, "  one\n two "), "one two");
 	assert.equal(titleFor({ ...session, title: "kept" }, "other"), "kept");
 	assert.equal(titleFor(session, "x".repeat(60)).length, 53);

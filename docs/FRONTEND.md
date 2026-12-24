@@ -141,6 +141,14 @@ The media-providers tree serves the four kinds in `MEDIA_PROVIDER_KINDS`: `embed
   finishes, including a stop or page exit. If the history no longer fits in storage it is saved
   without images. It sends the first usable API key, preferring one without a budget or a model list.
   Failed and empty replies are not sent back to the model.
+- The chat offers combos, not single models. With Web on, `views/chat/chatReply.ts` gives the model
+  `web_search` and `web_fetch`, and `webTools.ts` runs them through `/api/v1/search` and
+  `/api/v1/web/fetch` with the chosen `webSearch` and `webFetch` combos. Keep these limits:
+  - One reply makes at most eight web calls. After that it must answer (`tool_choice: "none"`).
+  - `web_fetch` opens only addresses from the user or from web results. Without this check a page could
+    make the model open an address that carries the conversation.
+  - A combo that refuses tools (400, 404 or 422) is asked again without them.
+  - A chat stores the links of a reply, not the page text. The links go back to the model with the reply.
 - `PricingPage.vue` edits rates in place and saves only the changed rows.
 - `ProxyPoolsPage.vue` delegates selection to `src/utils/proxyPoolSelection.ts` so bulk
   actions only affect visible pools.
@@ -158,7 +166,7 @@ section here before a provider can use it.
 
 **A saved model list goes ahead of the shipped table.** `GET /api/providers?include=models` adds
 `liveModels`, the saved list of every active provider, so a picker needs one request instead of one
-per account. `ModelSelectModal` and Basic Chat fall back to the registry table for a provider without
+per account. `ModelSelectModal` falls back to the registry table for a provider without
 one. The provider page reads `GET /api/providers/{id}/models` and shows when the list was synced.
 Its Refresh button sends a `POST` to the same path to fetch again. A failed fetch keeps the old
 list and returns a `warning`. `src/utils/liveModels.ts` reads capabilities off a list row for models

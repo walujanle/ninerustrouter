@@ -1,3 +1,5 @@
+import type { WebSource, WebStep } from "./webTools.ts";
+
 export interface ChatAttachment {
 	id: string;
 	name: string;
@@ -13,21 +15,14 @@ export interface ChatMessage {
 	createdAt: string;
 	/** Absent in a user message. An `error` reply is never sent to a model. */
 	status?: "streaming" | "done" | "error";
-}
-
-export interface ChatModel {
-	/** What the request names, for example `openai/gpt-5`. */
-	id: string;
-	name: string;
-	providerId: string;
-	providerName: string;
+	/** What the reply looked up on the web. */
+	steps?: WebStep[];
 }
 
 export interface ChatSession {
 	id: string;
 	title: string;
-	providerId: string;
-	providerName: string;
+	/** The combo that answers. A chat saved before 0.1.22 can name a model. */
 	modelId: string;
 	modelName: string;
 	createdAt: string;
@@ -47,22 +42,17 @@ export function createId(): string {
 	);
 }
 
-/** The fields of a session that follow its model. */
-export function modelFields(model: ChatModel) {
-	return {
-		providerId: model.providerId,
-		providerName: model.providerName,
-		modelId: model.id,
-		modelName: model.name,
-	};
+/** The fields of a session that follow its combo. */
+export function comboFields(combo: string) {
+	return { modelId: combo, modelName: combo };
 }
 
-export function newSession(model: ChatModel): ChatSession {
+export function newSession(combo: string): ChatSession {
 	const now = new Date().toISOString();
 	return {
 		id: createId(),
 		title: NEW_CHAT,
-		...modelFields(model),
+		...comboFields(combo),
 		createdAt: now,
 		updatedAt: now,
 		messages: [],
@@ -108,14 +98,36 @@ export function saveSessions(storage: Storage, sessions: ChatSession[]) {
 	}
 }
 
+const sourcesOf = ({ steps }: ChatMessage): WebSource[] =>
+	steps?.flatMap(({ sources }) => sources) ?? [];
+
+/** What the user wrote and the web returned, to check an address against. */
+export function knownText(messages: ChatMessage[]): string[] {
+	return messages.flatMap((message) => [
+		...(message.role === "user" ? [message.content] : []),
+		...sourcesOf(message).map(({ url }) => url),
+	]);
+}
+
+/** A reply with its links, so a later question can refer to one of them. */
+function withSources(message: ChatMessage): string {
+	const links = new Map(
+		sourcesOf(message).map(({ title, url }) => [url, title]),
+	);
+	if (links.size === 0) return message.content;
+	const list = [...links].map(([url, title]) => `- ${title}: ${url}`);
+	return `${message.content}\n\nSources:\n${list.join("\n")}`;
+}
+
 /** The history a model sees: no failed or empty replies. */
 export function requestMessages(messages: ChatMessage[]) {
 	return messages
 		.filter(({ role, status, content }) =>
 			role === "user" ? true : status !== "error" && content !== "",
 		)
-		.map(({ role, content, attachments }) => {
-			if (!attachments?.length) return { role, content };
+		.map((message) => {
+			const { role, content, attachments } = message;
+			if (!attachments?.length) return { role, content: withSources(message) };
 			return {
 				role,
 				content: [

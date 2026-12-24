@@ -1,31 +1,39 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 
+import { RouterLink } from "vue-router";
+
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Modal from "@/components/ui/UiModal.vue";
+import Select from "@/components/ui/UiSelect.vue";
 import { attempt } from "@/utils/attempt";
-import { readChatStream } from "@/utils/chatStream";
 import { confirmAction } from "@/utils/confirm";
 import { getRelativeTime } from "@/utils/relativeTime";
 import { loadUsableKey } from "@/utils/usableKey";
+import type { Combo } from "@/views/combos/utils";
+import ChatWebSteps from "./chat/ChatWebSteps.vue";
+import { streamReply } from "./chat/chatReply";
 import {
 	type ChatAttachment,
 	type ChatMessage,
 	type ChatSession,
+	comboFields,
 	createId,
-	modelFields,
 	newSession,
 	readSessions,
-	replyText,
-	requestMessages,
 	saveSessions,
 	titleFor,
 } from "./chat/chatSessions";
-import { useChatModels } from "./chat/useChatModels";
+import { useChatCombos } from "./chat/useChatCombos";
+import type { WebCombos, WebStep } from "./chat/webTools";
 
 const SESSION_KEY = "basic-chat.activeSessionId";
 const DRAFT_KEY = "basic-chat.draft";
+const COMBO_KEY = "basic-chat.combo";
+const WEB_KEY = "basic-chat.web";
+const SEARCH_KEY = "basic-chat.searchCombo";
+const FETCH_KEY = "basic-chat.fetchCombo";
 /** Within this many pixels of the end, the page follows a growing reply. */
 const FOLLOW_DISTANCE = 80;
 
@@ -53,16 +61,20 @@ function storedSessions(): ChatSession[] {
 	}
 }
 
-const { providers, byId: models, loading, error: loadError } = useChatModels();
+const { chatCombos, searchCombos, fetchCombos, loading, error: loadError, load } = useChatCombos();
 
 const sessions = shallowRef(storedSessions());
 const activeSessionId = ref(stored(SESSION_KEY));
-const chosenModelId = ref("");
+const chosenCombo = ref(stored(COMBO_KEY));
+const webOn = ref(stored(WEB_KEY) !== "off");
+const chosenSearch = ref(stored(SEARCH_KEY));
+const chosenFetch = ref(stored(FETCH_KEY));
 const draft = ref(stored(DRAFT_KEY));
 const attachments = ref<ChatAttachment[]>([]);
 const streamingMessageId = ref("");
 const streamingText = ref("");
-const modelMenuOpen = ref(false);
+const streamingSteps = shallowRef<WebStep[]>([]);
+const comboMenuOpen = ref(false);
 const historyOpen = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 const log = ref<HTMLElement | null>(null);
@@ -78,23 +90,40 @@ const messages = computed(() => session.value?.messages ?? []);
 const recentSessions = computed(() =>
 	[...sessions.value].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
 );
-const model = computed(
-	() =>
-		models.value.get(session.value?.modelId ?? chosenModelId.value) ??
-		models.value.get(chosenModelId.value) ??
-		providers.value[0]?.models[0] ??
-		null,
+
+/** The saved choice while it exists, or else the first combo. */
+const pick = (combos: Combo[], ...names: string[]) =>
+	names.map((name) => combos.find((combo) => combo.name === name)).find(Boolean) ?? combos[0];
+
+const combo = computed(() =>
+	pick(chatCombos.value, session.value?.modelId ?? "", chosenCombo.value),
 );
+const web = computed<WebCombos>(() => ({
+	search: pick(searchCombos.value, chosenSearch.value)?.name ?? "",
+	fetch: pick(fetchCombos.value, chosenFetch.value)?.name ?? "",
+}));
+const hasWeb = computed(() => !!(web.value.search || web.value.fetch));
+const webChoices = computed(() => [
+	{ label: "Web search", combos: searchCombos.value, value: web.value.search, choose: (name: string) => { chosenSearch.value = name; } },
+	{ label: "Web fetch", combos: fetchCombos.value, value: web.value.fetch, choose: (name: string) => { chosenFetch.value = name; } },
+]);
 const canSend = computed(
 	() =>
 		!isSending.value &&
-		!!model.value &&
+		!!combo.value &&
 		(draft.value.trim() !== "" || attachments.value.length > 0),
 );
 
 function isStreaming(message: ChatMessage): boolean {
 	return message.id === streamingMessageId.value;
 }
+
+/** The page shows a running reply from its own state and saves it at the end. */
+const stepsOf = (message: ChatMessage) =>
+	isStreaming(message) ? streamingSteps.value : (message.steps ?? []);
+const waiting = computed(
+	() => !streamingText.value && !streamingSteps.value.some(({ status }) => status === "running"),
+);
 
 function preview({ messages }: ChatSession): string {
 	return messages.filter(({ role }) => role === "user").at(-1)?.content || "Empty chat";
@@ -120,6 +149,10 @@ watch(
 );
 watch(activeSessionId, (value) => store(SESSION_KEY, value));
 watch(draft, (value) => store(DRAFT_KEY, value));
+watch(chosenCombo, (value) => store(COMBO_KEY, value));
+watch(webOn, (value) => store(WEB_KEY, value ? "on" : "off"));
+watch(chosenSearch, (value) => store(SEARCH_KEY, value));
+watch(chosenFetch, (value) => store(FETCH_KEY, value));
 
 async function scrollToEnd() {
 	await nextTick();
@@ -127,7 +160,7 @@ async function scrollToEnd() {
 }
 
 watch(activeSessionId, scrollToEnd, { immediate: true });
-watch(streamingText, () => {
+watch([streamingText, streamingSteps], () => {
 	const element = log.value;
 	if (!element) return;
 	const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -139,17 +172,15 @@ function selectSession(id: string) {
 	historyOpen.value = false;
 }
 
-function selectModel(id: string) {
-	const next = models.value.get(id);
-	if (!next) return;
-	chosenModelId.value = id;
-	modelMenuOpen.value = false;
+function selectCombo(name: string) {
+	chosenCombo.value = name;
+	comboMenuOpen.value = false;
 	if (session.value && messages.value.length === 0) {
-		updateSession(session.value.id, () => modelFields(next));
+		updateSession(session.value.id, () => comboFields(name));
 		return;
 	}
-	// One model answers a whole chat, so another model starts another chat.
-	const created = newSession(next);
+	// One combo answers a whole chat, so another combo starts another chat.
+	const created = newSession(name);
 	sessions.value = [created, ...sessions.value];
 	activeSessionId.value = created.id;
 }
@@ -199,20 +230,9 @@ function removeAttachment(id: string) {
 	attachments.value = attachments.value.filter((attachment) => attachment.id !== id);
 }
 
-async function readReply(response: Response, onText: (text: string) => void) {
-	if (response.headers.get("content-type")?.includes("application/json")) {
-		// An error comes as JSON too, and `replyText` throws it.
-		onText(replyText(await response.json()));
-	} else if (!response.ok) {
-		throw new Error(`The server answered ${response.status}.`);
-	} else if (response.body) {
-		await readChatStream(response.body, (chunk) => onText(replyText(chunk)));
-	}
-}
-
 async function send() {
-	if (!canSend.value || !model.value) return;
-	const target = model.value;
+	if (!canSend.value || !combo.value) return;
+	const target = combo.value.name;
 	const text = draft.value.trim();
 	const createdAt = new Date().toISOString();
 
@@ -239,7 +259,7 @@ async function send() {
 	};
 	const history = [...current.messages, question];
 	updateSession(sessionId, (item) => ({
-		...modelFields(target),
+		...comboFields(target),
 		title: titleFor(item, text),
 		updatedAt: createdAt,
 		messages: [...history, answer],
@@ -247,6 +267,7 @@ async function send() {
 	draft.value = "";
 	attachments.value = [];
 	streamingText.value = "";
+	streamingSteps.value = [];
 	streamingMessageId.value = answer.id;
 	scrollToEnd();
 
@@ -261,15 +282,18 @@ async function send() {
 	finishReply = () => {
 		finishReply = undefined;
 		if (frame !== undefined) cancelAnimationFrame(frame);
-		const note = failure ? `Error: ${failure}` : received ? "" : controller.signal.aborted ? "Stopped." : "The model sent no text.";
+		const text = received.trim();
+		const steps = streamingSteps.value.filter(({ status }) => status !== "running");
+		const note = failure ? `Error: ${failure}` : text ? "" : controller.signal.aborted ? "Stopped." : "The model sent no text.";
 		updateSession(sessionId, (item) => ({
 			updatedAt: new Date().toISOString(),
 			messages: item.messages.map((message) =>
 				message.id === answer.id
 					? {
 							...message,
-							content: [received, note].filter(Boolean).join("\n\n"),
+							content: [text, note].filter(Boolean).join("\n\n"),
 							status: note ? "error" : "done",
+							...(steps.length ? { steps } : {}),
 						}
 					: message,
 			),
@@ -278,23 +302,25 @@ async function send() {
 	};
 
 	try {
-		const apiKey = await loadUsableKey();
-		const response = await fetch("/api/v1/chat/completions", {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Accept: "text/event-stream",
-				...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-			},
-			body: JSON.stringify({ model: target.id, messages: requestMessages(history), stream: true }),
+		await streamReply({
+			combo: target,
+			history,
+			web: webOn.value ? web.value : null,
+			apiKey: await loadUsableKey(),
 			signal: controller.signal,
-		});
-		await readReply(response, (part) => {
-			received += part;
-			frame ??= requestAnimationFrame(() => {
-				streamingText.value = received;
-				frame = undefined;
-			});
+			onText(part) {
+				received += part;
+				frame ??= requestAnimationFrame(() => {
+					streamingText.value = received;
+					frame = undefined;
+				});
+			},
+			onStep(step) {
+				const steps = streamingSteps.value;
+				streamingSteps.value = steps.some(({ id }) => id === step.id)
+					? steps.map((item) => (item.id === step.id ? step : item))
+					: [...steps, step];
+			},
 		});
 	} catch (error) {
 		if (!controller.signal.aborted) failure = (error as Error).message;
@@ -328,11 +354,11 @@ onBeforeUnmount(() => {
           type="button"
           class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left hover:bg-surface-2"
           aria-haspopup="dialog"
-          @click="modelMenuOpen = true"
+          @click="comboMenuOpen = true"
         >
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-semibold">{{ model?.name ?? "Select a model" }}</span>
-            <span class="hidden truncate text-xs text-text-muted sm:block">{{ model?.id ?? "From a connected provider" }}</span>
+            <span class="block truncate text-sm font-semibold">{{ combo?.name ?? "Select a combo" }}</span>
+            <span class="hidden truncate text-xs text-text-muted sm:block">{{ combo?.models.join(", ") ?? "A combo answers with its first available model" }}</span>
           </span>
           <AppIcon name="expand_more" class="text-lg text-text-muted" />
         </button>
@@ -349,39 +375,52 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <Modal :is-open="modelMenuOpen" title="Choose a model" size="xl" @close="modelMenuOpen = false">
-        <p v-if="!providers.length" class="text-sm text-text-muted">{{ loading ? "Loading models…" : "No connected models." }}</p>
-        <div
-          v-for="provider in providers"
-          :key="provider.id"
-          class="mb-2 rounded-lg border border-border bg-bg p-2"
-        >
-          <div class="flex items-center justify-between px-2 py-2">
-            <p class="text-sm font-semibold text-text-main">{{ provider.name }}</p>
-            <Badge size="sm" variant="default">{{ provider.models.length }}</Badge>
-          </div>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <button
-              v-for="option in provider.models"
-              :key="option.id"
-              type="button"
-              :class="`rounded-lg border px-3 py-3 text-left transition ${option.id === model?.id ? 'border-primary bg-primary/10' : 'border-border bg-surface hover:bg-surface-2'}`"
-              @click="selectModel(option.id)"
-            >
-              <div class="flex items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <p class="truncate text-sm font-medium text-text-main">{{ option.name }}</p>
-                  <p class="truncate text-[11px] text-text-muted">{{ option.id }}</p>
-                </div>
-                <AppIcon
-                  v-if="option.id === model?.id"
-                  name="check_circle"
-                  class="text-[18px] text-primary"
-                />
-              </div>
-            </button>
-          </div>
+      <Modal :is-open="comboMenuOpen" title="Choose a combo" size="xl" @close="comboMenuOpen = false">
+        <p v-if="loading" role="status" class="text-sm text-text-muted">Loading combos…</p>
+        <p v-else-if="!chatCombos.length" class="text-sm text-text-muted">
+          No combo can answer a chat yet.
+          <RouterLink to="/dashboard/combos" class="text-primary underline">Create a combo</RouterLink>
+        </p>
+        <div v-else class="grid gap-2 sm:grid-cols-2">
+          <button
+            v-for="option in chatCombos"
+            :key="option.id"
+            type="button"
+            :aria-pressed="option.name === combo?.name"
+            :class="`min-w-0 rounded-lg border px-3 py-3 text-left transition ${option.name === combo?.name ? 'border-primary bg-primary/10' : 'border-border bg-bg hover:bg-surface-2'}`"
+            @click="selectCombo(option.name)"
+          >
+            <span class="flex items-center justify-between gap-3">
+              <span class="min-w-0 truncate text-sm font-medium text-text-main">{{ option.name }}</span>
+              <AppIcon v-if="option.name === combo?.name" name="check_circle" class="shrink-0 text-[18px] text-primary" />
+              <Badge v-else size="sm" class-name="shrink-0">{{ option.models.length }} model{{ option.models.length === 1 ? "" : "s" }}</Badge>
+            </span>
+            <span class="mt-1 block truncate text-[11px] text-text-muted">{{ option.models.join(", ") }}</span>
+          </button>
         </div>
+
+        <section v-if="!loading" class="mt-5 border-t border-border pt-4">
+          <h3 class="text-sm font-semibold text-text-main">Web access</h3>
+          <p class="mt-1 text-xs text-text-muted">
+            With Web on, the model searches and reads pages when a question needs it.
+          </p>
+          <div class="mt-3 grid gap-3 sm:grid-cols-2">
+            <template v-for="choice in webChoices" :key="choice.label">
+              <Select
+                v-if="choice.combos.length"
+                :label="choice.label"
+                :options="choice.combos.map(({ name }) => ({ value: name, label: name }))"
+                :model-value="choice.value"
+                @update:model-value="choice.choose"
+              />
+              <p v-else class="text-sm text-text-muted">
+                <span class="block font-medium text-text-main">{{ choice.label }}</span>
+                No combo yet.
+                <RouterLink to="/dashboard/media-providers/web" class="text-primary underline">Create one</RouterLink>
+              </p>
+            </template>
+          </div>
+        </section>
       </Modal>
 
       <Modal :is-open="historyOpen" title="Recent chats" @close="historyOpen = false">
@@ -419,7 +458,10 @@ onBeforeUnmount(() => {
       >
         <div class="flex items-start gap-3">
           <AppIcon name="error" class="text-[20px]" />
-          <p class="text-sm leading-6">{{ loadError }}</p>
+          <p class="text-sm leading-6">
+            {{ loadError }}
+            <button type="button" class="underline" @click="load">Retry</button>
+          </p>
         </div>
       </div>
 
@@ -438,7 +480,7 @@ onBeforeUnmount(() => {
               <div class="space-y-2">
                 <h2 class="text-2xl font-semibold text-text-main">Start a conversation</h2>
                 <p class="text-sm leading-6 text-text-muted">
-                  Choose a model from a connected provider to send a message.
+                  {{ hasWeb && webOn ? "The combo you choose answers, and looks things up on the web when it needs to." : "The combo you choose answers your message." }}
                 </p>
               </div>
             </div>
@@ -479,9 +521,11 @@ onBeforeUnmount(() => {
                   </a>
                 </div>
 
+                <ChatWebSteps v-if="stepsOf(message).length" :steps="stepsOf(message)" />
+
                 <div class="whitespace-pre-wrap wrap-anywhere text-base leading-7">
                   {{ isStreaming(message) ? streamingText : message.content }}
-                  <span v-if="isStreaming(message) && !streamingText" role="status" class="animate-pulse text-text-muted">Waiting for the model…</span>
+                  <span v-if="isStreaming(message) && waiting" role="status" class="animate-pulse text-text-muted">Waiting for the model…</span>
                 </div>
               </div>
             </div>
@@ -526,7 +570,7 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     aria-label="Attach an image"
-                    :disabled="!model"
+                    :disabled="!combo"
                     class="p-2 text-text-muted hover:text-text-main transition rounded-full hover:bg-surface"
                     @click="fileInput?.click()"
                   >
@@ -540,7 +584,18 @@ onBeforeUnmount(() => {
                     class="hidden"
                     @change="attachImages"
                   />
-                  <span class="text-xs font-medium text-text-muted truncate max-w-30">{{ model?.name ?? "No model" }}</span>
+                  <button
+                    v-if="hasWeb"
+                    type="button"
+                    :aria-pressed="webOn"
+                    :title="webOn ? 'Web is on. The model can search and read pages.' : 'Web is off.'"
+                    :class="`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${webOn ? 'border-primary bg-primary/10 text-primary' : 'border-border text-text-muted hover:text-text-main'}`"
+                    @click="webOn = !webOn"
+                  >
+                    <AppIcon name="travel_explore" class="text-[14px]" />
+                    Web
+                  </button>
+                  <span class="text-xs font-medium text-text-muted truncate max-w-30">{{ combo?.name ?? "No combo" }}</span>
                 </div>
 
                 <div class="flex items-center gap-2">
