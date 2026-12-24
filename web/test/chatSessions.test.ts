@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+	askAgain,
 	type ChatMessage,
+	findSessions,
 	knownText,
 	newSession,
 	readSessions,
@@ -118,4 +120,38 @@ test("only the first message names a chat", () => {
 	assert.equal(titleFor(session, "  one\n two "), "one two");
 	assert.equal(titleFor({ ...session, title: "kept" }, "other"), "kept");
 	assert.equal(titleFor(session, "x".repeat(60)).length, 53);
+});
+
+test("asking again drops the last reply and can reword the question", () => {
+	const messages: ChatMessage[] = [
+		{ id: "1", role: "user", content: "one", createdAt },
+		{ id: "2", role: "assistant", content: "1", createdAt, status: "done" },
+		{ id: "3", role: "user", content: "two", createdAt, attachments: [image] },
+		{ id: "4", role: "assistant", content: "", createdAt, status: "error" },
+	];
+	assert.deepEqual(askAgain(messages), messages.slice(0, 3));
+	assert.deepEqual(askAgain(messages, "2?"), [
+		...messages.slice(0, 2),
+		{ ...messages[2], content: "2?" },
+	]);
+	assert.equal(messages[2].content, "two");
+	assert.deepEqual(askAgain([]), []);
+});
+
+test("a search looks in titles and messages", () => {
+	const session = (title: string, content: string) => ({
+		...newSession("daily"),
+		title,
+		messages: [{ id: "1", role: "user" as const, content, createdAt }],
+	});
+	const sessions = [
+		session("Steam prices", "top 100"),
+		session("Vue", "Slots"),
+	];
+	const titles = (text: string) =>
+		findSessions(sessions, text).map(({ title }) => title);
+	assert.deepEqual(titles("steam"), ["Steam prices"]);
+	assert.deepEqual(titles(" SLOTS "), ["Vue"]);
+	assert.deepEqual(titles(""), ["Steam prices", "Vue"]);
+	assert.deepEqual(titles("nothing"), []);
 });

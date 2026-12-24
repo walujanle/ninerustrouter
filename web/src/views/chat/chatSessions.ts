@@ -15,6 +15,8 @@ export interface ChatMessage {
 	createdAt: string;
 	/** Absent in a user message. An `error` reply is never sent to a model. */
 	status?: "streaming" | "done" | "error";
+	/** Why the reply ended early. A chat saved before 0.1.24 has it in `content`. */
+	note?: string;
 	/** What the reply looked up on the web. */
 	steps?: WebStep[];
 }
@@ -66,6 +68,32 @@ export function titleFor(session: ChatSession, text: string): string {
 	return title.length > TITLE_LENGTH
 		? `${title.slice(0, TITLE_LENGTH).trimEnd()}…`
 		: title;
+}
+
+/** The messages up to the last question, to ask it again, perhaps reworded. */
+export function askAgain(
+	messages: ChatMessage[],
+	text?: string,
+): ChatMessage[] {
+	const last = messages.map(({ role }) => role).lastIndexOf("user");
+	return messages
+		.slice(0, last + 1)
+		.map((message, index) =>
+			index === last && text !== undefined
+				? { ...message, content: text }
+				: message,
+		);
+}
+
+/** The chats whose title or messages contain the text. */
+export function findSessions(sessions: ChatSession[], text: string) {
+	const wanted = text.trim().toLowerCase();
+	if (!wanted) return sessions;
+	return sessions.filter(({ title, messages }) =>
+		[title, ...messages.map(({ content }) => content)].some((part) =>
+			part.toLowerCase().includes(wanted),
+		),
+	);
 }
 
 export function readSessions(storage: Storage): ChatSession[] {

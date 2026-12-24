@@ -12,12 +12,17 @@
 | `@xyflow/vue` ^2 | `ProviderTopology` |
 | `vue-draggable-plus` ^0.6 | `ComboFormModal` |
 | `@lucide/vue` ^1 | inline SVG icons |
+| `marked` ^18 | the lexer behind Markdown in chat replies |
 
 ## Library notes
 
 - **vue-chartjs.** Chart.js runs `responsive: true` / `maintainAspectRatio: false`, so the canvas fills its container.
 - **`@xyflow/vue`** draws the provider graph in `ProviderTopology.vue`. Nodes stay fixed. A `Panel` hosts the zoom and fit controls. Keep the graph stylesheet import and the `.vue-flow-controls-custom` styles in `src/style.css` together.
 - **`vue-draggable-plus`.** One file (`ComboFormModal.vue`): a vertical sortable with a drag handle.
+- **`marked`.** Only its lexer is used. `views/chat/markdown.ts` turns the tokens into Vue nodes, never into
+  HTML, so a reply cannot add markup or scripts to the dashboard. Keep these limits when you update it:
+  tags show as text, only `http`, `https` and `mailto` addresses become links, and an image becomes a link.
+  Loading the image would tell its site about the reply, and its address can carry text from the chat.
 
 `TranslatorPage.vue` uses a plain text area for JSON. Bundle editor code locally so the authenticated dashboard needs no third-party scripts.
 
@@ -140,7 +145,12 @@ The media-providers tree serves the four kinds in `MEDIA_PROVIDER_KINDS`: `embed
   conversations in the browser (`views/chat/chatSessions.ts`). It saves when a send starts and
   finishes, including a stop or page exit. If the history no longer fits in storage it is saved
   without images. It sends the first usable API key, preferring one without a budget or a model list.
-  Failed and empty replies are not sent back to the model.
+  Failed and empty replies are not sent back to the model. A failed reply keeps its reason in `note`,
+  apart from its text. Retry and Edit apply to the last exchange and replace its reply.
+- `views/chat/ChatHistory.vue` lists the chats: a panel from 80rem, a drawer below that. A new chat is saved
+  with its first message, so the list has no empty ones.
+- The message box is a sticky child of the scrolling message area. That keeps it in line with the messages
+  whether or not the scrollbar takes space. The page follows a growing reply until the reader scrolls up.
 - The chat offers combos, not single models. With Web on, `views/chat/chatReply.ts` gives the model
   `web_search` and `web_fetch`, and `webTools.ts` runs them through `/api/v1/search` and
   `/api/v1/web/fetch` with the chosen `webSearch` and `webFetch` combos. Keep these limits:

@@ -485,7 +485,7 @@ Parts that belong to one page sit in its folder:
 | Folder | Holds |
 |---|---|
 | `views/endpoint/` | API keys: `apiKeys.ts` (form and limit logic), the settings and access dialogs, the security warning. |
-| `views/chat/` | For `BasicChatPage.vue`: `chatSessions.ts` (stored conversations), `useChatCombos.ts` (combos by kind), `chatReply.ts` (one reply, with its tool calls), `webTools.ts` (web search and fetch) and `ChatWebSteps.vue` (what a reply looked up). |
+| `views/chat/` | For `BasicChatPage.vue`: `chatSessions.ts` (stored conversations), `useChatCombos.ts` (combos by kind), `chatReply.ts` (one reply, with its tool calls), `webTools.ts` (web search and fetch) and `markdown.ts` (a reply as Vue nodes). `ChatHistory.vue`, `ChatMessageItem.vue` and `ChatComposer.vue` are the parts of the page. |
 | `views/providers/components/` | Provider cards, account rows, model rows and their dialogs. |
 | `views/combos/` | Combo cards, the capacity adapter and `utils.ts`. |
 | `views/cli-tools/components/` | One card per tool on top of `useCliTool.ts` and `ToolSetupCard.vue`, plus the field components. |
