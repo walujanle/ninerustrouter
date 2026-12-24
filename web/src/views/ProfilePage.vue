@@ -6,6 +6,7 @@ import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { APP_CONFIG } from "@/constants/config";
+import { useProviders } from "@/constants/providers";
 import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
 import { get, patch, post } from "@/utils/api";
@@ -18,6 +19,7 @@ const THEME_OPTIONS: Array<"light" | "dark" | "system"> = ["light", "dark", "sys
 
 const themeStore = useThemeStore();
 const settingsStore = useSettingsStore();
+const { AI_PROVIDERS } = useProviders();
 const settings = computed<Record<string, any>>(() => settingsStore.settings ?? {});
 const loading = ref(true);
 const saving = ref(false);
@@ -28,8 +30,9 @@ const dbLoading = ref(false);
 const dbStatus = ref<Status>({ type: "", message: "" });
 const dbAuth = ref({ open: false, mode: "", password: "" });
 // Providers with a stored API key, offered by the scoped backup. OAuth and
-// session connections carry no key to export.
-const exportableProviders = ref<Array<{ id: string; count: number }>>([]);
+// session connections carry no key to export. A custom provider also shows its
+// model prefix, because two of them can share a name.
+const exportableProviders = ref<Array<{ id: string; name: string; prefix?: string; count: number }>>([]);
 const exportSelection = ref<string[]>([]);
 const pendingImportRef = ref<File | null>(null);
 const importFileRef = ref<HTMLInputElement | null>(null);
@@ -164,16 +167,23 @@ async function loadExportableProviders(): Promise<void> {
 	providersError.value = "";
 	exportableProviders.value = [];
 	try {
-		const data = await get("/api/providers", { signal }) as { connections: {authType: string; provider: string}[] };
-		if (!Array.isArray(data?.connections)) throw new Error();
+		const [{ connections }, { nodes }] = await Promise.all([
+			get("/api/providers", { signal }) as Promise<{ connections: { authType: string; provider: string }[] }>,
+			get("/api/provider-nodes", { signal }) as Promise<{ nodes: { id: string; name?: string; prefix?: string }[] }>,
+		]);
+		const custom = new Map(nodes.map((node) => [node.id, node]));
 		const counts = new Map<string, number>();
-		for (const conn of data.connections) {
+		for (const conn of connections) {
 			if (conn.authType === "apikey" && conn.provider) {
 				counts.set(conn.provider, (counts.get(conn.provider) || 0) + 1);
 			}
 		}
-		exportableProviders.value = Array.from(counts, ([id, count]) => ({ id, count }))
-			.sort((a, b) => a.id.localeCompare(b.id));
+		exportableProviders.value = Array.from(counts, ([id, count]) => ({
+			id,
+			name: custom.get(id)?.name || AI_PROVIDERS[id]?.name || id,
+			prefix: custom.get(id)?.prefix,
+			count,
+		})).sort((a, b) => a.name.localeCompare(b.name));
 	} catch {
 		if (!signal.aborted) providersError.value = "Could not load provider keys.";
 	} finally {
@@ -708,20 +718,14 @@ function cancelBackup() {
           <label
             v-for="p in exportableProviders"
             :key="p.id"
-            class="flex items-center gap-2 text-sm text-text-main"
+            class="flex items-center gap-2 py-0.5 pr-2 text-sm text-text-main"
           >
-            <input
-              type="checkbox"
-              :value="p.id"
-              :checked="exportSelection.includes(p.id)"
-              @change="
-                exportSelection = exportSelection.includes(p.id)
-                  ? exportSelection.filter((x) => x !== p.id)
-                  : [...exportSelection, p.id]
-              "
-            />
-            <span class="font-mono">{{ p.id }}</span>
-            <span class="text-text-muted">({{ p.count }} key{{ p.count === 1 ? "" : "s" }})</span>
+            <input v-model="exportSelection" type="checkbox" :value="p.id" class="shrink-0" />
+            <span class="min-w-0 flex-1 truncate" :title="p.name">
+              {{ p.name }}
+              <span v-if="p.prefix" class="ml-1 font-mono text-xs text-text-muted">{{ p.prefix }}</span>
+            </span>
+            <span class="shrink-0 text-text-muted">{{ p.count }} key{{ p.count === 1 ? "" : "s" }}</span>
           </label>
         </fieldset>
       </div>
