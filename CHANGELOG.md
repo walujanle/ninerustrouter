@@ -5,6 +5,16 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-24
+
+A test fix. The gateway and the dashboard behave as in 0.1.22, which was not
+tagged, so this release also delivers the changes listed under 0.1.22.
+
+### Fixed
+
+- The usage event test no longer fails at random when another test records usage
+  at the same time.
+
 ## [0.1.22] - 2026-12-24
 
 Web search in Chat, and clearer names across the dashboard.
