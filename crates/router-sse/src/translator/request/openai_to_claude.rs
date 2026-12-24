@@ -512,11 +512,12 @@ fn convert_openai_tool_choice(choice: &Value) -> Value {
         return json!({"type": "auto"});
     }
 
-    if choice.is_string() {
-        if choice.as_str() == Some("required") {
-            return json!({"type": "any"});
-        }
-        return json!({"type": "auto"});
+    if let Some(choice) = choice.as_str() {
+        return match choice {
+            "required" => json!({"type": "any"}),
+            "none" => json!({"type": "none"}),
+            _ => json!({"type": "auto"}),
+        };
     }
 
     if choice.is_object() {
@@ -767,6 +768,10 @@ mod tests {
         assert_eq!(
             run(json!({"tool_choice": "auto", "messages": []}))["tool_choice"],
             json!({"type": "auto"})
+        );
+        assert_eq!(
+            run(json!({"tool_choice": "none", "messages": []}))["tool_choice"],
+            json!({"type": "none"})
         );
         assert_eq!(
             run(
