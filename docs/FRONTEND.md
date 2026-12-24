@@ -80,7 +80,9 @@ snapshot. Overview retains the live fields separately from the selected period's
 The timestamp clock runs only while recent requests are visible. The topology uses Vue Flow 2 and loads when
 there are providers to display, and activity changes reuse the layout.
 
-The Logs tab polls only while enabled and visible. Quota Tracker uses one minute-long
+The Logs tab polls only while enabled and visible. `GET /api/usage/request-logs` sends one object per
+request, because an account name is free text and can contain any separator. `GET /api/usage/logs` keeps
+9router's text lines, which are for reading only. Quota Tracker uses one minute-long
 refresh interval while visible and enabled. Changing the page or filters cancels the old
 page's requests. Only the refresh preference needs browser storage for this feature.
 OAuth poll timers, ports and listeners follow the open modal.

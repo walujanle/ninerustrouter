@@ -26,6 +26,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use serde_json::{Map, Value, json};
 
+use router_db::repos::usage::RequestLogRow;
 use router_sse::executors::http::ProxyOptions;
 use router_sse::executors::oauth::should_refresh_credentials;
 use router_sse::providers::registry::registry;
@@ -249,50 +250,51 @@ pub async fn history(State(state): State<AppState>) -> Response {
     }
 }
 
-/// `getRecentLogs(200)`, with the connection map it builds for account labels.
-async fn recent_logs(state: &AppState) -> Option<Vec<String>> {
+/// How many requests the log shows.
+const REQUEST_LOG_LIMIT: i64 = 200;
+
+async fn request_log_rows(state: &AppState) -> Result<Vec<RequestLogRow>, ApiError> {
     state
-        .read(|conn| {
-            let connections =
-                router_db::repos::connections::get_provider_connections(conn, None, None)?;
-            // `c.name || c.email || ""`.
-            let map = connections
-                .iter()
-                .filter_map(|c| {
-                    let id = c.get("id").and_then(Value::as_str)?;
-                    let name = c
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            c.get("email")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                        })
-                        .unwrap_or("");
-                    Some((id.to_string(), name.to_string()))
-                })
-                .collect();
-            router_db::repos::usage::get_recent_logs(conn, 200, &map)
-        })
+        .read(|conn| router_db::repos::usage::get_request_log(conn, REQUEST_LOG_LIMIT))
         .await
-        .ok()
+        .map_err(|_| ApiError::internal("Failed to fetch logs"))
 }
 
-/// `GET /api/usage/logs`.
+/// `GET /api/usage/logs`: the request log as lines of text.
 pub async fn logs(State(state): State<AppState>) -> Response {
-    match recent_logs(&state).await {
-        Some(logs) => Json(logs).into_response(),
-        None => ApiError::internal("Failed to fetch logs").into_response(),
+    match request_log_rows(&state).await {
+        Ok(rows) => {
+            Json(rows.iter().map(RequestLogRow::to_line).collect::<Vec<_>>()).into_response()
+        }
+        Err(error) => error.into_response(),
     }
 }
 
-/// `GET /api/usage/request-logs` — the same `getRecentLogs(200)`.
+/// `GET /api/usage/request-logs`: the request log as one object per request.
 pub async fn request_logs(State(state): State<AppState>) -> Response {
-    match recent_logs(&state).await {
-        Some(logs) => Json(logs).into_response(),
-        None => ApiError::internal("Failed to fetch logs").into_response(),
+    match request_log_rows(&state).await {
+        Ok(rows) => {
+            Json(rows.into_iter().map(request_log_entry).collect::<Vec<_>>()).into_response()
+        }
+        Err(error) => error.into_response(),
     }
+}
+
+fn request_log_entry(row: RequestLogRow) -> Value {
+    let provider = row.node_name.or_else(|| {
+        let id = row.provider?;
+        Some(provider_display_name(&id).unwrap_or(id))
+    });
+    json!({
+        "id": row.id,
+        "timestamp": row.timestamp,
+        "model": row.model,
+        "provider": provider,
+        "account": row.account,
+        "promptTokens": row.prompt_tokens,
+        "completionTokens": row.completion_tokens,
+        "status": row.status,
+    })
 }
 
 /// `getProviderByAlias(id)?.name || AI_PROVIDERS[id]?.name`.
@@ -937,6 +939,29 @@ mod tests {
             assert_eq!(keys.status(), status, "{query:?}");
             assert_eq!(stats.status(), status, "{query:?}");
         }
+    }
+
+    #[test]
+    fn a_log_entry_names_its_provider() {
+        let row = |provider: &str, node_name: Option<&str>| RequestLogRow {
+            id: 1,
+            timestamp: "2026-12-23T07:00:00.000Z".into(),
+            model: Some("m".into()),
+            provider: Some(provider.into()),
+            node_name: node_name.map(str::to_string),
+            account: None,
+            prompt_tokens: Some(1),
+            completion_tokens: None,
+            status: Some("ok".into()),
+        };
+        let shipped = request_log_entry(row("mistral", None));
+        assert_eq!(shipped["provider"], "Mistral");
+        assert_eq!(shipped["account"], Value::Null);
+        assert_eq!(shipped["completionTokens"], Value::Null);
+        let custom = request_log_entry(row("openai-compatible-chat-1", Some("My proxy")));
+        assert_eq!(custom["provider"], "My proxy");
+        let deleted = request_log_entry(row("openai-compatible-chat-1", None));
+        assert_eq!(deleted["provider"], "openai-compatible-chat-1");
     }
 
     #[tokio::test]

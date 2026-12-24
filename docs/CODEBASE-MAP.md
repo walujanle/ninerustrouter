@@ -371,7 +371,7 @@ only export handler functions (there is no per-file router/nest).
 | `src/routes/provider_nodes.rs` | Provider-node (self-hosted OpenAI/Anthropic-compatible or embedding endpoint) CRUD and validate; node id is the provider id. |
 | `src/routes/proxy_pools.rs` | Proxy-pool CRUD, test, and relay deploys (Vercel, Cloudflare, Deno, Netlify). |
 | `src/routes/oauth.rs` | OAuth action route for the kept providers plus codex bulk-import and token-import actions. |
-| `src/routes/usage.rs` | Dashboard usage routes: stats (optionally per key), per-key totals, chart, history, logs, providers, request-logs, stream, per-connection usage, codex reset-credits. |
+| `src/routes/usage.rs` | Dashboard usage routes: stats (optionally per key), per-key totals, chart, history, providers, the request log as text (`logs`) or objects (`request-logs`), stream, per-connection usage, codex reset-credits. |
 | `src/routes/catalog_sync.rs` | Model-catalog sync status + trigger, delegating to `router_sse::services::model_catalog_sync`. |
 | `src/routes/cli_tools.rs` | Writers for the three CLI tools' settings files (Claude Code, Codex, Hermes) under a per-path write lock; local-only. |
 | `src/routes/skills.rs` | `GET /api/skills/{id}/SKILL.md` — bundled agent-skill markdown (`include_str!`), on the public allow-list. |
@@ -459,6 +459,7 @@ section only says where things are.
 | `src/utils/bulkAdd.ts` | Parses pasted API keys and names them. |
 | `src/utils/usableKey.ts` | Picks the API key for the dashboard's own requests. |
 | `src/utils/providerKeys.ts` | Checks a provider key with the server. |
+| `src/utils/requestLog.ts` | Row type, time format and status tone of the request log. |
 | `src/utils/providerCards.ts` | Order of the provider cards, and the short error code they show. |
 | `src/utils/connectionStatus.ts` | Providers whose accounts are all turned off. |
 | `src/utils/providerIcon.ts` | Icon path of a provider; remembers missing files. |

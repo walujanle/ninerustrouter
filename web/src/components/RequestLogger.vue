@@ -4,8 +4,21 @@ import Card from "@/components/ui/UiCard.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { get } from "@/utils/api";
+import {
+	formatLogTime,
+	type LogTone,
+	logTone,
+	type RequestLogEntry,
+} from "@/utils/requestLog";
 
-const logs = shallowRef<string[]>([]);
+const TONE_CLASS: Record<LogTone, string> = {
+	success: "text-success",
+	danger: "text-danger",
+	pending: "text-primary animate-pulse",
+	neutral: "text-text-muted",
+};
+
+const logs = shallowRef<RequestLogEntry[]>([]);
 const loading = ref(true);
 const failed = ref(false);
 const autoRefresh = ref(true);
@@ -18,7 +31,7 @@ async function fetchLogs(showLoading = true) {
 	const { signal } = pending;
 	if (showLoading) loading.value = true;
 	try {
-		const next = (await get("/api/usage/request-logs", { signal })) as string[];
+		const next = (await get("/api/usage/request-logs", { signal })) as RequestLogEntry[];
 		if (!signal.aborted && Array.isArray(next)) logs.value = next;
 		failed.value = false;
 	} catch {
@@ -37,32 +50,21 @@ watch([autoRefresh, visible], ([enabled, shown], _, onCleanup) => {
 }, { immediate: true });
 onBeforeUnmount(() => pending?.abort());
 
-interface ParsedLog {
-	key: number;
-	parts: string[];
-	status: string;
-	isPending: boolean;
-	isFailed: boolean;
-	isSuccess: boolean;
-}
+const count = (tokens: number | null) => tokens?.toLocaleString("en-US") ?? "-";
 
-const parsedLogs = computed<ParsedLog[]>(() => {
-	const out: ParsedLog[] = [];
-	logs.value.forEach((log, i) => {
-		const parts = log.split(" | ");
-		if (parts.length < 7) return;
-		const status = parts[6];
-		out.push({
-			key: i,
-			parts,
-			status,
-			isPending: status.includes("PENDING"),
-			isFailed: status.includes("FAILED"),
-			isSuccess: status.includes("OK"),
-		});
-	});
-	return out;
-});
+const rows = computed(() =>
+	logs.value.map((log) => ({
+		id: log.id,
+		time: formatLogTime(log.timestamp),
+		model: log.model ?? "-",
+		provider: log.provider ?? "-",
+		account: log.account ?? "-",
+		sent: count(log.promptTokens),
+		received: count(log.completionTokens),
+		status: log.status ?? "-",
+		statusClass: TONE_CLASS[logTone(log.status)],
+	})),
+);
 </script>
 
 <template>
@@ -78,41 +80,34 @@ const parsedLogs = computed<ParsedLog[]>(() => {
     </p>
     <Card class="overflow-hidden bg-black/5 dark:bg-black/20">
       <div class="p-0 overflow-x-auto max-h-150 overflow-y-auto font-mono text-xs">
-        <div v-if="loading && logs.length === 0" class="p-8 text-center text-text-muted">Loading…</div>
-        <div v-else-if="logs.length === 0" class="p-8 text-center text-text-muted">{{ failed ? "Nothing to show." : "No requests yet." }}</div>
+        <div v-if="loading && rows.length === 0" class="p-8 text-center text-text-muted">Loading…</div>
+        <div v-else-if="rows.length === 0" class="p-8 text-center text-text-muted">{{ failed ? "Nothing to show." : "No requests yet." }}</div>
         <table v-else class="w-full text-left border-collapse whitespace-nowrap">
           <thead class="sticky top-0 bg-surface-2 border-b border-border z-10">
             <tr>
-              <th class="px-3 py-2 border-r border-border">Time</th>
-              <th class="px-3 py-2 border-r border-border">Model</th>
-              <th class="px-3 py-2 border-r border-border">Provider</th>
-              <th class="px-3 py-2 border-r border-border">Account</th>
-              <th class="px-3 py-2 border-r border-border">In</th>
-              <th class="px-3 py-2 border-r border-border">Out</th>
-              <th class="px-3 py-2">Status</th>
+              <th scope="col" class="px-3 py-2 border-r border-border">Time</th>
+              <th scope="col" class="px-3 py-2 border-r border-border">Model</th>
+              <th scope="col" class="px-3 py-2 border-r border-border">Provider</th>
+              <th scope="col" class="px-3 py-2 border-r border-border">Account</th>
+              <th scope="col" class="px-3 py-2 border-r border-border text-right">In</th>
+              <th scope="col" class="px-3 py-2 border-r border-border text-right">Out</th>
+              <th scope="col" class="px-3 py-2">Status</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border/50">
-            <tr
-              v-for="log in parsedLogs"
-              :key="log.key"
-              :class="`hover:bg-primary/5 transition-colors ${log.isPending ? 'bg-primary/5' : ''}`"
-            >
-              <td class="px-3 py-1.5 border-r border-border text-text-muted">{{ log.parts[0] }}</td>
-              <td class="px-3 py-1.5 border-r border-border font-medium">{{ log.parts[1] }}</td>
+            <tr v-for="row in rows" :key="row.id" class="hover:bg-primary/5 transition-colors">
+              <td class="px-3 py-1.5 border-r border-border text-text-muted tabular-nums">{{ row.time }}</td>
+              <td class="px-3 py-1.5 border-r border-border font-medium truncate max-w-80" :title="row.model">{{ row.model }}</td>
               <td class="px-3 py-1.5 border-r border-border">
-                <span class="px-1.5 py-0.5 rounded bg-surface-2 border border-border text-[10px] uppercase font-bold">
-                  {{ log.parts[2] }}
-                </span>
+                <span
+                  class="inline-block max-w-45 truncate align-middle px-1.5 py-0.5 rounded bg-surface-2 border border-border text-[10px] font-bold"
+                  :title="row.provider"
+                >{{ row.provider }}</span>
               </td>
-              <td class="px-3 py-1.5 border-r border-border truncate max-w-37.5" :title="log.parts[3]">{{ log.parts[3] }}</td>
-              <td class="px-3 py-1.5 border-r border-border text-right text-primary">{{ log.parts[4] }}</td>
-              <td class="px-3 py-1.5 border-r border-border text-right text-success">{{ log.parts[5] }}</td>
-              <td
-                :class="`px-3 py-1.5 font-bold ${log.isSuccess ? 'text-success' : log.isFailed ? 'text-danger' : 'text-primary animate-pulse'}`"
-              >
-                {{ log.status }}
-              </td>
+              <td class="px-3 py-1.5 border-r border-border truncate max-w-50" :title="row.account">{{ row.account }}</td>
+              <td class="px-3 py-1.5 border-r border-border text-right tabular-nums text-primary">{{ row.sent }}</td>
+              <td class="px-3 py-1.5 border-r border-border text-right tabular-nums text-success">{{ row.received }}</td>
+              <td :class="['px-3 py-1.5 font-bold', row.statusClass]">{{ row.status }}</td>
             </tr>
           </tbody>
         </table>

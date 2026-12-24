@@ -32,19 +32,6 @@ type LastUsedRow = (
 /// buckets read back.
 type TokenRow = (String, Option<i64>, Option<i64>, Option<f64>);
 
-/// `(timestamp, provider, model, connectionId, promptTokens, completionTokens,
-/// status, tokens)` — the columns `get_recent_logs` reads back.
-type LogRow = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<i64>,
-    Option<i64>,
-    Option<String>,
-    Option<String>,
-);
-
 /// Save one request's usage.
 ///
 /// Returns `true` when a new history row was inserted. A duplicate (same
@@ -1398,88 +1385,89 @@ fn chart_bucket(label: String, day: Option<&Value>) -> Value {
     })
 }
 
-/// Recent logs as preformatted lines, not objects.
+/// One request in the usage log, newest first.
 ///
-/// Each line is `DD-MM-YYYY HH:MM:SS | model | PROVIDER | account | sent |
-/// received | status` in local time, and the dashboard renders the strings
-/// as-is.
-pub fn get_recent_logs(
-    conn: &Connection,
-    limit: i64,
-    connection_map: &indexmap::IndexMap<String, String>,
-) -> DbResult<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT timestamp, provider, model, connectionId, promptTokens, completionTokens, status, tokens FROM usageHistory ORDER BY id DESC LIMIT ?",
-    )?;
-    let rows: Vec<LogRow> = stmt
-        .query_map([limit], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(stmt);
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(timestamp, provider, model, connection_id, prompt, completion, status, tokens)| {
-                let ts = parse_iso(&timestamp)
-                    .map(|d| {
-                        d.to_zoned_datetime(jiff::tz::TimeZone::system())
-                            .strftime("%d-%m-%Y %H:%M:%S")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| timestamp.clone());
-                let p = provider
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_uppercase())
-                    .unwrap_or_else(|| "-".to_string());
-                let m = model
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "-".to_string());
-                let account = match connection_id.as_deref() {
-                    Some(id) => connection_map
-                        .get(id)
-                        .cloned()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| id.chars().take(8).collect()),
-                    None => "-".to_string(),
-                };
-                let tk = parse_json_opt(tokens.as_deref(), json!({}));
-                let dash = json!("-");
-                let sent = prompt
-                    .map(|v| json!(v))
-                    .or_else(|| tk.get("prompt_tokens").cloned())
-                    .unwrap_or(dash.clone());
-                let received = completion
-                    .map(|v| json!(v))
-                    .or_else(|| tk.get("completion_tokens").cloned())
-                    .unwrap_or(dash);
-                format!(
-                    "{ts} | {m} | {p} | {account} | {} | {} | {}",
-                    render_num(&sent),
-                    render_num(&received),
-                    status.unwrap_or_else(|| "-".to_string()),
-                )
-            },
-        )
-        .collect())
+/// The fields stay separate up to the browser. An account name is free text, so
+/// a joined line cannot be split back into its columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestLogRow {
+    pub id: i64,
+    pub timestamp: String,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    /// The name of a custom provider. The registry names the shipped ones.
+    pub node_name: Option<String>,
+    /// The account's name or email, or the start of its id once it is deleted.
+    pub account: Option<String>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub status: Option<String>,
 }
 
-/// Render a JSON scalar the way `String(x)` would inside a template literal.
-fn render_num(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => "-".to_string(),
-        other => other.to_string(),
+/// The newest `limit` requests.
+///
+/// The joins name the account and the custom provider here because the dashboard
+/// polls this, and loading every connection would parse each one's JSON.
+pub fn get_request_log(conn: &Connection, limit: i64) -> DbResult<Vec<RequestLogRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT h.id, h.timestamp, NULLIF(h.model, '') AS model, NULLIF(h.provider, '') AS provider,
+                NULLIF(n.name, '') AS nodeName,
+                COALESCE(NULLIF(c.name, ''), NULLIF(c.email, ''), NULLIF(substr(h.connectionId, 1, 8), '')) AS account,
+                h.promptTokens, h.completionTokens, h.status,
+                CASE WHEN h.promptTokens IS NULL OR h.completionTokens IS NULL THEN h.tokens END AS tokens
+         FROM usageHistory h
+         LEFT JOIN providerConnections c ON c.id = h.connectionId
+         LEFT JOIN providerNodes n ON n.id = h.provider
+         ORDER BY h.id DESC LIMIT ?",
+    )?;
+    let rows = stmt
+        .query_map([limit], |r| {
+            let tokens: Option<String> = r.get("tokens")?;
+            let tokens = parse_json_opt(tokens.as_deref(), Value::Null);
+            let count = |column: &str, field: &str| -> rusqlite::Result<Option<i64>> {
+                Ok(r.get::<_, Option<i64>>(column)?
+                    .or_else(|| tokens[field].as_i64()))
+            };
+            Ok(RequestLogRow {
+                id: r.get("id")?,
+                timestamp: r.get("timestamp")?,
+                model: r.get("model")?,
+                provider: r.get("provider")?,
+                node_name: r.get("nodeName")?,
+                account: r.get("account")?,
+                prompt_tokens: count("promptTokens", "prompt_tokens")?,
+                completion_tokens: count("completionTokens", "completion_tokens")?,
+                status: r.get("status")?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+impl RequestLogRow {
+    /// `DD-MM-YYYY HH:MM:SS | model | PROVIDER | account | sent | received |
+    /// status` in local time: 9router's text format, for reading only.
+    pub fn to_line(&self) -> String {
+        let time = parse_iso(&self.timestamp).map_or_else(
+            || self.timestamp.clone(),
+            |at| {
+                at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%d-%m-%Y %H:%M:%S")
+                    .to_string()
+            },
+        );
+        let text = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".into());
+        let number = |value: Option<i64>| value.map_or_else(|| "-".into(), |n| n.to_string());
+        [
+            time,
+            text(&self.model),
+            text(&self.provider).to_uppercase(),
+            text(&self.account),
+            number(self.prompt_tokens),
+            number(self.completion_tokens),
+            text(&self.status),
+        ]
+        .join(" | ")
     }
 }
 
@@ -1534,6 +1522,49 @@ mod tests {
             rusqlite::params![timestamp, provider, model, prompt, completion, stringify_json(&tokens)],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_request_log_keeps_free_text_in_its_own_field() {
+        let conn = db();
+        conn.execute_batch(
+            "INSERT INTO providerConnections(id, provider, authType, name, email, data, createdAt, updatedAt) VALUES
+               ('named', 'node-1', 'apikey', 'Work | Dev', 'a@example.com', '{}', '', ''),
+               ('unnamed', 'openai', 'oauth', '', 'b@example.com', '{}', '', '');
+             INSERT INTO providerNodes(id, type, name, data, createdAt, updatedAt)
+               VALUES ('node-1', 'openai-compatible', 'My proxy', '{}', '', '');
+             INSERT INTO usageHistory(timestamp, provider, model, connectionId, promptTokens, completionTokens, status, tokens) VALUES
+               ('2026-12-23T07:00:00.000Z', 'node-1', 'm', 'named', 12, 3, 'ok', '{}'),
+               ('2026-12-23T07:00:01.000Z', 'openai', 'm', 'unnamed', NULL, NULL, 'ok', '{\"prompt_tokens\":7,\"completion_tokens\":2}'),
+               ('2026-12-23T07:00:02.000Z', 'openai', '', 'deleted-account', 1, 1, 'ok', '{}'),
+               ('2026-12-23T07:00:03.000Z', 'openai', 'm', NULL, 1, 1, NULL, '{}');",
+        )
+        .unwrap();
+
+        let log = get_request_log(&conn, 10).unwrap();
+        let accounts: Vec<_> = log.iter().map(|row| row.account.as_deref()).collect();
+        assert_eq!(
+            accounts,
+            [
+                None,
+                Some("deleted-"),
+                Some("b@example.com"),
+                Some("Work | Dev")
+            ]
+        );
+        assert_eq!(log[3].node_name.as_deref(), Some("My proxy"));
+        assert_eq!(log[3].prompt_tokens, Some(12));
+        assert_eq!(
+            (log[2].prompt_tokens, log[2].completion_tokens),
+            (Some(7), Some(2))
+        );
+        assert_eq!(log[1].model, None);
+        assert_eq!(get_request_log(&conn, 1).unwrap().len(), 1);
+        assert!(
+            log[3]
+                .to_line()
+                .ends_with(" | m | NODE-1 | Work | Dev | 12 | 3 | ok")
+        );
     }
 
     #[test]
