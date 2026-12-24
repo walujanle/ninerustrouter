@@ -50,42 +50,51 @@ static PENDING_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
 /// `scheduleStatsEvent(event)`: one event per debounce window, later calls
 /// inside the window are dropped rather than queued.
-fn schedule(event: StatsEvent, flag: &'static AtomicBool) {
+fn schedule(
+    event: StatsEvent,
+    flag: &'static AtomicBool,
+    sender: &'static broadcast::Sender<StatsEvent>,
+) {
     if flag.swap(true, Ordering::SeqCst) {
         return;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         // No runtime to debounce on; send now so a sync caller still works.
         flag.store(false, Ordering::SeqCst);
-        let _ = sender().send(event);
+        let _ = sender.send(event);
         return;
     };
     handle.spawn(async move {
         tokio::time::sleep(DEBOUNCE).await;
         flag.store(false, Ordering::SeqCst);
-        let _ = sender().send(event);
+        let _ = sender.send(event);
     });
 }
 
 /// `statsEmitter.emit("update")`, debounced.
 pub fn emit_update() {
-    schedule(StatsEvent::Update, &UPDATE_SCHEDULED);
+    schedule(StatsEvent::Update, &UPDATE_SCHEDULED, sender());
 }
 
 /// `statsEmitter.emit("pending")`, debounced.
 pub fn emit_pending() {
-    schedule(StatsEvent::Pending, &PENDING_SCHEDULED);
+    schedule(StatsEvent::Pending, &PENDING_SCHEDULED, sender());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // The process-wide channel also carries events from other tests that record
+    // usage, so counting events needs a private flag and channel.
     #[tokio::test]
     async fn a_burst_collapses_to_one_event() {
-        let mut rx = subscribe();
-        emit_update();
-        emit_update();
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        static CHANNEL: OnceLock<broadcast::Sender<StatsEvent>> = OnceLock::new();
+        let sender = CHANNEL.get_or_init(|| broadcast::channel(16).0);
+        let mut rx = sender.subscribe();
+        schedule(StatsEvent::Update, &FLAG, sender);
+        schedule(StatsEvent::Update, &FLAG, sender);
         let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
             .expect("an event arrives")
@@ -97,5 +106,16 @@ mod tests {
                 .is_err(),
             "the second call inside the window must not be queued"
         );
+    }
+
+    #[tokio::test]
+    async fn emit_update_reaches_a_subscriber() {
+        let mut rx = subscribe();
+        emit_update();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while rx.recv().await.unwrap() != StatsEvent::Update {}
+        })
+        .await
+        .expect("an update arrives");
     }
 }
