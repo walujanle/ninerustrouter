@@ -45,6 +45,31 @@ const proxyLoading = ref(false);
 const busy = computed(() => loading.value || saving.value || !settingsStore.settings);
 const proxyTestLoading = ref(false);
 
+const BACKUP_DIALOGS: Record<string, { title: string; hint: string; action: string }> = {
+	export: {
+		title: "Export a backup",
+		hint: "The file contains your settings and credentials. Keep it private.",
+		action: "Export",
+	},
+	"export-scoped": {
+		title: "Export provider keys",
+		hint: "The file contains the API keys of the providers you select. Keep it private.",
+		action: "Export",
+	},
+	import: {
+		title: "Import a backup",
+		hint: "The import replaces the settings and connections that the file includes.",
+		action: "Import",
+	},
+};
+const backupDialog = computed(() => BACKUP_DIALOGS[dbAuth.value.mode]);
+const allProvidersSelected = computed({
+	get: () => exportSelection.value.length === exportableProviders.value.length,
+	set: (all: boolean) => {
+		exportSelection.value = all ? exportableProviders.value.map(({ id }) => id) : [];
+	},
+});
+
 const canConfirmBackup = computed(() =>
 	dbAuth.value.open && !dbLoading.value && !!dbAuth.value.password &&
 	(dbAuth.value.mode !== "export-scoped" || exportSelection.value.length > 0),
@@ -695,46 +720,54 @@ function cancelBackup() {
 
     <Modal
       :is-open="dbAuth.open"
-      title="Confirm Password"
-      size="sm"
+      :title="backupDialog?.title"
       @close="cancelBackup"
     >
-      <p class="text-text-muted mb-3 text-sm">
-        Use your dashboard password to sign in if needed and
-        {{ dbAuth.mode === "import" ? "import" : "export" }}
-        {{ dbAuth.mode === "export-scoped" ? "the selected provider keys" : "the database" }}.
-      </p>
-      <div v-if="dbAuth.mode === 'export-scoped'" class="mb-3">
-        <p v-if="providersLoading" role="status">Loading providers…</p>
-        <div v-else-if="providersError" role="alert">
+      <p class="mb-4 text-sm text-text-muted">{{ backupDialog?.hint }}</p>
+      <div v-if="dbAuth.mode === 'export-scoped'" class="mb-4">
+        <p v-if="providersLoading" role="status" class="text-sm text-text-muted">Loading providers…</p>
+        <div v-else-if="providersError" role="alert" class="text-sm">
           {{ providersError }}
           <Button variant="ghost" @click="loadExportableProviders">Retry</Button>
         </div>
         <p v-else-if="exportableProviders.length === 0" class="text-sm text-text-muted">
           No provider has an API key stored yet.
         </p>
-        <fieldset v-else class="flex flex-col gap-1 max-h-56 overflow-y-auto">
-          <legend class="text-sm font-medium text-text-main mb-1">Providers to include</legend>
-          <label
-            v-for="p in exportableProviders"
-            :key="p.id"
-            class="flex items-center gap-2 py-0.5 pr-2 text-sm text-text-main"
-          >
-            <input v-model="exportSelection" type="checkbox" :value="p.id" class="shrink-0" />
-            <span class="min-w-0 flex-1 truncate" :title="p.name">
-              {{ p.name }}
-              <span v-if="p.prefix" class="ml-1 font-mono text-xs text-text-muted">{{ p.prefix }}</span>
-            </span>
-            <span class="shrink-0 text-text-muted">{{ p.count }} key{{ p.count === 1 ? "" : "s" }}</span>
-          </label>
+        <fieldset v-else>
+          <legend class="mb-1.5 text-sm font-medium text-text-main">Providers to include</legend>
+          <div class="overflow-hidden rounded-[10px] border border-border">
+            <label class="flex cursor-pointer items-center gap-3 border-b border-border bg-surface-2 px-3 py-2.5 text-sm">
+              <input
+                v-model="allProvidersSelected"
+                type="checkbox"
+                class="size-4 shrink-0"
+                :indeterminate.prop="exportSelection.length > 0 && !allProvidersSelected"
+              />
+              <span class="flex-1 font-medium text-text-main">Select all</span>
+              <span role="status" class="text-xs text-text-muted">{{ exportSelection.length }} of {{ exportableProviders.length }} selected</span>
+            </label>
+            <ul class="max-h-[min(20rem,40dvh)] divide-y divide-border-subtle overflow-y-auto overscroll-contain">
+              <li v-for="p in exportableProviders" :key="p.id">
+                <label class="flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-surface-2">
+                  <input v-model="exportSelection" type="checkbox" :value="p.id" class="mt-0.5 size-4 shrink-0" />
+                  <span class="min-w-0 flex-1 wrap-anywhere">
+                    <span class="block text-sm text-text-main">{{ p.name }}</span>
+                    <span class="mt-0.5 flex flex-wrap gap-x-3 text-xs text-text-muted">
+                      <span v-if="p.prefix" class="font-mono">{{ p.prefix }}</span>
+                      <span>{{ p.count }} key{{ p.count === 1 ? "" : "s" }}</span>
+                    </span>
+                  </span>
+                </label>
+              </li>
+            </ul>
+          </div>
         </fieldset>
       </div>
       <Input
         type="password"
-        label="Current password"
+        label="Dashboard password"
         autocomplete="current-password"
         :model-value="dbAuth.password"
-        placeholder="Current password"
         @update:model-value="dbAuth = { ...dbAuth, password: $event }"
         @keydown.enter.prevent="handleDbAuthConfirm"
       />
@@ -752,7 +785,7 @@ function cancelBackup() {
           :disabled="!canConfirmBackup"
           @click="handleDbAuthConfirm"
         >
-          Confirm
+          {{ backupDialog?.action }}
         </Button>
       </template>
     </Modal>

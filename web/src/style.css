@@ -34,6 +34,12 @@
 		font-size: 24px;
 		vertical-align: middle;
 	}
+
+	/* A fieldset is as wide as its longest line by default, which pushes long
+	   names out of a dialog instead of wrapping them. */
+	fieldset {
+		min-width: 0;
+	}
 }
 
 :root {
