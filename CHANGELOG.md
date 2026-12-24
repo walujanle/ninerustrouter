@@ -5,6 +5,33 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-24
+
+Web search in Chat, and clearer names across the dashboard.
+
+### Added
+
+- Chat can search the web and read pages through your web search and web fetch
+  combos. The model decides when to look something up, and the reply lists its
+  sources. A Web button turns this off. If a combo refuses the web tools, it
+  answers without them.
+
+### Changed
+
+- Chat lists your combos instead of the models of every account. Saved chats stay,
+  and continue with the combo you choose.
+- `GET /api/usage/request-logs` returns one object per request instead of a line
+  of text. `GET /api/usage/logs` still returns text.
+
+### Fixed
+
+- The request log no longer shifts its columns when an account name contains `|`.
+- Successful requests show in green in the request log. They looked unfinished.
+- The request log and the provider key export show the names of custom providers
+  instead of their IDs.
+- `tool_choice: "none"` now reaches Claude models. It was sent as `auto`, so the
+  model could still call tools.
+
 ## [0.1.21] - 2026-12-23
 
 Improvements, refactors and optimizations across the gateway and the dashboard.
