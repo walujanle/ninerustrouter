@@ -5,6 +5,33 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-24
+
+A new Chat page, and a key export form that fits its content.
+
+### Added
+
+- Chat shows Markdown: tables, lists, links and code blocks with a copy button.
+  HTML in a reply stays text, and an image shows as a link instead of loading.
+- You can copy a reply, ask for it again, and edit your last question.
+- You can paste or drop images into Chat.
+- You can search your chats, and start or delete one from the list.
+- The provider key export has a Select all box and shows how many providers are
+  selected.
+
+### Changed
+
+- Chat has a new layout for phones, tablets and wide screens. Your chats are in a
+  side panel, or in a drawer on smaller screens. You choose the combo and the web
+  combos in the message box.
+- On a touch screen, Enter adds a line in Chat. Use the send button to send.
+
+### Fixed
+
+- The provider key export form no longer scrolls sideways or cuts off the number
+  of keys.
+- Chat no longer pulls you back to the end when you scroll up during a reply.
+
 ## [0.1.23] - 2026-12-24
 
 A test fix. The gateway and the dashboard behave as in 0.1.22, which was not
