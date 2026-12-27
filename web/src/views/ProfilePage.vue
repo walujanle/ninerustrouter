@@ -404,7 +404,7 @@ function cancelBackup() {
           </div>
           <p
             v-if="dbStatus.message" role="status"
-            :class="['text-sm', dbStatus.type === 'error' ? 'text-red-500' : 'text-green-600 dark:text-green-400']"
+            :class="['text-sm', dbStatus.type === 'error' ? 'text-danger' : 'text-success']"
           >
             {{ dbStatus.message }}
           </p>
@@ -475,7 +475,7 @@ function cancelBackup() {
 
             <p
               v-if="passStatus.message" role="status"
-              :class="['text-xs sm:text-sm', passStatus.type === 'error' ? 'text-red-500' : 'text-green-500']"
+              :class="['text-xs sm:text-sm', passStatus.type === 'error' ? 'text-danger' : 'text-success']"
             >
               {{ passStatus.message }}
             </p>
@@ -643,7 +643,7 @@ function cancelBackup() {
 
           <p
             v-if="proxyStatus.message" role="status"
-            :class="['text-xs sm:text-sm pt-2 border-t border-border/50', proxyStatus.type === 'error' ? 'text-red-500' : 'text-green-500']"
+            :class="['text-xs sm:text-sm pt-2 border-t border-border/50', proxyStatus.type === 'error' ? 'text-danger' : 'text-success']"
           >
             {{ proxyStatus.message }}
           </p>
@@ -696,7 +696,7 @@ function cancelBackup() {
           variant="outline"
           full-width
           icon="power_settings_new"
-          class-name="text-red-500 border-red-200 hover:bg-red-50 hover:border-red-300"
+          class-name="text-danger border-danger/40 hover:bg-danger/10 hover:border-danger/60"
           @click="stopServer"
         >
           Stop the server

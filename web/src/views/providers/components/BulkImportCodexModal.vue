@@ -101,11 +101,11 @@ const failedItems = computed(
         :disabled="submitting"
       />
 
-      <p v-if="parseError" class="text-xs text-red-500 break-words">{{ parseError }}</p>
+      <p v-if="parseError" class="text-xs text-danger break-words">{{ parseError }}</p>
 
       <div v-if="result" class="flex flex-col gap-2">
         <div
-          :class="`text-sm font-medium ${result.failed > 0 ? 'text-yellow-400' : 'text-green-400'}`"
+          :class="`text-sm font-medium ${result.failed > 0 ? 'text-warning' : 'text-success'}`"
         >
           {{ result.success }} added{{ result.failed > 0 ? `, ${result.failed} failed` : "" }}
         </div>

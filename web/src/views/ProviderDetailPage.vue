@@ -892,7 +892,7 @@ watch(connections, () => {
             <span>Completed: {{ oneByOneSummary.completed }}</span>
             <span>Passed: {{ oneByOneSummary.passed }}</span>
             <span>Failed: {{ oneByOneSummary.failed }}</span>
-            <span v-if="oneByOneSummary.stopped" class="text-amber-600 dark:text-amber-400">Stopped</span>
+            <span v-if="oneByOneSummary.stopped" class="text-warning">Stopped</span>
             <span v-if="oneByOneRunning && oneByOneCurrentConnectionId">
               Running: {{ connections.find((conn) => conn.id === oneByOneCurrentConnectionId)?.name || oneByOneCurrentConnectionId }}
             </span>
@@ -1024,15 +1024,15 @@ watch(connections, () => {
           </Button>
         </div>
       </div>
-      <p v-if="modelSyncError" role="status" class="mb-3 text-xs text-red-500 wrap-break-word">{{ modelSyncError }}</p>
+      <p v-if="modelSyncError" role="status" class="mb-3 text-xs text-danger wrap-break-word">{{ modelSyncError }}</p>
       <div v-if="testError" class="mb-3">
-        <p class="text-xs text-red-500 wrap-break-word">{{ testError }}</p>
+        <p class="text-xs text-danger wrap-break-word">{{ testError }}</p>
         <div v-if="showChinaLink" class="mt-1.5">
           <a
             :href="chinaLinkUrl"
             target="_blank"
             rel="noreferrer"
-            class="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 hover:bg-amber-500/20 dark:text-amber-400 transition-colors"
+            class="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-warning hover:bg-amber-500/20 transition-colors"
           >
             <span>Allow China-hosted models</span>
             <AppIcon name="open_in_new" class="text-[13px]" />

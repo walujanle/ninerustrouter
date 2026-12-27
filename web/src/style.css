@@ -240,7 +240,11 @@ button:disabled,
 	cursor: not-allowed;
 }
 
-/* Vue Flow controls: match app theme */
+/* Vue Flow: match app theme. Two classes, to win over its own stylesheet. */
+.vue-flow .vue-flow__attribution a {
+	color: var(--color-text-muted);
+}
+
 .vue-flow-controls-custom {
 	background: var(--color-surface);
 	border: 1px solid var(--color-border);

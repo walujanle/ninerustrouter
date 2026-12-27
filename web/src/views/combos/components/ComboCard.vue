@@ -159,7 +159,7 @@ function onSelectJudge(m: { value?: string } | null) {
           </button>
           <button
             type="button"
-            class="flex flex-col items-center rounded px-2 py-1 text-red-500 transition-colors hover:bg-red-500/10"
+            class="flex flex-col items-center rounded px-2 py-1 text-danger transition-colors hover:bg-red-500/10"
             title="Delete"
             @click="emit('delete')"
           >

@@ -128,7 +128,7 @@ function handleMove(index: number, delta: number) {
                 <CapacityBadges :caps="props.getCaps?.(model)" />
                 <span
                   v-if="model === DEFAULT_FALLBACK_MODEL"
-                  class="rounded bg-emerald-500/10 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                  class="rounded bg-emerald-500/10 px-1.5 py-0.5 font-sans text-[10px] font-medium text-success"
                 >
                   free default
                 </span>

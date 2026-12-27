@@ -125,7 +125,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         <!-- Auth Method -->
         <fieldset class="flex flex-col gap-3">
           <legend class="text-sm font-medium">
-            Authentication Method <span class="text-red-500">*</span>
+            Authentication Method <span class="text-danger">*</span>
           </legend>
           <div class="flex flex-wrap gap-3">
             <button

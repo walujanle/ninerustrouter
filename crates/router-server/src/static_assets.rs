@@ -16,7 +16,7 @@ use rust_embed::RustEmbed;
 const DOCUMENT_POLICY: &str = concat!(
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; ",
     "script-src-attr 'none'; ",
-    "img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; ",
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; ",
     "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
 );
 
@@ -182,6 +182,7 @@ mod tests {
             "script-src-attr 'none'",
             "style-src 'self' 'unsafe-inline'",
             "connect-src 'self'",
+            "img-src 'self' data:",
             "base-uri 'none'",
         ] {
             assert!(directives.contains(&rule), "missing {rule}");

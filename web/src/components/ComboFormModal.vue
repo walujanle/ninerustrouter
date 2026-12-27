@@ -184,7 +184,7 @@ const isEdit = !!props.combo;
               @input="handleNameChange(($event.target as HTMLInputElement).value)"
             />
           </div>
-          <p v-if="nameError" class="text-[11px] text-red-500 mt-0.5">{{ nameError }}</p>
+          <p v-if="nameError" class="text-[11px] text-danger mt-0.5">{{ nameError }}</p>
         </template>
         <template v-else>
           <Input

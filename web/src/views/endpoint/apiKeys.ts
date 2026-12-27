@@ -134,3 +134,8 @@ export function blockedReason(key: ApiKey): string {
 	if (key.limitStatus?.expired) return "Expired";
 	return key.limitStatus?.blocked ? "Limit reached" : "";
 }
+
+/** What the key may call, as its button says it. */
+export function modelsText({ access }: ApiKey): string {
+	return access.restricted ? `Models (${access.allow.length})` : "All models";
+}

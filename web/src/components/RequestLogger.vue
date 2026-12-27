@@ -79,7 +79,8 @@ const rows = computed(() =>
       <button type="button" class="underline" @click="fetchLogs()">Retry</button>
     </p>
     <Card class="overflow-hidden bg-black/5 dark:bg-black/20">
-      <div class="p-0 overflow-x-auto max-h-150 overflow-y-auto font-mono text-xs">
+      <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the log. -->
+      <section tabindex="0" aria-label="Request log" class="p-0 overflow-x-auto max-h-150 overflow-y-auto font-mono text-xs">
         <div v-if="loading && rows.length === 0" class="p-8 text-center text-text-muted">Loading…</div>
         <div v-else-if="rows.length === 0" class="p-8 text-center text-text-muted">{{ failed ? "Nothing to show." : "No requests yet." }}</div>
         <table v-else class="w-full text-left border-collapse whitespace-nowrap">
@@ -111,7 +112,7 @@ const rows = computed(() =>
             </tr>
           </tbody>
         </table>
-      </div>
+      </section>
     </Card>
   </div>
 </template>

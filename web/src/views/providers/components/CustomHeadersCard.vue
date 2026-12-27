@@ -179,7 +179,7 @@ watch(() => props.providerId, load, { immediate: true });
       </div>
     </div>
 
-    <p v-if="error" class="mt-2 text-xs text-red-500">{{ error }}</p>
+    <p v-if="error" class="mt-2 text-xs text-danger">{{ error }}</p>
     <p v-else-if="loading" class="mt-2 text-xs text-text-muted">Loading...</p>
 
     <div v-else class="mt-3 flex flex-col gap-2">

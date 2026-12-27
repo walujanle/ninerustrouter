@@ -49,7 +49,7 @@ const badge = computed<{ text: string; variant: "success" | "warning" | "info" }
   <Card v-else-if="!status?.installed">
     <h2 class="font-semibold">{{ name }} was not found on this server</h2>
     <p class="mt-1 text-sm text-text-muted">Install it here, or set it up by hand on the computer that has it.</p>
-    <pre class="mt-3 overflow-x-auto rounded-lg border border-border bg-surface-2 p-3 font-mono text-xs">{{ installCommand }}</pre>
+    <pre class="mt-3 whitespace-pre-wrap wrap-anywhere rounded-lg border border-border bg-surface-2 p-3 font-mono text-xs">{{ installCommand }}</pre>
     <div class="mt-4 flex flex-wrap gap-2">
       <Button size="sm" @click="showManual = true">Set up by hand</Button>
       <Button variant="outline" size="sm" :loading="checking" @click="check">Check again</Button>

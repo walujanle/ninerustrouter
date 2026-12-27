@@ -222,7 +222,7 @@ function handleEditorChange(id: number, value: string | undefined) {
             <span class="text-xs font-mono text-text-muted w-4">{{ step.id }}</span>
             <span class="text-sm font-semibold text-text-main">{{ step.label }}</span>
             <span class="text-xs text-text-muted font-mono">{{ step.file }}</span>
-            <span v-if="contentOf(step.id)" class="text-xs text-green-500">({{ contentOf(step.id).length }} chars)</span>
+            <span v-if="contentOf(step.id)" class="text-xs text-success">({{ contentOf(step.id).length }} chars)</span>
           </button>
           </h2>
           <div v-if="!isExpanded(step.id)" class="flex gap-1 shrink-0">

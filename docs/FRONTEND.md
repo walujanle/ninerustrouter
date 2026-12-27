@@ -224,8 +224,8 @@ revalidate with an ETag. Embedded file responses share the binary's static bytes
 The shell serves a Content Security Policy that limits scripts, fonts, and API
 requests to the same origin. It blocks base URL overrides and inline script handlers.
 The style policy permits local stylesheets and inline CSS for Vue and chart layout.
-No CSS hashes are required. The shell also sends `Referrer-Policy: no-referrer`. HTTPS, data, and blob images
-remain available. Vite's development server has its own
+No CSS hashes are required. The shell also sends `Referrer-Policy: no-referrer`. Images come from the
+same origin or a data URL, so nothing on a page can call another site through an image. Vite's development server has its own
 headers and does not enforce the production policy.
 
 The dashboard asks crawlers to stay out. `public/robots.txt` requests that
@@ -245,6 +245,11 @@ Give icon-only buttons and links accessible names. The Lucide and Feather licens
 ## Accessibility
 
 `style.css` honours `prefers-reduced-motion`, and icon-only controls carry an `aria-label`. `UiModal` sets `role="dialog"` and `aria-modal`, names the dialog from its title, and restores focus to the element that was focused before it opened. `UiTooltip` reveals on `focus-within`, not hover alone, so a keyboard user can read it. Toasts are announced through `DashboardLayout`'s `aria-live` region — `role="alert"` for errors, polite for the rest. Row and card checkboxes carry an accessible name.
+When a button shows text, its `aria-label` contains that text.
+
+Colour status text with `text-danger`, `text-success` and `text-warning`. These tokens keep a contrast of
+4.5:1 in both themes, which Tailwind's `red-500`, `green-500` and `amber-600` do not. A scroll area without
+controls inside needs `tabindex="0"` and a name, as in `RequestLogger.vue`.
 
 ## Search syntax (model picker)
 

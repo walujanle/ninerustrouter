@@ -242,7 +242,7 @@ const canSave = computed(
         <Badge v-if="validationResult" :variant="validationResult === 'success' ? 'success' : 'error'">
           {{ validationResult === "success" ? "Valid" : "Invalid" }}
         </Badge>
-        <p v-if="props.error" class="text-xs text-red-500 wrap-break-word">{{ props.error }}</p>
+        <p v-if="props.error" class="text-xs text-danger wrap-break-word">{{ props.error }}</p>
         <p v-if="props.isCompatible" class="text-xs text-text-muted">
           Enter the model ID exactly as your compatible endpoint expects it. This model will be saved as the connection default.
         </p>

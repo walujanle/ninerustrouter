@@ -42,7 +42,7 @@ const ProviderNode = defineComponent({
 				},
 				[
 					...HANDLE_POSITIONS.map((position, i) =>
-						h(Handle, { key: position, type: "target", position, id: HANDLE_IDS[i], class: HANDLE_CLASS }),
+						h(Handle, { key: position, type: "target", position, id: HANDLE_IDS[i], class: HANDLE_CLASS, "aria-hidden": "true" }),
 					),
 					h(
 						"div",
@@ -89,7 +89,7 @@ const RouterNode = defineComponent({
 				{ class: "relative flex items-center justify-center px-5 py-3 rounded-lg border-2 border-primary bg-surface" },
 				[
 					...HANDLE_POSITIONS.map((position, i) =>
-						h(Handle, { key: position, type: "source", position, id: HANDLE_IDS[i], class: HANDLE_CLASS }),
+						h(Handle, { key: position, type: "source", position, id: HANDLE_IDS[i], class: HANDLE_CLASS, "aria-hidden": "true" }),
 					),
 					h("img", {
 						src: "/favicon.svg",

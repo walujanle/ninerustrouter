@@ -539,7 +539,7 @@ function copyAuthUrl() {
           <div>
             <p class="text-sm font-medium mb-2">Step 1: Open this URL in your browser</p>
             <div class="flex gap-2">
-              <Input :model-value="authData?.authUrl || ''" readonly class="flex-1 font-mono text-xs" />
+              <Input aria-label="Sign-in URL" :model-value="authData?.authUrl || ''" readonly class="flex-1 font-mono text-xs" />
               <Button
                 variant="secondary"
                 :icon="copied === 'auth_url' ? 'check' : 'content_copy'"
@@ -556,7 +556,7 @@ function copyAuthUrl() {
             <p class="text-xs text-text-muted mb-2">
               After authorization, copy the full URL from your browser.
             </p>
-            <Input v-model="callbackUrl" :placeholder="placeholderUrl" class="font-mono text-xs" />
+            <Input v-model="callbackUrl" aria-label="Callback URL" :placeholder="placeholderUrl" class="font-mono text-xs" />
           </div>
         </div>
 

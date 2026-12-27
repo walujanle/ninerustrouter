@@ -142,7 +142,7 @@ async function handleValidate() {
           </template>
           <div v-else class="flex flex-col gap-1">
             <Badge variant="error">Invalid</Badge>
-            <span v-if="validationResult.error" class="text-sm text-red-500">{{ validationResult.error }}</span>
+            <span v-if="validationResult.error" class="text-sm text-danger">{{ validationResult.error }}</span>
           </div>
         </template>
       </div>

@@ -280,7 +280,7 @@ function handleSelectProxy(poolId: string | null) {
           />
           <span
             v-if="props.connection.lastError && props.connection.isActive !== false"
-            class="max-w-full truncate text-xs text-red-500 sm:max-w-75"
+            class="max-w-full truncate text-xs text-danger sm:max-w-75"
             :title="props.connection.lastError"
           >{{ props.connection.lastError }}</span>
           <span class="text-xs text-text-muted">#{{ props.connection.priority }}</span>
@@ -359,7 +359,7 @@ function handleSelectProxy(poolId: string | null) {
         </button>
         <button
           type="button"
-          class="flex flex-col items-center rounded px-2 py-1 text-red-500 hover:bg-red-500/10"
+          class="flex flex-col items-center rounded px-2 py-1 text-danger hover:bg-red-500/10"
           @click="emit('delete')"
         >
           <AppIcon name="delete" class="text-[18px]" />

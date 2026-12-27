@@ -245,7 +245,7 @@ async function handleTest() {
           <code class="text-lg font-semibold font-mono">{{ combo.name }}</code>
         </div>
       </div>
-      <Button variant="outline" icon="delete" class="text-red-500 border-red-200 hover:bg-red-50" @click="handleDelete">
+      <Button variant="outline" icon="delete" class="text-danger border-danger/40 hover:bg-danger/10" @click="handleDelete">
         Delete
       </Button>
     </div>
@@ -358,7 +358,7 @@ async function handleTest() {
       <pre
         class="text-xs font-mono bg-black/3 dark:bg-white/3 p-3 rounded-lg overflow-x-auto whitespace-pre-wrap break-all"
       >{{ curlExample }}</pre>
-      <p v-if="testError" class="mt-3 text-xs text-red-500 wrap-break-word">{{ testError }}</p>
+      <p v-if="testError" class="mt-3 text-xs text-danger wrap-break-word">{{ testError }}</p>
       <div v-if="testResult" class="mt-3 flex flex-col gap-3">
         <span v-if="testResult.latencyMs != null" class="text-[11px] text-text-muted">Latency: {{ testResult.latencyMs }}ms</span>
         <pre

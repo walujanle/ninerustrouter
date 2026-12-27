@@ -14,7 +14,7 @@ import { del, get, post, put } from "@/utils/api";
 import { attempt } from "@/utils/attempt";
 import { confirmAction } from "@/utils/confirm";
 import { maskKey } from "@/utils/maskKey";
-import { type ApiKey, blockedReason, usageText } from "./apiKeys";
+import { type ApiKey, blockedReason, modelsText, usageText } from "./apiKeys";
 import KeyAccessModal from "./components/KeyAccessModal.vue";
 import KeySettingsModal from "./components/KeySettingsModal.vue";
 import SecurityWarning from "./components/SecurityWarning.vue";
@@ -214,8 +214,8 @@ onBeforeUnmount(() => requests.abort());
             </div>
           </div>
           <div class="flex shrink-0 flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" :aria-label="`Models for ${apiKey.name}`" @click="restricting = apiKey">
-              {{ apiKey.access.restricted ? `Models (${apiKey.access.allow.length})` : "All models" }}
+            <Button variant="outline" size="sm" :aria-label="`${modelsText(apiKey)} for ${apiKey.name}`" @click="restricting = apiKey">
+              {{ modelsText(apiKey) }}
             </Button>
             <Button variant="outline" size="sm" :aria-label="`Edit ${apiKey.name}`" @click="editing = apiKey">Edit</Button>
             <Toggle

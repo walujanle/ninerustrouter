@@ -103,7 +103,7 @@ const copyId = computed(() => `model-${props.model.id}`);
           {{ props.copied === copyId ? "Copied!" : "Copy" }}
         </span>
       </div>
-      <span v-if="props.isFree" class="text-[10px] font-bold text-green-500 bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>
+      <span v-if="props.isFree" class="text-[10px] font-bold text-success bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>
       <button
         v-if="props.isCustom"
         type="button"
