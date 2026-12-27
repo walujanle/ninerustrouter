@@ -10,7 +10,10 @@
 //! loopback peer. `RequestFacts` is built from `ConnectInfo`, and
 //! `is_loopback_addr` below does the loopback test.
 
+use std::borrow::Cow;
 use std::net::IpAddr;
+
+use axum::http::HeaderMap;
 
 use crate::auth::login_limiter::{is_loopback_addr, is_loopback_hostname};
 
@@ -163,27 +166,27 @@ pub fn is_public_api(pathname: &str) -> bool {
     is_public_llm_api(pathname) || matches_prefix(PUBLIC_API_PATHS, pathname)
 }
 
-/// `Authorization: Bearer`, then `x-api-key`, then `x-goog-api-key`. The
-/// fourth source is the `?key=` query parameter; the caller passes that in as
-/// `query_key`.
-pub fn extract_api_key<'a>(
-    authorization: Option<&'a str>,
-    x_api_key: Option<&'a str>,
-    x_goog_api_key: Option<&'a str>,
-    query_key: Option<&'a str>,
-) -> Option<&'a str> {
-    if let Some(v) = authorization
-        && let Some(rest) = v.strip_prefix("Bearer ")
-    {
-        return Some(rest);
-    }
-    if let Some(v) = x_api_key {
-        return Some(v);
-    }
-    if let Some(v) = x_goog_api_key {
-        return Some(v);
-    }
-    query_key
+/// The client's API key: `Authorization: Bearer`, `x-api-key`, `x-goog-api-key`,
+/// then `?key=` in the raw query string. An empty source falls through.
+///
+/// The guard and the `/v1` handlers both call this. A second reading of the same
+/// request could pick another key, and an unknown key carries no restrictions.
+pub fn extract_api_key<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> Option<Cow<'a, str>> {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    [
+        header("authorization").and_then(|value| value.strip_prefix("Bearer ")),
+        header("x-api-key"),
+        header("x-goog-api-key"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|key| !key.is_empty())
+    .map(Cow::Borrowed)
+    .or_else(|| {
+        url::form_urlencoded::parse(query?.as_bytes())
+            .find(|(name, value)| name == "key" && !value.is_empty())
+            .map(|(_, value)| value)
+    })
 }
 
 pub async fn can_access_public_llm_api<S: GuardState>(
@@ -603,30 +606,36 @@ mod tests {
         );
     }
 
+    fn key(pairs: &[(&'static str, &'static str)], query: Option<&str>) -> Option<String> {
+        let headers: HeaderMap = pairs
+            .iter()
+            .map(|(name, value)| {
+                (
+                    axum::http::HeaderName::from_static(name),
+                    axum::http::HeaderValue::from_static(value),
+                )
+            })
+            .collect();
+        extract_api_key(&headers, query).map(Cow::into_owned)
+    }
+
     #[test]
     fn api_key_extraction_follows_the_reference_order() {
-        assert_eq!(
-            extract_api_key(
-                Some("Bearer sk-a"),
-                Some("sk-b"),
-                Some("sk-c"),
-                Some("sk-d")
-            ),
-            Some("sk-a")
-        );
-        assert_eq!(
-            extract_api_key(Some("Basic zzz"), Some("sk-b"), Some("sk-c"), Some("sk-d")),
-            Some("sk-b"),
-            "a non-Bearer Authorization header falls through"
-        );
-        assert_eq!(
-            extract_api_key(None, None, Some("sk-c"), Some("sk-d")),
-            Some("sk-c")
-        );
-        assert_eq!(
-            extract_api_key(None, None, None, Some("sk-d")),
-            Some("sk-d")
-        );
-        assert_eq!(extract_api_key(None, None, None, None), None);
+        let (bearer, basic) = (("authorization", "Bearer a"), ("authorization", "Basic z"));
+        let (api, goog) = (("x-api-key", "b"), ("x-goog-api-key", "c"));
+        let query = Some("key=d");
+        assert_eq!(key(&[bearer, api, goog], query).as_deref(), Some("a"));
+        assert_eq!(key(&[basic, api, goog], query).as_deref(), Some("b"));
+        assert_eq!(key(&[goog], query).as_deref(), Some("c"));
+        assert_eq!(key(&[], query).as_deref(), Some("d"));
+        assert_eq!(key(&[basic], Some("other=1")), None);
+        assert_eq!(key(&[], None), None);
+    }
+
+    #[test]
+    fn empty_keys_fall_through_and_the_first_query_key_wins() {
+        let empty = [("authorization", "Bearer "), ("x-api-key", "")];
+        assert_eq!(key(&empty, Some("key=&key=d%2B1")).as_deref(), Some("d+1"));
+        assert_eq!(key(&[], Some("key=d&key=e")).as_deref(), Some("d"));
     }
 }

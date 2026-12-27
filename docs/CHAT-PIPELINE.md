@@ -361,7 +361,7 @@ over accounts.
 
 - `get_provider_credentials(db, provider, exclude_connection_ids, model, preferred_connection_id)`
   returns an `AccountSelection` — `Selected`, `AllRateLimited` or `None` (`services/auth.rs`).
-- `check_and_refresh_token` refreshes before the call.
+- `refresh_and_save` refreshes before the call.
 - On failure: `mark_account_unavailable(db, connection_id, status, error_text, provider, model,
   resets_at_ms)` returns `should_fallback`. Per-model cooldown is stored as `modelLock_<model>` in the
   connection's `data` blob, with exponential backoff (`BACKOFF_BASE_MS` 2s doubling, capped at

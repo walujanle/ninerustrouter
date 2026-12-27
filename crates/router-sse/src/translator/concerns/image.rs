@@ -13,13 +13,14 @@
 //! Then the body is streamed with a hard byte cap and the magic bytes must
 //! match a known image signature — a disguised payload is rejected, not stored.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
 
 use crate::executors::http::tls_builder;
+use crate::modalities::ssrf::{is_blocked_ipv4_int, is_blocked_ipv6_groups};
 use crate::runtime_config::{
     BLOCKED_HOSTS, IMAGE_SIGNATURES, MAX_IMAGE_BYTES, MEDIA_FETCH_TIMEOUT_MS,
 };
@@ -57,37 +58,12 @@ pub fn parse_data_uri(url: &str) -> Option<DataUri<'_>> {
     })
 }
 
-/// `isPrivateIp(ip)`: loopback, RFC1918, link-local, CGNAT, IPv6 ULA/link-local.
+/// `isPrivateIp(ip)`, by the same rules as every other outbound fetch.
 pub fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => is_private_v4(v4),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_unspecified() {
-                return true;
-            }
-            let seg = v6.segments()[0];
-            // fc00::/7 unique-local, fe80::/10 link-local.
-            if seg & 0xfe00 == 0xfc00 || seg & 0xffc0 == 0xfe80 {
-                return true;
-            }
-            // ::ffff:a.b.c.d — validate the embedded IPv4.
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_private_v4(v4);
-            }
-            false
-        }
+        IpAddr::V4(v4) => is_blocked_ipv4_int(v4.into()),
+        IpAddr::V6(v6) => is_blocked_ipv6_groups(v6.segments()),
     }
-}
-
-fn is_private_v4(v4: Ipv4Addr) -> bool {
-    let [a, b, ..] = v4.octets();
-    a == 0
-        || a == 10
-        || a == 127
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 169 && b == 254)
-        || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && b == 168)
 }
 
 /// `detectImageMime(buf)`: the first matching signature's mime, else `None`.
@@ -229,6 +205,10 @@ mod tests {
         ));
         assert!(!is_private_ip(
             "::ffff:8.8.8.8".parse::<Ipv6Addr>().unwrap().into()
+        ));
+        // So do NAT64 addresses.
+        assert!(is_private_ip(
+            "64:ff9b::192.168.0.1".parse::<Ipv6Addr>().unwrap().into()
         ));
         assert!(!is_private_ip(
             "2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap().into()

@@ -1,7 +1,8 @@
 # Testing Strategy
 
 `cargo test --workspace --locked` runs colocated Rust unit tests and the
-combo-cycle and header-override integration tests under `crates/router-sse/tests/`.
+integration tests under `crates/router-sse/tests/`, which run the chat pipeline and token
+refresh against local servers.
 Most tests construct their own payloads and use an in-memory or temporary SQLite database.
 
 The async tests cover the axum handlers. A route test assembles the real `Router` and drives it with `tower::ServiceExt::oneshot`, so the route table is exercised, not just the handler function. `router-db` tests open an in-memory connection and apply the real `PRAGMA_SQL`.

@@ -10,6 +10,7 @@
 //!   through the connection proxy, which is the same relay → proxy → direct
 //!   resolution `prepare_send` performs.
 
+use router_db::repos::quota_tracker;
 use router_sse::executors::http::metadata_json;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -23,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use router_sse::executors::http::{ProxyOptions, prepare_send, tls_builder};
+use router_sse::executors::http::{ProxyOptions, outbound_client, prepare_send};
 use router_sse::executors::oauth::{
     merge_refreshed_credentials, should_refresh_credentials, to_expires_at, to_iso,
 };
@@ -921,6 +922,12 @@ pub async fn update(
         }
     }
 
+    // Switched off by hand: without its marker the quota tracker leaves it off.
+    if body.get("isActive") == Some(&json!(false)) && quota_tracker::was_auto_disabled(&existing) {
+        update_data.insert(quota_tracker::AUTO_DISABLED_FIELD.into(), Value::Null);
+        update_data.insert(quota_tracker::AUTO_DISABLED_AT_FIELD.into(), Value::Null);
+    }
+
     let existing_psd = existing.get("providerSpecificData");
     let incoming_psd = body.get("providerSpecificData");
     let should_merge = existing_psd.is_some()
@@ -1128,7 +1135,7 @@ async fn list_models(
             ))
             .into_response();
         };
-        let Some(client) = probe_client() else {
+        let Some(client) = probe_client(&base) else {
             return ApiError::internal("Failed to fetch models").into_response();
         };
         let request = if is_anthropic {
@@ -1317,7 +1324,7 @@ pub async fn suggested_models(Query(params): Query<HashMap<String, String>>) -> 
     if ssrf::assert_public_url_resolved(url).await.is_err() {
         return Json(json!({ "data": [] })).into_response();
     }
-    let Some(client) = probe_client() else {
+    let Some(client) = probe_client(url) else {
         return Json(json!({ "data": [] })).into_response();
     };
     let response = match client.get(parsed).send().await {
@@ -2148,11 +2155,6 @@ pub async fn test(State(state): State<AppState>, Path(id): Path<String>) -> Resp
 
 // ─── POST /api/providers/validate ─────────────────────────────────────────
 
-/// An 8-second probe client.
-fn probe_client_8s() -> Option<reqwest::Client> {
-    tls_builder().timeout(Duration::from_secs(8)).build().ok()
-}
-
 /// One plain probe (no connection proxy) → the response status.
 async fn plain_probe(
     url: &str,
@@ -2160,7 +2162,7 @@ async fn plain_probe(
     headers: &[(String, String)],
     body: Option<Value>,
 ) -> Option<u16> {
-    let client = probe_client_8s()?;
+    let client = outbound_client(url, Duration::from_secs(8)).ok()?;
     let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
     let mut builder = client.request(method, url);
     for (name, value) in headers {

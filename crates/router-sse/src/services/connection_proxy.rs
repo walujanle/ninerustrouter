@@ -220,6 +220,36 @@ pub fn proxy_fields_into_psd(psd: &mut Map<String, Value>, resolved: &ResolvedPr
         "vercelRelayUrl".into(),
         Value::String(resolved.vercel_relay_url.clone()),
     );
+    psd.insert("strictProxy".into(), Value::Bool(resolved.strict_proxy));
+}
+
+/// The fields [`proxy_fields_into_psd`] writes.
+const RESOLVED_PROXY_FIELDS: [&str; 6] = [
+    "connectionProxyEnabled",
+    "connectionProxyUrl",
+    "connectionNoProxy",
+    "connectionProxyPoolId",
+    "vercelRelayUrl",
+    "strictProxy",
+];
+
+/// Put the account's own proxy fields back before `psd` is saved.
+///
+/// A request carries the proxy its pool resolved to. Saving that would leave a
+/// copy on the account, which keeps using the pool's address after the pool is
+/// changed or removed.
+pub fn restore_proxy_fields(psd: &mut Map<String, Value>, stored: Option<&Value>) {
+    let stored = stored.and_then(|c| c.get("providerSpecificData"));
+    for field in RESOLVED_PROXY_FIELDS {
+        match stored.and_then(|psd| psd.get(field)) {
+            Some(value) => {
+                psd.insert(field.into(), value.clone());
+            }
+            None => {
+                psd.shift_remove(field);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

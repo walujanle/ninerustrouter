@@ -64,22 +64,6 @@ impl GuardState for AppState {
     }
 }
 
-fn request_key(request: &Request) -> Option<std::borrow::Cow<'_, str>> {
-    let headers = request.headers();
-    extract_api_key(
-        headers.get("authorization").and_then(|v| v.to_str().ok()),
-        headers.get("x-api-key").and_then(|v| v.to_str().ok()),
-        headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
-        None,
-    )
-    .map(std::borrow::Cow::Borrowed)
-    .or_else(|| {
-        url::form_urlencoded::parse(request.uri().query()?.as_bytes())
-            .find(|(key, _)| key == "key")
-            .map(|(_, value)| value)
-    })
-}
-
 fn default_api_cache_policy(headers: &mut HeaderMap) {
     headers
         .entry(header::CACHE_CONTROL)
@@ -97,7 +81,7 @@ pub async fn guard(
     let is_api = pathname.starts_with("/api/");
     let verdict = {
         let facts = facts_from(request.headers(), peer);
-        let key = request_key(&request);
+        let key = extract_api_key(request.headers(), request.uri().query());
         evaluate(pathname, &facts, &state, key.as_deref()).await
     };
     let mut response = match verdict {
@@ -136,18 +120,6 @@ mod tests {
         );
         default_api_cache_policy(&mut headers);
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
-    }
-
-    #[test]
-    fn key_headers_precede_a_decoded_query_key() {
-        let mut request = Request::new(axum::body::Body::empty());
-        *request.uri_mut() = "/v1/models?key=test%2Bkey".parse().unwrap();
-        assert_eq!(request_key(&request).as_deref(), Some("test+key"));
-        request.headers_mut().insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer preferred"),
-        );
-        assert_eq!(request_key(&request).as_deref(), Some("preferred"));
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {

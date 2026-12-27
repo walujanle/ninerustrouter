@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json, value::RawValue};
 use tokio::sync::Mutex;
 
 use crate::catalog::catalog::{self, Capabilities};
-use crate::executors::http::tls_builder;
+use crate::executors::http::outbound_client;
 use crate::providers::registry::registry;
 use crate::utils::in_flight::InFlightGuard;
 use router_db::time::now_ms;
@@ -106,10 +106,7 @@ fn parse_opencode_models(data: &Value) -> OpenCodeModels {
 async fn refresh_opencode_models() -> Option<()> {
     let provider = registry().get(OPENCODE)?;
     let url = provider.extra.get("modelsFetcher")?.get("url")?.as_str()?;
-    let client = tls_builder()
-        .timeout(OPENCODE_CATALOG_TIMEOUT)
-        .build()
-        .ok()?;
+    let client = outbound_client(url, OPENCODE_CATALOG_TIMEOUT).ok()?;
     let mut response = client
         .get(url)
         .header("x-opencode-client", "desktop")
@@ -503,7 +500,7 @@ pub async fn sync_model_catalog() -> Option<Value> {
 }
 
 async fn run_sync() -> Option<Value> {
-    let client = tls_builder().timeout(FETCH_TIMEOUT_MS).build().ok()?;
+    let client = outbound_client(CATALOG_URL, FETCH_TIMEOUT_MS).ok()?;
     let mut req = client.get(CATALOG_URL).header("accept", "application/json");
     let etag = INNER.etag.lock().await.clone();
     let file_version = INNER.file_version.load(Ordering::SeqCst);

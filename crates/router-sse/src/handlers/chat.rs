@@ -43,7 +43,7 @@ use crate::services::combo::{
     run_combo_queue,
 };
 use crate::services::model::{ModelInfo, get_combo_models, get_model_info};
-use crate::services::token_refresh::{check_and_refresh_token, update_provider_credentials};
+use crate::services::token_refresh::{refresh_and_save, update_provider_credentials};
 use crate::services::usage_record::record_usage;
 use crate::translator::concerns::primitives::js_truthy;
 use crate::translator::formats::detect_format_by_endpoint;
@@ -631,10 +631,7 @@ async fn call_provider(route: &Route, body: Value, info: ModelInfo) -> ChatResul
         )));
 
         let refreshed =
-            check_and_refresh_token(&provider, &selected.credentials, &proxy_options, false).await;
-        if let Some(patch) = &refreshed.patch {
-            update_provider_credentials(db, &connection_id, patch);
-        }
+            refresh_and_save(db, &provider, &selected.credentials, &proxy_options, false).await;
 
         let settings = &config.settings;
         let provider_thinking = settings

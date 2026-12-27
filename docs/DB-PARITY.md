@@ -270,7 +270,7 @@ API key format: `sk-${machineId}-${keyId}-${crc8}`, where `crc8 = HMAC-SHA256(AP
 
 `backup_db_lite` uses `ATTACH DATABASE`, recreates tables with `CREATE TABLE bak.<name>` and copies with `INSERT INTO bak.x SELECT * FROM main.x`. `requestDetails` and `thinkingCache` are excluded; `KEEP_BACKUPS = 3` prunes. Reproduce both or backups balloon. The pre-change backup triggers when the stored `_meta.backupSchemaVersion` is lower than the code's `SCHEMA_VERSION`, and only when the DB is not fresh. The `requestDetails` exclusion stays: the table is shared and its rows can be large.
 
-The boot sequence is `migrate_on_boot` in `crates/router-db/src/migrations.rs`: capture freshness, prune, bootstrap `_meta`, take the pre-change backup (best-effort, a failure logs and continues), run the versioned chain, sync additive columns and indexes, then stamp `backupSchemaVersion`.
+The boot sequence is `migrate_on_boot` in `crates/router-db/src/migrations.rs`: capture freshness, prune, bootstrap `_meta`, take the pre-change backup (best-effort, a failure logs and continues), run the versioned chain, sync additive columns and indexes, then stamp `backupSchemaVersion` if it is behind. A higher version, from a newer 9router, stays.
 
 ## Export and import
 

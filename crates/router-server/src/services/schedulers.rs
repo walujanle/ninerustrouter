@@ -1,4 +1,4 @@
-//! The five process-level schedulers, started once from `serve_once`.
+//! The process-level schedulers, started once by [`start_all`].
 //! See `docs/RUNTIME.md`.
 //!
 //! 1. **Proactive OAuth token refresh.** The due-connection predicate is the
@@ -35,7 +35,7 @@ use router_sse::services::auth::credentials_from_connection;
 use router_sse::services::background_token_refresh::select_connections_needing_refresh;
 use router_sse::services::connection_proxy::resolve_connection_proxy_config;
 use router_sse::services::model_catalog_sync;
-use router_sse::services::token_refresh::{check_and_refresh_token, update_provider_credentials};
+use router_sse::services::token_refresh::refresh_and_save;
 use router_sse::services::usage::get_usage_for_provider;
 use router_sse::utils::in_flight::InFlightGuard;
 
@@ -296,11 +296,7 @@ async fn run_quota_tick(state: &AppState) {
         let provider = config.provider;
         let connections = state
             .read(move |conn| {
-                router_db::repos::connections::get_provider_connections(
-                    conn,
-                    Some(provider),
-                    Some(true),
-                )
+                router_db::repos::connections::get_provider_connections(conn, Some(provider), None)
             })
             .await
             .unwrap_or_default();
@@ -309,14 +305,30 @@ async fn run_quota_tick(state: &AppState) {
             if connection.get("authType").and_then(Value::as_str) != Some("oauth") {
                 continue;
             }
-            let id = connection.get("id").and_then(Value::as_str).unwrap_or("");
-            let ping_enabled = enabled_map.get(id) == Some(&Value::Bool(true));
-            if !ping_enabled && !tracker_enabled {
-                continue;
+            let (ping, track) = quota_work(&connection, &enabled_map, tracker_enabled);
+            if ping || track {
+                process_connection(state, config, connection, ping, track).await;
             }
-            process_connection(state, config, connection, ping_enabled, tracker_enabled).await;
         }
     }
+}
+
+/// Whether an account is due a ping and a quota check.
+///
+/// An account the tracker switched off stays under watch, because nothing else
+/// would switch it back on. One the user switched off is left alone.
+fn quota_work(
+    connection: &Value,
+    ping_enabled: &serde_json::Map<String, Value>,
+    tracker_enabled: bool,
+) -> (bool, bool) {
+    let active = connection["isActive"] != json!(false);
+    let id = connection["id"].as_str().unwrap_or("");
+    let watched = active || router_db::repos::quota_tracker::was_auto_disabled(connection);
+    (
+        active && ping_enabled.get(id) == Some(&Value::Bool(true)),
+        tracker_enabled && watched,
+    )
 }
 
 /// Refreshes one connection, then runs the quota tracker (when enabled) and
@@ -464,21 +476,23 @@ async fn process_connection(
     tracing::info!("[AutoPing] {provider}:{id}: ping sent (reset {reset_at})");
 }
 
-/// Apply the auto quota tracker to one connection, persisting only on a change.
+/// Apply the auto quota tracker to one connection, writing only on a change.
 async fn run_quota_tracker(state: &AppState, connection: &Value, quotas: &Value) {
-    let mut candidate = connection.clone();
+    use router_db::repos::quota_tracker::{QuotaAction, apply_to_connection, track};
     let now_iso = router_db::time::now_iso();
-    let action = router_db::repos::quota_tracker::apply_to_connection(
-        &mut candidate,
-        Some(quotas),
-        &now_iso,
-    );
-    if action == router_db::repos::quota_tracker::QuotaAction::NoChange {
+    // Most ticks change nothing, so decide on a copy before taking the write lock.
+    if apply_to_connection(&mut connection.clone(), Some(quotas), &now_iso) == QuotaAction::NoChange
+    {
         return;
     }
-    let _ = state
-        .write(move |tx| router_db::repos::quota_tracker::persist(tx, &candidate, &now_iso))
-        .await;
+    let id = connection["id"].as_str().unwrap_or("").to_string();
+    let quotas = quotas.clone();
+    if let Err(error) = state
+        .write(move |tx| track(tx, &id, &quotas, &now_iso))
+        .await
+    {
+        tracing::warn!("[QuotaTracker] could not save: {error}");
+    }
 }
 
 fn should_skip_after_failure(key: &str, now_ms: i64) -> bool {
@@ -641,32 +655,10 @@ async fn refresh_connection(
         .unwrap_or("")
         .to_string();
     let credentials = credentials_from_connection(connection);
-    let outcome = check_and_refresh_token(&provider, &credentials, proxy, force).await;
+    let outcome = refresh_and_save(&state.db, &provider, &credentials, proxy, force).await;
 
-    if let Some(patch) = outcome.patch {
-        let connection_id = credentials.connection_id.clone().unwrap_or_default();
-        if !connection_id.is_empty() {
-            let db = state.db.clone();
-            let patch_for_write = patch.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                update_provider_credentials(&db, &connection_id, &patch_for_write)
-            })
-            .await;
-            let id = connection
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if let Ok(Some(updated)) = state
-                .read(move |conn| {
-                    router_db::repos::connections::get_provider_connection_by_id(conn, &id)
-                })
-                .await
-            {
-                return Ok(updated);
-            }
-        }
-        return Ok(connection.clone());
+    if outcome.patch.is_some() {
+        return Ok(reread(state, connection).await);
     }
 
     // A refresh that produced nothing, on a connection with no access token to
@@ -681,6 +673,17 @@ async fn refresh_connection(
         );
     }
     Ok(connection.clone())
+}
+
+/// The stored account, or `connection` when it cannot be read.
+async fn reread(state: &AppState, connection: &Value) -> Value {
+    let id = connection["id"].as_str().unwrap_or("").to_string();
+    state
+        .read(move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| connection.clone())
 }
 
 #[cfg(test)]
@@ -734,6 +737,28 @@ mod tests {
         assert!(!is_blocking_quota_name("session", "session"));
         assert!(!is_blocking_quota_name("session (5h)", "session"));
         assert!(is_blocking_quota_name("weekly", "session"));
+    }
+
+    #[test]
+    fn the_tracker_watches_accounts_it_switched_off() {
+        let pings = json!({ "a": true }).as_object().cloned().unwrap();
+        let account = |active: bool, marked: bool| json!({ "id": "a", "isActive": active, "quotaAutoDisabled": marked });
+        assert_eq!(
+            quota_work(&account(true, false), &pings, true),
+            (true, true)
+        );
+        assert_eq!(
+            quota_work(&account(false, true), &pings, true),
+            (false, true)
+        );
+        assert_eq!(
+            quota_work(&account(false, false), &pings, true),
+            (false, false)
+        );
+        assert_eq!(
+            quota_work(&account(false, true), &pings, false),
+            (false, false)
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@
 use crate::executors::http::{OAUTH_REQUEST_TIMEOUT, metadata_json, metadata_text};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -24,12 +24,14 @@ use router_db::Db;
 
 use crate::credentials::Credentials;
 use crate::executors::default::{post_form, post_json_with_headers};
+use crate::executors::executor::Executor;
 use crate::executors::http::ProxyOptions;
 use crate::executors::oauth::{
     RefreshedCredentials, classify_oauth_refresh_error, merge_refreshed_credentials,
     should_refresh_credentials,
 };
 use crate::providers::registry::registry;
+use crate::services::connection_proxy::restore_proxy_fields;
 use crate::services::single_flight::{Slots, single_flight};
 
 /// `REFRESH_RESULT_TTL_MS`.
@@ -165,8 +167,7 @@ async fn refresh_codex(
             .await
             .ok()?;
         let response = target
-            .client
-            .post(&target.url)
+            .request(reqwest::Method::POST)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .json(&body)
@@ -487,6 +488,81 @@ pub async fn check_and_refresh_token(
     }
 }
 
+/// [`check_and_refresh_token`], with the result saved to the account.
+///
+/// The work runs in its own task. A provider that rotates refresh tokens has
+/// spent the old one by the time it answers, so a client that hangs up must not
+/// cancel the step that stores the new one: the account would need a new login.
+pub async fn refresh_and_save(
+    db: &Db,
+    provider: &str,
+    credentials: &Credentials,
+    proxy_options: &ProxyOptions,
+    force: bool,
+) -> RefreshOutcome {
+    let unchanged = || RefreshOutcome {
+        credentials: credentials.clone(),
+        patch: None,
+    };
+    if !force && !should_refresh_credentials(provider, credentials, router_db::time::now_ms()) {
+        return unchanged();
+    }
+    let (db, provider) = (db.clone(), provider.to_string());
+    let (credentials, proxy_options) = (credentials.clone(), proxy_options.clone());
+    let task = tokio::spawn(async move {
+        let outcome = check_and_refresh_token(&provider, &credentials, &proxy_options, force).await;
+        if let (Some(patch), Some(id)) = (&outcome.patch, &outcome.credentials.connection_id) {
+            update_provider_credentials(&db, id, patch);
+        }
+        outcome
+    });
+    task.await.unwrap_or_else(|error| {
+        tracing::error!("[TOKEN_REFRESH] refresh task failed: {error}");
+        unchanged()
+    })
+}
+
+/// Refresh after the provider refused the token (401 or 403). New credentials
+/// go into `credentials`, and the patch goes to `save`.
+///
+/// Runs in its own task for the same reason as [`refresh_and_save`]. Returns
+/// whether there is something new to retry with.
+pub async fn refresh_rejected(
+    provider: &str,
+    executor: Arc<dyn Executor>,
+    credentials: &mut Credentials,
+    proxy_options: &ProxyOptions,
+    save: impl FnOnce(Value) + Send + 'static,
+) -> bool {
+    let provider = provider.to_string();
+    let (mut creds, proxy_options) = (credentials.clone(), proxy_options.clone());
+    let task = tokio::spawn(async move {
+        let refreshed = refresh_with_retry(&mut creds, 3, |creds| {
+            let (creds, executor, proxy) =
+                (creds.clone(), Arc::clone(&executor), proxy_options.clone());
+            async move { executor.refresh_credentials(&creds, None, &proxy).await }
+        })
+        .await
+        .filter(|r| r.access_token.is_some() || r.api_key.is_some())?;
+        let now = router_db::time::now_ms();
+        let patch = merge_refreshed_credentials(&provider, &creds, &refreshed, now)?;
+        apply_refresh_patch(&mut creds, &patch);
+        save(patch);
+        Some(creds)
+    });
+    match task.await {
+        Ok(Some(refreshed)) => {
+            *credentials = refreshed;
+            true
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::error!("[TOKEN_REFRESH] refresh task failed: {error}");
+            false
+        }
+    }
+}
+
 /// `normalizeExpiresAt(expiresAt)`: canonical ISO, or `None` when unparseable.
 pub fn normalize_expires_at(expires_at: &str) -> Option<String> {
     let ms = crate::executors::oauth::parse_time_ms(Some(&Value::String(expires_at.to_string())))?;
@@ -596,6 +672,15 @@ pub fn update_provider_credentials(db: &Db, connection_id: &str, new_credentials
 
     let updates = Value::Object(updates);
     match db.write(|tx| {
+        let mut updates = updates.clone();
+        if let Some(psd) = updates
+            .get_mut("providerSpecificData")
+            .and_then(Value::as_object_mut)
+        {
+            let stored =
+                router_db::repos::connections::get_provider_connection_by_id(tx, connection_id)?;
+            restore_proxy_fields(psd, stored.as_ref());
+        }
         router_db::repos::connections::update_provider_connection(tx, connection_id, &updates)
     }) {
         Ok(result) => result.is_some(),
@@ -609,7 +694,6 @@ pub fn update_provider_credentials(db: &Db, connection_id: &str, new_credentials
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn credentials_with_token(token: &str) -> Credentials {

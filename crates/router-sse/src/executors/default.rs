@@ -1,14 +1,10 @@
 //! The generic executor every provider without a special one uses.
 //!
-//! Three things here are registry-driven rather than hardcoded:
+//! Two things here are registry-driven rather than hardcoded:
 //!
 //! * the auth descriptor per provider (`transport.auth`), with the
 //!   `openai-compatible-*` / `anthropic-compatible-*` shapes as the fallback;
-//! * the header hooks named by `auth.hooks`;
-//! * the OAuth refresh grants from `oauth.refresh`.
-//!
-//! The refresh dispatch is deliberately narrow: a provider is only refreshed
-//! when it appears in *both* the grant table and the refresher list.
+//! * the header hooks named by `auth.hooks`.
 
 use async_trait::async_trait;
 use reqwest::header::HeaderMap;
@@ -17,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::credentials::Credentials;
 use crate::executors::executor::{ExecError, Executor, ExecutorLog, insert_header};
 use crate::executors::http::{ProxyOptions, prepare_send};
-use crate::executors::identity::{kilocode_org_header, oauth_client_id};
+use crate::executors::identity::kilocode_org_header;
 use crate::executors::oauth::RefreshedCredentials;
 use crate::providers::model::Transport;
 use crate::providers::registry::registry;
@@ -26,6 +22,7 @@ use crate::providers::shared::{
     select_anthropic_beta,
 };
 use crate::providers::ui::{is_anthropic_compatible_provider, is_openai_compatible_provider};
+use crate::services::token_refresh::refresh_token_by_provider;
 use crate::translator::concerns::param_support::strip_unsupported_params;
 use crate::utils::reasoning_injector::inject_reasoning_content;
 
@@ -644,18 +641,16 @@ impl Executor for DefaultExecutor {
         log: Option<&dyn ExecutorLog>,
         proxy_options: &ProxyOptions,
     ) -> Option<RefreshedCredentials> {
-        let refresh_token = credentials.refresh_token.clone()?;
-        let result =
-            refresh_for_provider(&self.provider, credentials, &refresh_token, proxy_options).await;
-        match result {
-            Some(refreshed) => {
-                if let Some(log) = log {
-                    log.info("TOKEN", &format!("{} refreshed", self.provider));
-                }
-                Some(refreshed)
-            }
-            None => None,
+        // The shared refresher, because its lock keeps two requests from spending
+        // the same single-use refresh token.
+        let refreshed =
+            refresh_token_by_provider(&self.provider, credentials, proxy_options).await?;
+        if let Some(log) = log
+            && refreshed.error.is_none()
+        {
+            log.info("TOKEN", &format!("{} refreshed", self.provider));
         }
+        Some(refreshed)
     }
 }
 
@@ -690,116 +685,7 @@ fn force_nonempty_content(config: &Transport, model: &str, body: &mut Value) {
     kwargs["force_nonempty_content"] = json!(true);
 }
 
-// ─── refresh ─────────────────────────────────────────────────────────────
-
-/// One refresh grant, from `oauth.refresh` plus the token URL and client id.
-struct RefreshGrant {
-    encoding: String,
-    url: String,
-    scope: Option<String>,
-    client_id: Option<String>,
-}
-
-/// The refresh grant for a provider, if its `oauth` block declares `refresh`.
-fn refresh_grant(provider: &str) -> Option<RefreshGrant> {
-    let oauth = registry().oauth(provider)?;
-    let refresh = oauth.get("refresh")?;
-    Some(RefreshGrant {
-        encoding: refresh
-            .get("encoding")
-            .and_then(Value::as_str)
-            .unwrap_or("form")
-            .to_string(),
-        url: oauth
-            .get("tokenUrl")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        scope: refresh
-            .get("scope")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        client_id: oauth
-            .get("clientId")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-    })
-}
-
-/// Dispatch a refresh to the provider's refresher. A provider with no
-/// refresher is not refreshed at all — see the module note on the
-/// grant/refresher intersection.
-async fn refresh_for_provider(
-    provider: &str,
-    credentials: &Credentials,
-    refresh_token: &str,
-    proxy_options: &ProxyOptions,
-) -> Option<RefreshedCredentials> {
-    match provider {
-        "codex" => refresh_from_grant(provider, credentials, refresh_token, proxy_options).await,
-        // Nous rotates both the OAuth pair and a short-lived agent key, so it
-        // needs the same refresher the scheduler uses rather than the generic
-        // grant.
-        "nous" => {
-            crate::services::token_refresh::refresh_token_by_provider(
-                provider,
-                credentials,
-                proxy_options,
-            )
-            .await
-        }
-        // Kilocode uses the device-code flow and has no refresh token support.
-        _ => None,
-    }
-}
-
-/// The generic `{grant_type, refresh_token, client_id[, scope]}` refresh
-/// request, form- or JSON-encoded.
-async fn refresh_from_grant(
-    provider: &str,
-    _credentials: &Credentials,
-    refresh_token: &str,
-    proxy_options: &ProxyOptions,
-) -> Option<RefreshedCredentials> {
-    let grant = refresh_grant(provider)?;
-    let client_id = grant.client_id.or_else(|| oauth_client_id(provider))?;
-    let mut params = vec![
-        ("grant_type".to_string(), "refresh_token".to_string()),
-        ("refresh_token".to_string(), refresh_token.to_string()),
-        ("client_id".to_string(), client_id),
-    ];
-    if let Some(scope) = &grant.scope {
-        params.push(("scope".to_string(), scope.clone()));
-    }
-
-    let tokens = if grant.encoding == "json" {
-        let object: Map<String, Value> = params
-            .iter()
-            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-            .collect();
-        post_json(&grant.url, &Value::Object(object), proxy_options).await?
-    } else {
-        post_form(&grant.url, &params, &[], proxy_options).await?
-    };
-    Some(tokens_to_credentials(&tokens, Some(refresh_token)))
-}
-
-/// The `{accessToken, refreshToken, expiresIn}` shape the refreshers return.
-fn tokens_to_credentials(tokens: &Value, fallback_refresh: Option<&str>) -> RefreshedCredentials {
-    RefreshedCredentials {
-        access_token: tokens
-            .get("access_token")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        refresh_token: tokens
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| fallback_refresh.map(str::to_string)),
-        expires_in: tokens.get("expires_in").and_then(Value::as_i64),
-        ..Default::default()
-    }
-}
+// ─── OAuth requests ──────────────────────────────────────────────────────
 
 async fn oauth_response(request: reqwest::RequestBuilder) -> Option<Value> {
     let response = request
@@ -813,10 +699,6 @@ async fn oauth_response(request: reqwest::RequestBuilder) -> Option<Value> {
     super::http::metadata_json(response).await.ok()
 }
 
-async fn post_json(url: &str, body: &Value, proxy_options: &ProxyOptions) -> Option<Value> {
-    post_json_with_headers(url, body, &[], proxy_options).await
-}
-
 pub async fn post_json_with_headers(
     url: &str,
     body: &Value,
@@ -824,15 +706,10 @@ pub async fn post_json_with_headers(
     proxy_options: &ProxyOptions,
 ) -> Option<Value> {
     let target = prepare_send(url, proxy_options).await.ok()?;
-    let mut request = target
-        .client
-        .post(&target.url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
+    let request = target
+        .request(reqwest::Method::POST)
+        .headers(oauth_headers("application/json", extra)?)
         .json(body);
-    for (k, v) in extra {
-        request = request.header(*k, v.as_str());
-    }
     oauth_response(request).await
 }
 
@@ -843,16 +720,23 @@ pub async fn post_form(
     proxy_options: &ProxyOptions,
 ) -> Option<Value> {
     let target = prepare_send(url, proxy_options).await.ok()?;
-    let mut request = target
-        .client
-        .post(&target.url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Accept", "application/json")
+    let request = target
+        .request(reqwest::Method::POST)
+        .headers(oauth_headers("application/x-www-form-urlencoded", extra)?)
         .form(params);
-    for (k, v) in extra {
-        request = request.header(*k, v.as_str());
-    }
     oauth_response(request).await
+}
+
+/// The standard headers with `extra` on top. An override replaces the default:
+/// two `Content-Type` lines on one request are invalid.
+fn oauth_headers(content_type: &str, extra: &[(&str, String)]) -> Option<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    insert_header(&mut headers, "content-type", content_type).ok()?;
+    insert_header(&mut headers, "accept", "application/json").ok()?;
+    for (name, value) in extra {
+        insert_header(&mut headers, name, value).ok()?;
+    }
+    Some(headers)
 }
 
 #[cfg(test)]
@@ -1172,17 +1056,5 @@ mod tests {
             &nous_credentials("https://inference-api.nousresearch.com/v1"),
         );
         assert!(out.get("tags").is_none());
-    }
-
-    #[test]
-    fn refresh_grants_are_derived_from_the_oauth_block() {
-        let codex = refresh_grant("codex").unwrap();
-        assert_eq!(codex.encoding, "form");
-        assert_eq!(
-            codex.scope.as_deref(),
-            Some("openid profile email offline_access")
-        );
-        // A provider with no `oauth` block has no grant.
-        assert!(refresh_grant("deepseek").is_none());
     }
 }

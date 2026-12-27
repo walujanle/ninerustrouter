@@ -41,8 +41,8 @@ pub async fn init() -> Response {
 /// so this route never blocks on the network and stays on the public allow-list.
 ///
 /// `hasUpdate` and `updateAvailable` are the same signal here — the release tag
-/// versus the running version — because the assets are zips and a re-cut
-/// release is not byte-comparable. `releaseUrl` is where the user gets it.
+/// versus the running version — because the assets are archives and a
+/// re-cut release is not byte-comparable. `releaseUrl` is where the user gets it.
 pub async fn version(State(state): State<AppState>) -> Response {
     crate::services::update_check::refresh_if_stale(state);
     Json(version_payload()).into_response()

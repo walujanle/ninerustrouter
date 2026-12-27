@@ -487,11 +487,33 @@ fn build_client(
     client_for(key)
 }
 
+/// A client for the gateway's own requests to `url`: validation probes, relay
+/// deployment, catalog and update checks. It follows the outbound proxy setting,
+/// which `tls_builder()` alone does not.
+pub fn outbound_client(url: &str, timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = tls_builder().timeout(timeout);
+    if let (Some(proxy), _) = resolve_proxy_url(url, &ProxyOptions::default()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    builder.build()
+}
+
 /// The client and URL a send should use. The relay rewrites both.
 pub struct SendTarget {
     pub client: reqwest::Client,
     pub url: String,
     pub extra_headers: Vec<(String, String)>,
+}
+
+impl SendTarget {
+    /// A request to the target with the headers its relay needs. A relay answers
+    /// 400 to a request without them.
+    pub fn request(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
+        self.extra_headers.iter().fold(
+            self.client.request(method, &self.url),
+            |request, (name, value)| request.header(name, value),
+        )
+    }
 }
 
 /// Target resolution: relay, then proxy, then direct.
@@ -539,7 +561,12 @@ pub(crate) async fn prepare_send_inner(
             extra_headers: vec![
                 (
                     "x-relay-target".into(),
-                    format!("{}://{}", parsed.scheme(), parsed.host_str().unwrap_or("")),
+                    format!(
+                        "{}://{}{}",
+                        parsed.scheme(),
+                        parsed.host_str().unwrap_or(""),
+                        parsed.port().map(|p| format!(":{p}")).unwrap_or_default()
+                    ),
                 ),
                 (
                     "x-relay-path".into(),
@@ -800,6 +827,25 @@ mod tests {
             "https://api2.cursor.sh.attacker.example/agent"
         ));
         assert!(!should_bypass_mitm_dns("https://notapi2.cursor.sh/agent"));
+    }
+
+    #[tokio::test]
+    async fn a_relay_target_keeps_a_custom_port() {
+        let options = ProxyOptions {
+            vercel_relay_url: Some("https://relay.example".into()),
+            ..Default::default()
+        };
+        for (url, target) in [
+            (
+                "https://api.example:8443/v1?a=b",
+                "https://api.example:8443",
+            ),
+            ("https://api.example:443/v1", "https://api.example"),
+        ] {
+            let send = prepare_send(url, &options).await.unwrap();
+            let request = send.request(reqwest::Method::GET).build().unwrap();
+            assert_eq!(request.headers()["x-relay-target"], target);
+        }
     }
 
     /// The console log names where a proxy came from; the connection proxy

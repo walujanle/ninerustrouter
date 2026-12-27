@@ -138,6 +138,7 @@ reimplements one of them has to keep its semantics.
 | Token-refresh dedup futures | `services/single_flight.rs` | No |
 | CLI-token cache | `state.rs` (`AppState::cli_token`, a `OnceLock`) | No |
 | Update-check cache | `services/update_check.rs` | No |
+| Spending of keys with a limit | `state.rs` (`AppState::key_usage`) | No — the first request after a restart sums the history again |
 | Config snapshot | `router-db/src/config_cache.rs` (one `Arc<ConfigSnapshot>` per connection pool, invalidated on local edits and expired after 2 s) | No — rebuilt from SQLite on the next read |
 
 Only the load-bearing row needs its semantics carried forward. The rest are explicitly
@@ -178,7 +179,11 @@ restart" true. A read failure must not stop the server: the proxy stays off and 
 write applies it.
 
 This is a cross-cutting concern touching every upstream call. Any new outbound client must resolve
-its proxy through the same path.
+its proxy through the same path. Provider requests use `prepare_send`. The gateway's own requests
+(key and node checks, relay deployment, the model catalog and the update check) use
+`outbound_client`. A client built from `tls_builder()` alone ignores the setting. That is right only
+for loopback pings, for image downloads pinned to a checked address, and for the proxy and relay
+tests, which dial their target directly.
 
 TLS trust is the other cross-cutting concern, and `http::tls_builder()` is its choke point. On
 desktop it is `reqwest::Client::builder()` verbatim: the OS trust store, no behavioural change. On
@@ -238,8 +243,9 @@ The check polls the GitHub Releases of `walujanle/ninerustrouter` (`GET /release
 compares the newest release tag to `APP_VERSION`. That is the only signal: the assets are archives, so the
 running executable is never byte-comparable to a download and there is no second one to compute.
 
-`GET /api/version` reads the in-memory cache and never blocks on the network; it also kicks a
-background refresh when the cache is older than six hours. The scheduler (`configure`, called from
+`GET /api/version` reads the in-memory cache and never blocks on the network. While `autoUpdateCheck`
+is on it also starts a background refresh when the cache is older than six hours. The route is
+public, so with the setting off it makes no request. The scheduler (`configure`, called from
 `start_all`) runs one check 60 s after boot and then daily, gated by the `autoUpdateCheck` setting
 (default on), start/stop via an `AtomicBool` exactly like `configure_quota_auto_ping`. Failures keep
 the last cache and only log, so a rate limit or an offline machine never clears a known-good status.
@@ -398,6 +404,11 @@ out for it. Direct provider 5xx handling is unchanged.
   `quotaAutoDisabled: true` with `quotaAutoDisabledAt`.
 - When usage is available again, only a connection carrying that marker is re-enabled and the
   marker cleared. A user-disabled connection has no marker, so the tracker never re-enables it.
+  Switching an account off in the dashboard also clears the marker.
+- Each tick reads active connections and the ones the tracker disabled. Pings go to active
+  connections only.
+- `quota_tracker::track` reads the row again inside its write transaction. The copy the tick started
+  with can be older than a token refresh.
 - A connection with no quota reading is never disabled — "no data" is not "exhausted".
 
 The tracker runs on the same usage read as the quota auto-ping scheduler, so it only acts while that
@@ -412,8 +423,9 @@ The scheduler does not keep the full response in memory.
 
 ## Dashboard requests
 
-The guard borrows request headers and reads the query key only if no supported key
-header is present. Session verification can authorize a dashboard request without
+`guard::extract_api_key` reads the client key for the guard and for every `/v1` handler, so key
+limits and model restrictions apply to the key that was let in. It reads the query key only if no
+supported key header is present, and the first `key` wins. Session verification can authorize a dashboard request without
 reading login settings. When settings or key validation require SQLite, the guard
 uses the blocking pool. A failed lookup cannot authorize a request.
 

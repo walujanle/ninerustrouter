@@ -192,7 +192,11 @@ pub fn migrate_on_boot(
 
     run_versioned_migrations(conn)?;
     sync_schema_from_tables(conn)?;
-    stamp_backup_schema_version(conn)?;
+    // A newer 9router may have stamped a higher version. Lowering it would make
+    // that install take a backup every time the file moves back.
+    if stored < SCHEMA_VERSION {
+        stamp_backup_schema_version(conn)?;
+    }
     Ok(())
 }
 
@@ -373,5 +377,11 @@ mod tests {
         migrate_on_boot(&conn, &paths, "0.2.0").unwrap();
         assert_eq!(std::fs::read_dir(&paths.backups_dir).unwrap().count(), 1);
         assert!(!schema_change_pending(&conn).unwrap());
+
+        // A newer 9router stamped a higher version. It must survive a boot here.
+        let newer = SCHEMA_VERSION + 1;
+        set_meta(&conn, "backupSchemaVersion", &newer.to_string()).unwrap();
+        migrate_on_boot(&conn, &paths, "0.2.0").unwrap();
+        assert_eq!(stored_backup_schema_version(&conn).unwrap(), newer);
     }
 }

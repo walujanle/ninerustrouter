@@ -34,7 +34,6 @@ use crate::credentials::Credentials;
 use crate::executors::executor::{ByteStream, ExecError, ExecuteRequest, ExecutorLog};
 use crate::executors::get_executor;
 use crate::executors::http::ProxyOptions;
-use crate::executors::oauth::merge_refreshed_credentials;
 use crate::handlers::chat_core::non_streaming::{
     handle_non_streaming_response, upstream_response_headers,
 };
@@ -53,7 +52,7 @@ use crate::runtime_config::{TOKEN_SAVER_HEADER, http_status};
 use crate::services::thinking_replay::{
     self, Adapter, ReasoningScope, ScopeInput, clean_chat_message, isolate_thinking_blocks,
 };
-use crate::services::token_refresh::{apply_refresh_patch, refresh_with_retry};
+use crate::services::token_refresh::refresh_rejected;
 use crate::session_manager::{SessionIdentityInput, resolve_session_id};
 use crate::thinking::{apply_thinking, extract_thinking, strip_thinking_suffix};
 use crate::translator::concerns::modality::strip_unsupported_modalities;
@@ -814,65 +813,47 @@ pub async fn handle_chat_core(request: ChatCoreRequest<'_>) -> ChatResult {
         && (provider_response.status == http_status::UNAUTHORIZED
             || provider_response.status == http_status::FORBIDDEN)
     {
-        let refreshed = refresh_with_retry(credentials, 3, |creds: &Credentials| {
-            let creds = creds.clone();
-            let executor = Arc::clone(&executor);
-            let proxy_options = proxy_options.clone();
-            async move {
-                executor
-                    .refresh_credentials(&creds, exec_log_line(), &proxy_options)
-                    .await
-            }
-        })
+        let save = on_credentials_refreshed.clone();
+        let refreshed = refresh_rejected(
+            provider,
+            Arc::clone(&executor),
+            credentials,
+            &proxy_options,
+            move |patch| {
+                if let Some(save) = save {
+                    save(patch);
+                }
+            },
+        )
         .await;
 
-        match refreshed {
-            Some(new_credentials)
-                if new_credentials.access_token.is_some()
-                    || new_credentials.copilot_token.is_some() =>
-            {
-                if let Some(log) = &log {
-                    log.line(req_tag, &format!("TOKEN REFRESHED · {provider}/{model}"));
-                }
-                let patch = merge_refreshed_credentials(
-                    provider,
+        if refreshed {
+            if let Some(log) = &log {
+                log.line(req_tag, &format!("TOKEN REFRESHED · {provider}/{model}"));
+            }
+            if let Ok(retry) = executor
+                .execute(ExecuteRequest {
+                    model,
+                    body: Cow::Borrowed(&translated_body),
+                    stream,
                     credentials,
-                    &new_credentials,
-                    router_db::time::now_ms(),
-                );
-                if let Some(patch) = &patch {
-                    apply_refresh_patch(credentials, patch);
-                }
-                if let Some(callback) = &on_credentials_refreshed {
-                    callback(patch.unwrap_or_else(|| json!({})));
-                }
-                if let Ok(retry) = executor
-                    .execute(ExecuteRequest {
-                        model,
-                        body: Cow::Borrowed(&translated_body),
-                        stream,
-                        credentials,
-                        cancel: cancel.clone(),
-                        log: exec_log_line(),
-                        proxy_options: proxy_options.clone(),
-                        provider_session_id: Some(session_seed.as_str()),
-                        client_tool,
-                        reasoning: Some(&reasoning),
-                    })
-                    .await
-                    && retry.status < 400
-                {
-                    provider_response = retry;
-                }
+                    cancel: cancel.clone(),
+                    log: exec_log_line(),
+                    proxy_options: proxy_options.clone(),
+                    provider_session_id: Some(session_seed.as_str()),
+                    client_tool,
+                    reasoning: Some(&reasoning),
+                })
+                .await
+                && retry.status < 400
+            {
+                provider_response = retry;
             }
-            Some(_) | None => {
-                if let Some(log) = &log {
-                    log.error_line(
-                        req_tag,
-                        &format!("TOKEN REFRESH FAILED · {provider}/{model}"),
-                    );
-                }
-            }
+        } else if let Some(log) = &log {
+            log.error_line(
+                req_tag,
+                &format!("TOKEN REFRESH FAILED · {provider}/{model}"),
+            );
         }
     }
 

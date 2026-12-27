@@ -20,7 +20,7 @@
 use std::collections::HashSet;
 
 use axum::Json;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use router_db::repos::api_keys::KeyRecord;
 use router_db::repos::key_limits;
@@ -65,33 +65,6 @@ pub enum Target<'a> {
     Provider,
 }
 
-/// The client key, read from the same four places the dashboard guard reads:
-/// `Bearer`, `x-api-key`, `x-goog-api-key`, `?key=`.
-///
-/// Handlers' own two-source extraction is not enough here: a restricted key sent
-/// as `x-goog-api-key` would look like "no key" and be treated as unrestricted.
-pub fn extract_client_api_key(headers: &HeaderMap, query_key: Option<&str>) -> Option<String> {
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-    };
-    if let Some(auth) = header("authorization")
-        && let Some(rest) = auth.strip_prefix("Bearer ")
-        && !rest.is_empty()
-    {
-        return Some(rest.to_string());
-    }
-    if let Some(value) = header("x-api-key").filter(|s| !s.is_empty()) {
-        return Some(value);
-    }
-    if let Some(value) = header("x-goog-api-key").filter(|s| !s.is_empty()) {
-        return Some(value);
-    }
-    query_key.filter(|s| !s.is_empty()).map(str::to_string)
-}
-
 /// The access record of the request's key. No key and an unknown key read as
 /// unrestricted: authentication happens elsewhere, this only decides what an
 /// identified key may call.
@@ -101,13 +74,14 @@ pub async fn load(state: &AppState, api_key: Option<&str>) -> Result<KeyAccess, 
         return Ok(KeyAccess::default());
     };
     let now = Timestamp::now();
+    let totals = state.key_usage.clone();
     let loaded = state
         .read(move |conn| {
             let Some(record) = router_db::repos::api_keys::get_key_record(conn, &key)? else {
                 return Ok(None);
             };
             let used = match record.limit {
-                Some(limit) => key_limits::period_usage(conn, &key, limit, now)?,
+                Some(limit) => totals.period_usage(conn, &key, limit, now)?,
                 None => 0.0,
             };
             Ok(Some((record, used)))
@@ -307,41 +281,6 @@ impl KeyAccess {
 mod tests {
     use super::*;
     use router_db::repos::key_limits::KeyLimit;
-
-    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
-        let mut map = HeaderMap::new();
-        for (name, value) in pairs {
-            map.insert(*name, HeaderValue::from_str(value).unwrap());
-        }
-        map
-    }
-
-    #[test]
-    fn key_extraction_follows_the_guard_order() {
-        assert_eq!(
-            extract_client_api_key(&headers(&[("authorization", "Bearer a")]), Some("q"))
-                .as_deref(),
-            Some("a")
-        );
-        assert_eq!(
-            extract_client_api_key(&headers(&[("x-api-key", "b")]), Some("q")).as_deref(),
-            Some("b")
-        );
-        assert_eq!(
-            extract_client_api_key(&headers(&[("x-goog-api-key", "c")]), Some("q")).as_deref(),
-            Some("c")
-        );
-        assert_eq!(
-            extract_client_api_key(&HeaderMap::new(), Some("q")).as_deref(),
-            Some("q")
-        );
-        assert_eq!(extract_client_api_key(&HeaderMap::new(), None), None);
-        // A non-Bearer authorization header does not count.
-        assert_eq!(
-            extract_client_api_key(&headers(&[("authorization", "Basic x")]), None),
-            None
-        );
-    }
 
     fn access(combos: &[&str], models: &[&str], providers: &[&str]) -> KeyAccess {
         let lower = |list: &[&str]| list.iter().map(|s| s.to_lowercase()).collect();

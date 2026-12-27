@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::error::DbResult;
 use crate::json_col::is_falsy;
+use crate::repos::connections;
 
 /// Marker written when the tracker disables a connection. Read back on the
 /// next pass so the tracker can tell its own disables from the user's.
@@ -149,15 +150,25 @@ pub fn was_auto_disabled(connection: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Persist a connection the tracker changed. `upsert` needs the whole row; the
-/// connection value already carries every fixed column, so it is written back
-/// verbatim with only `updatedAt` refreshed.
-pub fn persist(conn: &rusqlite::Connection, connection: &Value, now_iso: &str) -> DbResult<()> {
-    let mut updated = connection.clone();
-    if let Some(obj) = updated.as_object_mut() {
-        obj.insert("updatedAt".into(), json!(now_iso));
+/// Apply the tracker to the stored account. Must run inside a transaction.
+///
+/// It reads the row again instead of taking the caller's copy. That copy is as
+/// old as the quota request, and writing it back could undo a token refresh.
+pub fn track(
+    conn: &rusqlite::Connection,
+    id: &str,
+    quotas: &Value,
+    now_iso: &str,
+) -> DbResult<QuotaAction> {
+    let Some(mut row) = connections::get_provider_connection_by_id(conn, id)? else {
+        return Ok(QuotaAction::NoChange);
+    };
+    let action = apply_to_connection(&mut row, Some(quotas), now_iso);
+    if action != QuotaAction::NoChange {
+        row["updatedAt"] = json!(now_iso);
+        connections::upsert(conn, &row)?;
     }
-    crate::repos::connections::upsert(conn, &updated)
+    Ok(action)
 }
 
 #[cfg(test)]
@@ -275,6 +286,35 @@ mod tests {
             QuotaAction::NoChange
         );
         assert_eq!(conn["isActive"], json!(false));
+    }
+
+    #[test]
+    fn track_changes_the_stored_row_and_keeps_newer_tokens() {
+        let db = crate::Db::open(":memory:", 1).unwrap();
+        db.with_conn(crate::migrations::ensure_schema).unwrap();
+        let account = json!({"id": "c1", "provider": "codex", "authType": "oauth", "isActive": true, "refreshToken": "new"});
+        db.write(|tx| connections::upsert(tx, &account)).unwrap();
+        let track = |quotas: Value| {
+            db.write(|tx| track(tx, "c1", &quotas, "2026-12-27T00:00:00.000Z"))
+                .unwrap()
+        };
+        let stored = || {
+            db.with_conn(|conn| connections::get_provider_connection_by_id(conn, "c1"))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            track(json!({"weekly": {"remaining": 0}})),
+            QuotaAction::Disable
+        );
+        assert_eq!(stored()["isActive"], json!(false));
+        assert_eq!(
+            track(json!({"weekly": {"remaining": 9}})),
+            QuotaAction::Enable
+        );
+        assert_eq!(stored()["isActive"], json!(true));
+        assert_eq!(stored()["refreshToken"], json!("new"));
+        assert!(!was_auto_disabled(&stored()));
     }
 
     #[test]

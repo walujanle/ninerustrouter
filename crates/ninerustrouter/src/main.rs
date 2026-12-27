@@ -252,13 +252,15 @@ async fn serve_once(addr: SocketAddr) -> anyhow::Result<()> {
 
     // Startup: drop null optional fields and empty `providerSpecificData` left
     // behind by older rows. Best-effort, like the proxy read above.
-    if let Err(error) = db.with_conn(router_db::repos::connections::cleanup_provider_connections) {
+    if let Err(error) =
+        db.write(|tx| router_db::repos::connections::cleanup_provider_connections(tx))
+    {
         tracing::warn!("[startup] connection cleanup failed (continuing): {error}");
     }
 
     let state = AppState::new(db, paths)?;
 
-    // The three schedulers, started once the DB is ready and before the
+    // The schedulers, started once the DB is ready and before the
     // listener binds (`docs/RUNTIME.md`, startup order).
     router_server::services::schedulers::start_all(state.clone()).await;
 

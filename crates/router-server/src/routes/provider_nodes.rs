@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use router_sse::executors::http::tls_builder;
+use router_sse::executors::http::outbound_client;
 use router_sse::modalities::ssrf;
 use router_sse::providers::ui::{
     ANTHROPIC_COMPATIBLE_PREFIX, CUSTOM_EMBEDDING_PREFIX, OPENAI_COMPATIBLE_PREFIX,
@@ -302,8 +302,8 @@ pub(crate) fn chat_error_message(status: u16) -> String {
 }
 
 /// A 10-second probe client.
-pub(crate) fn probe_client() -> Option<reqwest::Client> {
-    tls_builder().timeout(Duration::from_secs(10)).build().ok()
+pub(crate) fn probe_client(url: &str) -> Option<reqwest::Client> {
+    outbound_client(url, Duration::from_secs(10)).ok()
 }
 
 /// `POST /api/provider-nodes/validate`.
@@ -339,7 +339,7 @@ pub async fn validate(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    let Some(client) = probe_client() else {
+    let Some(client) = probe_client(base_url) else {
         return ApiError::internal("Validation failed").into_response();
     };
 

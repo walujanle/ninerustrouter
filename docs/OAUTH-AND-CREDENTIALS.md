@@ -54,11 +54,9 @@ the flow. A new provider needs both a `providerOauth` entry and a match arm.
 succeeds it mints an agent key (`mint_nous_agent_key`) and stores both. The mint
 is best-effort: the login itself succeeded, so a failed mint falls back to the
 access token rather than failing the flow. Because Nous rotates the OAuth pair
-*and* the short-lived agent key, its refresh goes through
-`refresh_token_by_provider` — the scheduler's refresher — and not the generic
-`grant_type` path the other providers use. That `match` on `provider` in
-`default.rs` is the reason a new dual-credential provider is not just a registry
-entry.
+*and* the short-lived agent key, it has its own arm in `refresh_token_by_provider`.
+That `match` on `provider` is the reason a new dual-credential provider is not just
+a registry entry.
 
 ## Credential storage
 
@@ -76,6 +74,12 @@ compatibility.
 - `conn_to_row` strips those columns back out and stringifies the rest into
   `data`. `isActive` is `false ? 0 : 1` — anything not literal `false` is 1.
 
+`update_provider_connection` reads a row and writes the whole row back. Call it inside
+`Db::write`, or a concurrent token refresh can be overwritten with the old token.
+
+A request's `providerSpecificData` also carries the proxy its pool resolved to.
+`restore_proxy_fields` takes those fields out before a refresh is stored.
+
 Everything outside the fixed columns is a free-form map, not fixed fields:
 cooldown state is stored as dynamic `modelLock_<model>` keys, and model names
 contain `/` and `:`.
@@ -89,6 +93,16 @@ contain `/` and `:`.
   `provider:oldToken`. Two concurrent requests with the same token must share one
   in-flight future, or both hit the provider and one invalidates the other's
   rotated token.
+- **One refresher per provider.** `refresh_token_by_provider` serves the scheduler, the
+  check before a request and the retry after a 401 or 403. A second path without
+  `dedup_refresh` lets two requests spend the same token.
+- **The refresh outlives the request.** `refresh_and_save` (before a request) and
+  `refresh_rejected` (after a 401 or 403) refresh and store in their own task. The
+  provider has spent the old token by the time it answers, so a client that hangs up must
+  not cancel the write. Use these two instead of calling `check_and_refresh_token` and
+  storing the patch separately.
+- A refresh through a relay pool needs the relay's headers. Build the request with
+  `SendTarget::request`, which adds them.
 - A second lock, keyed by connection rather than token, stops two requests for one
   account from refreshing even when they arrive with different tokens.
 - **Rotating single-use refresh tokens.** `codex` issues a new refresh token on
@@ -172,7 +186,7 @@ breaks, the popup closes with no error.
 `AllRateLimited` or `None`. The loop in `crates/router-sse/src/handlers/chat.rs`:
 
 1. Get credentials for the next candidate, excluding already-failed connection ids.
-2. `check_and_refresh_token`.
+2. `refresh_and_save`.
 3. Call the chat core.
 4. On failure: `mark_account_unavailable(...).should_fallback` decides.
 5. On fallback: add the connection id to the exclusion set, record the error, loop.

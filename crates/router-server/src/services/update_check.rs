@@ -1,7 +1,7 @@
 //! Update checking against the GitHub Releases of `walujanle/ninerustrouter`.
 //!
 //! One signal: the newest release tag compared to the running version. The
-//! assets are zips, so the running executable can never be byte-compared to a
+//! assets are archives, so the running executable can never be byte-compared to a
 //! download and there is no second signal to compute.
 //!
 //! `GET /api/version` reads the cache and never blocks on the network; the
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use router_sse::executors::http::tls_builder;
+use router_sse::executors::http::outbound_client;
 
 use crate::state::{APP_VERSION, AppState};
 
@@ -53,7 +53,13 @@ pub fn cached() -> Option<UpdateStatus> {
 /// The attempt timestamp is claimed here, before the spawn, so a burst of
 /// concurrent `/api/version` requests fires one check rather than one per
 /// request: the second caller reads the timestamp this call just stored.
+///
+/// With `autoUpdateCheck` off this does nothing. The route is public, so a
+/// visitor must not be able to start a check the user turned off.
 pub fn refresh_if_stale(state: AppState) {
+    if !RUNNING.load(Ordering::SeqCst) {
+        return;
+    }
     let now = router_db::time::now_ms();
     let last = LAST_ATTEMPT_MS.load(Ordering::SeqCst);
     if last != 0 && now - last < STALE_AFTER_MS {
@@ -122,13 +128,11 @@ async fn check_once(_state: &AppState) {
 }
 
 async fn fetch_latest() -> Result<UpdateStatus, String> {
-    let client = tls_builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client =
+        outbound_client(RELEASES_URL, Duration::from_secs(30)).map_err(|e| e.to_string())?;
     let response = client
         .get(RELEASES_URL)
+        .header("user-agent", USER_AGENT)
         .header("accept", "application/vnd.github+json")
         .send()
         .await

@@ -8,6 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
+use router_db::repos::key_limits::UsageTotals;
 use router_db::{Db, Paths};
 use router_sse::services::provider_models::ProviderModelSync;
 use serde_json::Value;
@@ -28,6 +29,8 @@ pub struct AppState {
     pub session: Arc<Session>,
     pub limiter: Arc<Limiter>,
     pub provider_models: Arc<ProviderModelSync>,
+    /// What each limited key has spent, so a request does not sum its history.
+    pub key_usage: Arc<UsageTotals>,
     /// `getCliToken()`'s module-level cache. `std::sync::OnceLock` rather than
     /// `tokio`'s, because the guard reads it from a sync context.
     cli_token: Arc<OnceLock<String>>,
@@ -43,6 +46,7 @@ impl AppState {
             paths: Arc::new(paths),
             session: Arc::new(session),
             limiter: Arc::new(Limiter::new()),
+            key_usage: Arc::default(),
             cli_token: Arc::new(OnceLock::new()),
         })
     }

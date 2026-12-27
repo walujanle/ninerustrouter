@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use router_sse::executors::http::tls_builder;
+use router_sse::executors::http::{outbound_client, tls_builder};
 use router_sse::services::proxy_test::test_proxy_url;
 
 use crate::error::{ApiError, JsonBody};
@@ -588,7 +588,7 @@ pub async fn vercel_deploy(State(state): State<AppState>, JsonBody(payload): Jso
         .map(str::to_string)
         .unwrap_or_else(default_project_name);
 
-    let Ok(client) = tls_builder().timeout(Duration::from_secs(150)).build() else {
+    let Ok(client) = outbound_client(VERCEL_API, Duration::from_secs(150)) else {
         return ApiError::internal("Deploy failed").into_response();
     };
 
@@ -702,7 +702,7 @@ pub async fn cloudflare_deploy(
         .map(str::to_string)
         .unwrap_or_else(default_project_name);
 
-    let Ok(client) = tls_builder().timeout(Duration::from_secs(60)).build() else {
+    let Ok(client) = outbound_client("https://api.cloudflare.com", Duration::from_secs(60)) else {
         return ApiError::internal("Deploy failed").into_response();
     };
     let script_url = format!(
@@ -813,7 +813,7 @@ pub async fn deno_deploy(State(state): State<AppState>, JsonBody(payload): JsonB
         .map(str::to_string)
         .unwrap_or_else(default_project_name);
 
-    let Ok(client) = tls_builder().timeout(Duration::from_secs(90)).build() else {
+    let Ok(client) = outbound_client(DENO_V2_API, Duration::from_secs(90)) else {
         return ApiError::internal("Deploy failed").into_response();
     };
 
@@ -966,7 +966,7 @@ pub async fn netlify_deploy(
             .and_then(Value::as_str),
     );
 
-    let Ok(client) = tls_builder().timeout(Duration::from_secs(150)).build() else {
+    let Ok(client) = outbound_client(NETLIFY_API, Duration::from_secs(150)) else {
         return ApiError::internal("Deploy failed").into_response();
     };
     let auth = netlify_headers(token);

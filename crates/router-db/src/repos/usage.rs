@@ -5,6 +5,7 @@
 //! dedup and the aggregate share the transaction because a partial apply would
 //! double-count a day.
 
+use indexmap::IndexMap;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 
@@ -649,49 +650,65 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
             "SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, tokens, promptTokens, completionTokens FROM usageHistory WHERE timestamp >= ? {}",
             and_key(secret),
         ))?;
-        let rows: Vec<Value> = stmt
-            .query_map(
-                rusqlite::params_from_iter(std::iter::once(cutoff.as_str()).chain(secret)),
-                |r| {
-                    let tokens: Option<String> = r.get("tokens")?;
-                    Ok(json!({
-                        "timestamp": r.get::<_, String>("timestamp")?,
-                        "provider": r.get::<_, Option<String>>("provider")?,
-                        "model": r.get::<_, Option<String>>("model")?,
-                        "connectionId": r.get::<_, Option<String>>("connectionId")?,
-                        "apiKey": r.get::<_, Option<String>>("apiKey")?,
-                        "endpoint": r.get::<_, Option<String>>("endpoint")?,
-                        "cost": r.get::<_, Option<f64>>("cost")?,
-                        "tokens": parse_json_opt(tokens.as_deref(), json!({})),
-                        "promptTokens": r.get::<_, Option<i64>>("promptTokens")?,
-                        "completionTokens": r.get::<_, Option<i64>>("completionTokens")?,
-                    }))
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-
-        for r in &rows {
-            let tokens = r.get("tokens").cloned().unwrap_or(json!({}));
+        // Rows that agree on every column the breakdowns use are added up first.
+        // A busy key has hundreds of thousands of rows but only a few groups.
+        let mut groups: IndexMap<[Option<String>; 5], HistoryGroup> = IndexMap::new();
+        let mut rows = stmt.query(rusqlite::params_from_iter(
+            std::iter::once(cutoff.as_str()).chain(secret),
+        ))?;
+        while let Some(r) = rows.next()? {
+            let tokens: Option<String> = r.get("tokens")?;
+            let tokens = parse_json_opt(tokens.as_deref(), json!({}));
             // Same `||` chain as the daily-aggregate path: a present-but-zero
             // first key falls through to the next, and the stored columns are
             // the last resort for a row whose `tokens` blob is missing a field.
-            let prompt = token_field(&tokens, &["prompt_tokens", "input_tokens"]);
-            let prompt = if prompt != 0 {
-                prompt
-            } else {
-                r.get("promptTokens").and_then(Value::as_i64).unwrap_or(0)
+            let count = |fields: &[&str], column: &str| match token_field(&tokens, fields) {
+                0 => r
+                    .get::<_, Option<i64>>(column)
+                    .map(Option::unwrap_or_default),
+                n => Ok(n),
             };
-            let completion = token_field(&tokens, &["completion_tokens", "output_tokens"]);
-            let completion = if completion != 0 {
-                completion
-            } else {
-                r.get("completionTokens")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0)
-            };
+            let prompt = count(&["prompt_tokens", "input_tokens"], "promptTokens")?;
+            let completion = count(&["completion_tokens", "output_tokens"], "completionTokens")?;
             let cached = token_field(&tokens, &["cached_tokens", "cache_read_input_tokens"]);
-            let cost = r.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
+            let cost = r.get::<_, Option<f64>>("cost")?.unwrap_or(0.0);
+            total_prompt += prompt;
+            total_completion += completion;
+            total_cached += cached;
+            total_cost += cost;
+
+            let columns = [
+                r.get("provider")?,
+                r.get("model")?,
+                r.get("connectionId")?,
+                r.get("apiKey")?,
+                r.get("endpoint")?,
+            ];
+            let group = groups.entry(columns).or_default();
+            group.requests += 1;
+            group.prompt += prompt;
+            group.completion += completion;
+            group.cached += cached;
+            group.cost += cost;
+            let timestamp: String = r.get("timestamp")?;
+            if timestamp > group.last_used {
+                group.last_used = timestamp;
+            }
+        }
+
+        for ([provider, model, connection_id, api_key, endpoint], group) in groups {
+            let r = json!({
+                "provider": provider, "model": model, "connectionId": connection_id,
+                "apiKey": api_key, "endpoint": endpoint, "timestamp": group.last_used,
+            });
+            let HistoryGroup {
+                requests,
+                prompt,
+                completion,
+                cached,
+                cost,
+                ..
+            } = group;
 
             // These stay as raw JSON so the `String()` coercions below match a
             // template literal, where a SQL NULL renders as the four characters
@@ -701,17 +718,12 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
             let timestamp = r.get("timestamp").and_then(Value::as_str).unwrap_or("");
             let display = display_provider_value(ctx.provider_node_name_map, provider);
 
-            total_prompt += prompt;
-            total_completion += completion;
-            total_cached += cached;
-            total_cost += cost;
-
             // `stats.byProvider[r.provider]` — a NULL provider keys the object
             // as the literal string "null".
             let p = by_provider
                 .entry(js_str(provider))
                 .or_insert_with(zero_counters);
-            accumulate_values(p, 1, prompt, completion, cached, cost);
+            accumulate_values(p, requests, prompt, completion, cached, cost);
 
             let model_key = if is_truthy(provider) {
                 format!("{} ({})", js_str(model), js_str(provider))
@@ -726,7 +738,7 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                     "provider": display, "lastUsed": timestamp,
                 })
             });
-            accumulate_values(m, 1, prompt, completion, cached, cost);
+            accumulate_values(m, requests, prompt, completion, cached, cost);
             touch_last_used(m, timestamp);
 
             if let Some(conn_id) = r.get("connectionId").and_then(Value::as_str) {
@@ -747,7 +759,7 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                         "lastUsed": timestamp,
                     })
                 });
-                accumulate_values(a, 1, prompt, completion, cached, cost);
+                accumulate_values(a, requests, prompt, completion, cached, cost);
                 touch_last_used(a, timestamp);
             }
 
@@ -785,7 +797,7 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                             "apiKeyKey": masked, "lastUsed": timestamp,
                         })
                     });
-                    accumulate_values(entry, 1, prompt, completion, cached, cost);
+                    accumulate_values(entry, requests, prompt, completion, cached, cost);
                     touch_last_used(entry, timestamp);
                 }
                 None => {
@@ -801,7 +813,7 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                                 "apiKeyKey": "local-no-key", "lastUsed": timestamp,
                             })
                         });
-                    accumulate_values(entry, 1, prompt, completion, cached, cost);
+                    accumulate_values(entry, requests, prompt, completion, cached, cost);
                     touch_last_used(entry, timestamp);
                 }
             }
@@ -825,7 +837,7 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
                     "provider": display, "lastUsed": timestamp,
                 })
             });
-            accumulate_values(ep, 1, prompt, completion, cached, cost);
+            accumulate_values(ep, requests, prompt, completion, cached, cost);
             touch_last_used(ep, timestamp);
         }
     }
@@ -866,6 +878,17 @@ pub fn get_usage_stats(conn: &Connection, period: &str, ctx: &StatsContext<'_>) 
         "recentRequests": recent_requests,
         "errorProvider": error_provider,
     }))
+}
+
+/// The added-up history rows of one provider, model, account, key and endpoint.
+#[derive(Default)]
+struct HistoryGroup {
+    requests: i64,
+    prompt: i64,
+    completion: i64,
+    cached: i64,
+    cost: f64,
+    last_used: String,
 }
 
 /// The extra condition that narrows a history query to one key.
@@ -993,9 +1016,10 @@ fn short_account(conn_id: &str) -> String {
 
 /// The last 100 history rows deduped to at most 20 recent requests.
 ///
-/// Public because the SSE live frame rebuilds `recentRequests` on its own: the
-/// `ORDER BY id DESC LIMIT 100` probe is index-only and cheap, where the full
-/// stats aggregation it used to piggyback on scans every history row.
+/// Public because the SSE live frame rebuilds `recentRequests` on its own: this
+/// reads 100 rows, where the full stats aggregation it used to piggyback on scans
+/// every history row. One key's rows are ordered by time, because its index can
+/// return those directly; ordering them by id would sort the key's whole history.
 pub fn recent_requests_from_history(
     conn: &Connection,
     limit: i64,
@@ -1003,8 +1027,12 @@ pub fn recent_requests_from_history(
     secret: Option<&str>,
 ) -> DbResult<Vec<Value>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT timestamp, provider, model, tokens, status FROM usageHistory {} ORDER BY id DESC LIMIT {limit}",
-        if secret.is_some() { "WHERE apiKey = ?" } else { "" },
+        "SELECT timestamp, provider, model, tokens, status FROM usageHistory {} DESC LIMIT {limit}",
+        if secret.is_some() {
+            "WHERE apiKey = ? ORDER BY timestamp DESC, id"
+        } else {
+            "ORDER BY id"
+        },
     ))?;
     let rows: Vec<Value> = stmt
         .query_map(rusqlite::params_from_iter(secret), |r| {

@@ -33,9 +33,7 @@ use router_sse::providers::registry::registry;
 use router_sse::services::auth::credentials_from_connection;
 use router_sse::services::connection_proxy::resolve_connection_proxy_config;
 use router_sse::services::stats_emitter::{self, StatsEvent};
-use router_sse::services::token_refresh::{
-    refresh_provider_credentials, update_provider_credentials,
-};
+use router_sse::services::token_refresh::refresh_and_save;
 use router_sse::services::usage::{
     consume_codex_rate_limit_reset_credit, get_codex_rate_limit_reset_credits,
     get_usage_for_provider,
@@ -488,25 +486,21 @@ async fn refresh_and_update_credentials(
         return Ok(connection);
     }
 
-    let refreshed = refresh_provider_credentials(&provider, &credentials, proxy_options).await;
-    let patch = match refreshed {
-        // `Some({error})` is the unrecoverable case, not a patch to persist.
-        Some(patch) if patch.get("error").is_none() => patch,
-        _ => {
-            // A refresh that produced nothing is only fatal without a token to
-            // fall back on.
-            let has_token = connection
-                .get("accessToken")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            if has_token {
-                return Ok(connection);
-            }
-            return Err(
-                "Failed to refresh credentials. Please re-authorize the connection.".to_string(),
-            );
+    let refreshed = refresh_and_save(&state.db, &provider, &credentials, proxy_options, true).await;
+    if refreshed.patch.is_none() {
+        // A refresh that produced nothing is only fatal without a token to fall
+        // back on.
+        let has_token = connection
+            .get("accessToken")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if has_token {
+            return Ok(connection);
         }
-    };
+        return Err(
+            "Failed to refresh credentials. Please re-authorize the connection.".to_string(),
+        );
+    }
 
     let Some(id) = connection
         .get("id")
@@ -515,9 +509,6 @@ async fn refresh_and_update_credentials(
     else {
         return Ok(connection);
     };
-    // `update_provider_credentials` normalizes the expiry pair and merges
-    // `providerSpecificData`.
-    update_provider_credentials(&state.db, &id, &patch);
     let reread = state
         .read(move |conn| router_db::repos::connections::get_provider_connection_by_id(conn, &id))
         .await;

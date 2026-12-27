@@ -241,9 +241,9 @@ async fn select_round_robin(
         "lastUsedAt": router_db::time::now_iso(),
         "consecutiveUseCount": next_count,
     });
-    if let Err(error) = db.with_conn(|conn| {
-        router_db::repos::connections::update_provider_connection(conn, &id, &patch)
-    }) {
+    if let Err(error) =
+        db.write(|tx| router_db::repos::connections::update_provider_connection(tx, &id, &patch))
+    {
         tracing::warn!("AUTH | sticky update failed for {id}: {error}");
     }
     connection
@@ -548,8 +548,8 @@ pub fn mark_account_unavailable(
     );
     let patch = Value::Object(patch);
 
-    if let Err(error) = db.with_conn(|conn| {
-        router_db::repos::connections::update_provider_connection(conn, connection_id, &patch)
+    if let Err(error) = db.write(|tx| {
+        router_db::repos::connections::update_provider_connection(tx, connection_id, &patch)
     }) {
         tracing::warn!("AUTH | lock write failed for {connection_id}: {error}");
     }
@@ -659,14 +659,10 @@ pub async fn clear_account_error(
     // Healthy requests return above. Only a real patch needs a blocking task.
     let db = db.clone();
     let id = connection_id.to_string();
+    let clear = Value::Object(clear);
     let result = tokio::task::spawn_blocking(move || {
-        db.with_conn(|conn| {
-            router_db::repos::connections::update_provider_connection(
-                conn,
-                &id,
-                &Value::Object(clear),
-            )
-            .map(|_| ())
+        db.write(|tx| {
+            router_db::repos::connections::update_provider_connection(tx, &id, &clear).map(|_| ())
         })
     })
     .await;
@@ -677,16 +673,6 @@ pub async fn clear_account_error(
         }
         Err(error) => tracing::warn!("AUTH | cleanup task failed for {connection_id}: {error}"),
     }
-}
-
-/// `extractApiKey(request)`: the `Authorization: Bearer` token, else `x-api-key`.
-pub fn extract_api_key(authorization: Option<&str>, x_api_key: Option<&str>) -> Option<String> {
-    if let Some(header) = authorization
-        && let Some(token) = header.strip_prefix("Bearer ")
-    {
-        return Some(token.to_string());
-    }
-    x_api_key.filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// `isValidApiKey(apiKey)`: an active row in `apiKeys` with a matching key.
@@ -701,21 +687,6 @@ pub fn is_valid_api_key(db: &Db, api_key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extract_api_key_prefers_the_bearer_header() {
-        assert_eq!(
-            extract_api_key(Some("Bearer abc"), Some("xyz")),
-            Some("abc".to_string())
-        );
-        assert_eq!(extract_api_key(None, Some("xyz")), Some("xyz".to_string()));
-        assert_eq!(
-            extract_api_key(Some("Basic abc"), Some("xyz")),
-            Some("xyz".to_string())
-        );
-        assert_eq!(extract_api_key(Some("Basic abc"), None), None);
-        assert_eq!(extract_api_key(None, Some("")), None);
-    }
 
     #[test]
     fn resolve_provider_id_maps_aliases_and_passes_through() {

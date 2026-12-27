@@ -17,20 +17,20 @@
 //! ones the engine sets, because two `Access-Control-Allow-Origin` headers on
 //! one response is a browser network error.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequest, Path, Query, Request, State};
+use axum::extract::{FromRequest, Path, Query, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use router_sse::credentials::Credentials;
 use router_sse::executors::http::ProxyOptions;
-use router_sse::executors::oauth::merge_refreshed_credentials;
 use router_sse::handlers::chat::{ChatRequest, handle_chat, routed_model_name};
 use router_sse::handlers::chat_core::{ChatBody, ChatResult};
 use router_sse::modalities::ssrf::assert_public_url_resolved;
@@ -52,7 +52,7 @@ use router_sse::services::model_catalog::{
     gemini_models_list, kind_slug_map, model_info_lookup,
 };
 use router_sse::services::token_refresh::{
-    apply_refresh_patch, check_and_refresh_token, refresh_with_retry, update_provider_credentials,
+    refresh_and_save, refresh_rejected, update_provider_credentials,
 };
 use router_sse::services::usage_record::record_usage;
 use router_sse::translator::concerns::primitives::js_truthy;
@@ -63,7 +63,8 @@ use router_sse::utils::gemini_bridge::{
 };
 use router_sse::utils::ollama_transform::{completion_to_ollama, transform_to_ollama};
 
-use super::key_access::{self, Target, extract_client_api_key};
+use super::key_access::{self, Target};
+use crate::auth::guard::extract_api_key;
 use crate::state::AppState;
 
 // ─── response mapping ─────────────────────────────────────────────────────
@@ -172,10 +173,10 @@ impl<S: Send + Sync> FromRequest<S> for JsonBody {
     }
 }
 
-/// The request's API key, from every place the dashboard guard accepts one. The
+/// The request's API key, read by the same function as the guard. The guard, the
 /// gate, the limit and the usage record must all see the same key.
-fn client_key(headers: &HeaderMap, params: &HashMap<String, String>) -> Option<String> {
-    extract_client_api_key(headers, params.get("key").map(String::as_str))
+fn client_key(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+    extract_api_key(headers, query).map(Cow::into_owned)
 }
 
 /// `settings.requireApiKey` gate shared by the modality handlers.
@@ -294,11 +295,11 @@ fn exact_embedding_usage(raw: Option<&Value>) -> Option<Value> {
 async fn run_chat(
     state: &AppState,
     headers: &HeaderMap,
-    params: &HashMap<String, String>,
+    query: Option<&str>,
     endpoint: &str,
     body: Value,
 ) -> Result<ChatResult, Response> {
-    let api_key = client_key(headers, params);
+    let api_key = client_key(headers, query);
     let access = key_access::load(state, api_key.as_deref()).await?;
     let requested = body.get("model").and_then(Value::as_str).unwrap_or("");
     let requested = routed_model_name(requested);
@@ -324,7 +325,7 @@ async fn run_chat(
 async fn chat_route(
     state: AppState,
     headers: HeaderMap,
-    params: HashMap<String, String>,
+    query: Option<String>,
     endpoint: &str,
     mut body: Value,
 ) -> Response {
@@ -333,7 +334,7 @@ async fn chat_route(
     {
         obj.insert("_compact".into(), json!(true));
     }
-    match run_chat(&state, &headers, &params, endpoint, body).await {
+    match run_chat(&state, &headers, query.as_deref(), endpoint, body).await {
         Ok(result) => chat_response(result),
         Err(response) => response,
     }
@@ -344,46 +345,46 @@ const COMPACT_ENDPOINT: &str = "/v1/responses/compact";
 pub async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(state, headers, params, "/v1/chat/completions", body).await
+    chat_route(state, headers, query, "/v1/chat/completions", body).await
 }
 
 pub async fn messages(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(state, headers, params, "/v1/messages", body).await
+    chat_route(state, headers, query, "/v1/messages", body).await
 }
 
 /// `/v1/responses`, and `/codex/*`, which Codex posts to.
 pub async fn responses(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(state, headers, params, "/v1/responses", body).await
+    chat_route(state, headers, query, "/v1/responses", body).await
 }
 
 /// `/v1/responses/compact`: the same pipeline, with `body._compact = true`.
 pub async fn responses_compact(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    chat_route(state, headers, params, COMPACT_ENDPOINT, body).await
+    chat_route(state, headers, query, COMPACT_ENDPOINT, body).await
 }
 
 /// `POST /v1/api/chat`: the chat pipeline, in Ollama's wire format.
 pub async fn ollama_chat(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(mut body): JsonBody,
 ) -> Response {
     let model = body
@@ -396,7 +397,7 @@ pub async fn ollama_chat(
         obj.entry("stream").or_insert(json!(true));
     }
 
-    let result = match run_chat(&state, &headers, &params, "/v1/api/chat", body).await {
+    let result = match run_chat(&state, &headers, query.as_deref(), "/v1/api/chat", body).await {
         Ok(result) => result,
         Err(response) => return response,
     };
@@ -426,11 +427,11 @@ pub async fn ollama_chat(
 pub async fn models(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     let skip = header(&headers, INTERNAL_MODELS_FETCH_HEADER) == Some("1");
     let data = build_models_list(&state.db, &["llm"], skip).await;
-    let api_key = client_key(&headers, &params);
+    let api_key = client_key(&headers, query.as_deref());
     let access = match key_access::load(&state, api_key.as_deref()).await {
         Ok(access) => access,
         Err(response) => return response,
@@ -444,12 +445,12 @@ pub async fn model_by_id(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(rest): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     let identifier = segments.join("/");
 
-    let api_key = client_key(&headers, &params);
+    let api_key = client_key(&headers, query.as_deref());
     let access = match key_access::load(&state, api_key.as_deref()).await {
         Ok(access) => access,
         Err(response) => return response,
@@ -530,7 +531,7 @@ pub async fn gemini_models() -> Response {
 pub async fn gemini_generate(
     State(state): State<AppState>,
     Path(path): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     JsonBody(body): JsonBody,
 ) -> Response {
@@ -539,15 +540,12 @@ pub async fn gemini_generate(
         return json_err(400, "Invalid model path");
     };
     let stream = action_segment.contains(":streamGenerateContent");
-    let model = if segments.len() >= 2 {
-        format!("{}/{}", segments[0], strip_gemini_action(segments[1]))
-    } else {
-        strip_gemini_action(segments[0])
-    };
+    // A model id can hold slashes of its own, so every segment belongs to it.
+    let model = strip_gemini_action(&segments.join("/"));
 
     let converted = convert_gemini_to_internal(&body, &model, stream);
     let endpoint = format!("/v1beta/models/{path}");
-    let result = match run_chat(&state, &headers, &params, &endpoint, converted).await {
+    let result = match run_chat(&state, &headers, query.as_deref(), &endpoint, converted).await {
         Ok(result) => result,
         Err(response) => return response,
     };
@@ -684,16 +682,9 @@ async fn refreshed_credentials(
     selected: &SelectedAccount,
 ) -> Credentials {
     let proxy = proxy_options(&selected.credentials);
-    let outcome = check_and_refresh_token(provider, &selected.credentials, &proxy, false).await;
-    if let Some(patch) = &outcome.patch {
-        let connection_id = selected
-            .credentials
-            .connection_id
-            .clone()
-            .unwrap_or_default();
-        update_provider_credentials(&state.db, &connection_id, patch);
-    }
-    outcome.credentials
+    refresh_and_save(&state.db, provider, &selected.credentials, &proxy, false)
+        .await
+        .credentials
 }
 
 /// `markAccountUnavailable` and its `shouldFallback` flag.
@@ -745,10 +736,10 @@ fn mark_failure(
 pub async fn embeddings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    let api_key = client_key(&headers, &params);
+    let api_key = client_key(&headers, query.as_deref());
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -861,41 +852,13 @@ async fn refresh_and_retry_embeddings(
         return embeddings_core(core_body, provider, model, Some(credentials), proxy).await;
     }
 
-    let refreshed = refresh_with_retry(credentials, 3, |creds| {
-        let creds = creds.clone();
-        let executor = Arc::clone(&executor);
-        let proxy = proxy.clone();
-        async move { executor.refresh_credentials(&creds, None, &proxy).await }
+    let db = state.db.clone();
+    let account = selected.credentials.clone();
+    refresh_rejected(provider, executor, credentials, proxy, move |mut patch| {
+        patch["existingProviderSpecificData"] = Value::Object(account.provider_specific_data);
+        update_provider_credentials(&db, &account.connection_id.unwrap_or_default(), &patch);
     })
     .await;
-
-    let Some(refreshed) = refreshed else {
-        return embeddings_core(core_body, provider, model, Some(credentials), proxy).await;
-    };
-    if refreshed.access_token.is_none() && refreshed.api_key.is_none() {
-        return embeddings_core(core_body, provider, model, Some(credentials), proxy).await;
-    }
-
-    let patch =
-        merge_refreshed_credentials(provider, credentials, &refreshed, router_db::time::now_ms());
-    if let Some(patch) = &patch {
-        apply_refresh_patch(credentials, patch);
-    }
-    if let Some(mut patch) = patch {
-        if let Some(obj) = patch.as_object_mut() {
-            obj.insert(
-                "existingProviderSpecificData".into(),
-                Value::Object(selected.credentials.provider_specific_data.clone()),
-            );
-            obj.insert("testStatus".into(), json!("active"));
-        }
-        let connection_id = selected
-            .credentials
-            .connection_id
-            .clone()
-            .unwrap_or_default();
-        update_provider_credentials(&state.db, &connection_id, &patch);
-    }
 
     embeddings_core(core_body, provider, model, Some(credentials), proxy).await
 }
@@ -906,10 +869,10 @@ async fn refresh_and_retry_embeddings(
 pub async fn systemone(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    let api_key = client_key(&headers, &params);
+    let api_key = client_key(&headers, query.as_deref());
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -1002,10 +965,10 @@ pub async fn systemone(
 pub async fn search(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    let api_key = client_key(&headers, &params);
+    let api_key = client_key(&headers, query.as_deref());
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }
@@ -1148,10 +1111,10 @@ async fn single_provider_search(state: &AppState, body: Value, provider_input: S
 pub async fn web_fetch(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     JsonBody(body): JsonBody,
 ) -> Response {
-    let api_key = client_key(&headers, &params);
+    let api_key = client_key(&headers, query.as_deref());
     if let Some(response) = api_key_gate(&state, api_key.as_deref()).await {
         return response;
     }

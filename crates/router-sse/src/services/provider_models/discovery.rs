@@ -21,7 +21,7 @@ use crate::providers::registry::{raw_models_for, registry};
 use crate::services::auth::credentials_from_connection;
 use crate::services::connection_proxy::resolve_connection_proxy_config;
 use crate::services::nous;
-use crate::services::token_refresh::{check_and_refresh_token, update_provider_credentials};
+use crate::services::token_refresh::refresh_and_save;
 use crate::translator::concerns::primitives::js_truthy_opt;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -170,10 +170,8 @@ async fn fetch(
     );
     if rejected && !endpoint.public && api_key.is_none() {
         let credentials = credentials_from_connection(connection);
-        let refreshed = check_and_refresh_token(provider, &credentials, proxy, true).await;
-        if let Some(patch) = refreshed.patch {
-            let id = connection["id"].as_str().unwrap_or_default();
-            update_provider_credentials(db, id, &patch);
+        let refreshed = refresh_and_save(db, provider, &credentials, proxy, true).await;
+        if refreshed.patch.is_some() {
             let bearer = refreshed.credentials.access_token.as_deref();
             response = send(endpoint, bearer, account, proxy).await?;
         }
