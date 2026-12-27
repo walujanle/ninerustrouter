@@ -182,25 +182,25 @@ const pageInfo = computed<{
       </div>
     </div>
 
-    <div class="flex min-w-0 items-center gap-1" :class="{ 'max-sm:flex-1': headerSearch.visible }">
+    <div class="flex min-w-0 items-center gap-2" :class="{ 'max-sm:flex-1': headerSearch.visible }">
       <div v-if="headerSearch.visible" class="relative min-w-0 flex-1 sm:flex-none sm:w-55">
         <AppIcon
           name="search"
-          class="absolute left-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none"
+          class="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none"
         />
         <input
           type="text"
           aria-label="Search"
           :value="headerSearch.query"
           :placeholder="headerSearch.placeholder"
-          :class="headerSearch.query ? 'pr-9' : 'pr-2'"
-          class="w-full h-10 pl-7 rounded-lg border border-border bg-surface/60 text-sm focus:outline-none focus:border-primary/50 transition-colors"
+          :class="headerSearch.query ? 'pr-10' : 'pr-3'"
+          class="w-full h-10 pl-9 rounded-lg border border-border bg-surface/60 text-sm focus:outline-none focus:border-primary/50 transition-colors"
           @input="headerSearch.setQuery(($event.target as HTMLInputElement).value)"
         />
         <button
           v-if="headerSearch.query"
           type="button"
-          class="absolute right-1 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-main p-0.5 rounded"
+          class="absolute right-1 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text-main"
           aria-label="Clear search"
           @click="headerSearch.setQuery('')"
         >

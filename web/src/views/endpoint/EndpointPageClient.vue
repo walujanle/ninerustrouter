@@ -5,6 +5,7 @@ import CardSkeleton from "@/components/ui/CardSkeleton.vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
@@ -126,14 +127,15 @@ onBeforeUnmount(() => requests.abort());
 </script>
 
 <template>
-  <div class="mx-auto flex max-w-5xl flex-col gap-5">
+  <div class="mx-auto flex max-w-5xl flex-col gap-6">
     <Card>
-      <h2 class="mb-3 font-semibold">API base URL</h2>
-      <div class="flex items-center gap-2 rounded-lg border border-border bg-bg py-1 pl-3 pr-1">
+      <h2 class="mb-4 text-lg font-semibold">API base URL</h2>
+      <div class="flex items-center gap-2 rounded-lg border border-border bg-bg py-1.5 pl-4 pr-1.5">
         <code class="min-w-0 flex-1 select-all wrap-anywhere text-xs sm:text-sm">{{ baseUrl }}</code>
         <Button
           variant="ghost"
-          class-name="shrink-0 px-2!"
+          size="sm"
+          class-name="shrink-0"
           :icon="copied === 'base-url' ? 'check' : 'content_copy'"
           aria-label="Copy API base URL"
           @click="copy(baseUrl, 'base-url')"
@@ -144,11 +146,11 @@ onBeforeUnmount(() => requests.abort());
     </Card>
 
     <Card id="require-api-key">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="font-semibold">API keys</h2>
+      <div class="flex items-center justify-between gap-4">
+        <h2 class="text-lg font-semibold">API keys</h2>
         <Button icon="add" :disabled="loading || failed" @click="creating = true">Create key</Button>
       </div>
-      <div class="my-4 flex items-center justify-between gap-4 border-b border-border pb-4">
+      <div class="mt-6 flex items-center justify-between gap-4 border-b border-border pb-6">
         <div>
           <p class="text-sm font-medium">Require API key</p>
           <p class="mt-1 text-sm text-text-muted">Reject requests without a valid key.</p>
@@ -156,21 +158,21 @@ onBeforeUnmount(() => requests.abort());
         <Toggle v-if="settingsStore.settings" aria-label="Require API key" :disabled="savingRequirement" :model-value="requireApiKey" @update:model-value="setRequireApiKey" />
         <Button v-else-if="settingsStore.error" variant="outline" @click="settingsStore.fetchSettings()">Retry</Button>
       </div>
-      <div v-if="settingsStore.settings && isRemoteHost && !requireApiKey" class="mb-4 -mt-2">
+      <div v-if="settingsStore.settings && isRemoteHost && !requireApiKey" class="mt-4">
         <SecurityWarning message="Anyone who can reach this address can use your providers." />
       </div>
 
-      <CardSkeleton v-if="loading" />
-      <div v-else-if="failed" role="alert" class="flex flex-wrap items-center justify-between gap-3 text-sm text-danger">
+      <CardSkeleton v-if="loading" class="mt-6" />
+      <div v-else-if="failed" role="alert" class="mt-6 flex flex-wrap items-center justify-between gap-3 text-sm text-danger">
         Could not load the API keys.
         <Button variant="outline" @click="loadKeys()">Retry</Button>
       </div>
-      <p v-else-if="!keys.length" class="py-5 text-center text-sm text-text-muted">No API keys yet.</p>
+      <p v-else-if="!keys.length" class="pt-8 pb-2 text-center text-sm text-text-muted">No API keys yet.</p>
       <ul v-else class="divide-y divide-border">
         <li
           v-for="apiKey in keys"
           :key="apiKey.id"
-          class="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 md:flex-row md:items-center md:justify-between md:gap-6"
+          class="flex flex-col gap-4 py-6 last:pb-0 md:flex-row md:items-center md:justify-between md:gap-8"
         >
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -180,27 +182,23 @@ onBeforeUnmount(() => requests.abort());
                 Created {{ shortDate(apiKey.createdAt) }}<template v-if="apiKey.expiresAt && !apiKey.limitStatus?.expired">, expires {{ shortDate(apiKey.expiresAt) }}</template>
               </span>
             </div>
-            <p v-if="apiKey.note" class="mt-0.5 wrap-anywhere text-sm text-text-muted">{{ apiKey.note }}</p>
-            <div class="mt-1 flex items-center gap-1">
-              <code class="mr-2 min-w-0 select-all wrap-anywhere text-xs text-text-muted sm:text-sm">{{ visibleKeys.has(apiKey.id) ? apiKey.key : maskKey(apiKey.key) }}</code>
-              <button
-                type="button"
-                class="size-9 shrink-0 rounded-md text-text-muted hover:bg-surface-2"
-                :aria-label="(visibleKeys.has(apiKey.id) ? 'Hide key ' : 'Show key ') + apiKey.name"
+            <p v-if="apiKey.note" class="mt-1 wrap-anywhere text-sm text-text-muted">{{ apiKey.note }}</p>
+            <div class="mt-2 flex items-center gap-2">
+              <code class="mr-1 min-w-0 select-all wrap-anywhere text-xs text-text-muted sm:text-sm">{{ visibleKeys.has(apiKey.id) ? apiKey.key : maskKey(apiKey.key) }}</code>
+              <IconButton
+                size="sm"
+                :icon="visibleKeys.has(apiKey.id) ? 'visibility_off' : 'visibility'"
+                :label="(visibleKeys.has(apiKey.id) ? 'Hide key ' : 'Show key ') + apiKey.name"
                 @click="toggleVisible(apiKey.id)"
-              >
-                <AppIcon :name="visibleKeys.has(apiKey.id) ? 'visibility_off' : 'visibility'" class="text-base" />
-              </button>
-              <button
-                type="button"
-                :aria-label="copied === apiKey.id ? 'Copied' : `Copy key ${apiKey.name}`"
-                class="size-9 shrink-0 rounded-md text-text-muted hover:bg-surface-2"
+              />
+              <IconButton
+                size="sm"
+                :icon="copied === apiKey.id ? 'check' : 'content_copy'"
+                :label="copied === apiKey.id ? 'Copied' : `Copy key ${apiKey.name}`"
                 @click="copy(apiKey.key, apiKey.id)"
-              >
-                <AppIcon :name="copied === apiKey.id ? 'check' : 'content_copy'" class="text-base" />
-              </button>
+              />
             </div>
-            <div v-if="apiKey.limitStatus?.limit" class="mt-1 max-w-sm">
+            <div v-if="apiKey.limitStatus?.limit" class="mt-3 max-w-sm">
               <progress
                 class="key-usage"
                 :class="(apiKey.limitStatus.ratio ?? 0) >= NEARLY_USED ? 'text-warning' : 'text-primary'"
@@ -219,20 +217,12 @@ onBeforeUnmount(() => requests.abort());
             </Button>
             <Button variant="outline" size="sm" :aria-label="`Edit ${apiKey.name}`" @click="editing = apiKey">Edit</Button>
             <Toggle
-              class="ml-auto"
+              class="mx-2 max-sm:ml-auto"
               :aria-label="`${apiKey.name} is active`"
               :model-value="apiKey.isActive"
               @update:model-value="setActive(apiKey, $event)"
             />
-            <button
-              type="button"
-              :aria-label="`Delete key ${apiKey.name}`"
-              title="Delete key"
-              class="size-9 shrink-0 rounded-md text-text-muted hover:bg-red-500/10 hover:text-danger"
-              @click="removeKey(apiKey)"
-            >
-              <AppIcon name="delete" class="text-lg" />
-            </button>
+            <IconButton icon="delete" variant="danger" :label="`Delete key ${apiKey.name}`" @click="removeKey(apiKey)" />
           </div>
         </li>
       </ul>
@@ -251,7 +241,7 @@ onBeforeUnmount(() => requests.abort());
       <div class="flex flex-col gap-4">
         <p class="text-sm text-text-muted">Paste this key into your client. You can copy it again from the list at any time.</p>
         <div class="flex gap-2">
-          <Input aria-label="New API key" :model-value="createdKey || ''" readonly class-name="flex-1 font-mono text-sm" />
+          <Input aria-label="New API key" :model-value="createdKey || ''" readonly class-name="flex-1" input-class-name="font-mono" />
           <Button
             variant="secondary"
             :icon="copied === 'created' ? 'check' : 'content_copy'"
@@ -260,8 +250,10 @@ onBeforeUnmount(() => requests.abort());
             {{ copied === "created" ? "Copied" : "Copy" }}
           </Button>
         </div>
-        <Button full-width @click="createdKey = null">Done</Button>
       </div>
+      <template #footer>
+        <Button @click="createdKey = null">Done</Button>
+      </template>
     </Modal>
   </div>
 </template>

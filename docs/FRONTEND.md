@@ -234,6 +234,33 @@ read it. Dashboard authentication controls access to a deployment.
 
 Use `vite dev` with `server.proxy` during development; the Rust rebuild loop is far slower than HMR.
 
+## Spacing and controls
+
+The shared components in `src/components/ui` set these sizes. Use them instead of styling a control on
+the page.
+
+| Rule | Value |
+|---|---|
+| Related controls | 8 px apart (`gap-2`) |
+| Groups of controls | 16 px apart (`gap-4`), or a border between them |
+| Cards on a page | 24 px apart (`gap-6`); 12 to 16 px in a grid or list of small cards |
+| Button height | `UiButton`: 32 px `sm`, 36 px `md`, 44 px `lg` |
+| Icon-only button | `UiIconButton`: 32 px `sm`, 36 px `md`. `xs` is only for stacked reorder arrows |
+| Field height | 36 px. Give a plain `<input>` or `<select>` the `form-field` class |
+| Touch screens | `pointer-coarse:` raises buttons and fields to 40 or 44 px and enlarges the tap area of icon buttons and switches |
+| Corners | `rounded-lg` for controls, `rounded-xl` for cards and dialogs |
+| Text | 12 px (`text-xs`) at least |
+
+- In a row, put the actions first, then the switch, then delete. Keep extra space before delete, and use
+  `danger-ghost` or the `danger` icon variant for it.
+- Dialog actions go in the `#footer` slot of `UiModal`: Cancel (`outline`), then the main action. A submit
+  button there needs the `form` attribute, because the footer is outside the form.
+- `cn()` joins classes and does not resolve Tailwind conflicts. Choose a `variant`, `size` or `padding`,
+  or set `active`, instead of overriding a class.
+- `UiInput` and `UiSelect` pass `class` to the inner element. Use `class-name` to size the whole field, for
+  example `class-name="flex-1"` beside a button.
+- Charts take their colours from `useChartColors()` in `views/usage/components/chartStyle.ts`.
+
 ## Icons
 
 `AppIcon` renders inline Lucide SVGs and maps the names used by UI components and the provider

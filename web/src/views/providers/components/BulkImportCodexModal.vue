@@ -89,14 +89,14 @@ const failedItems = computed(
 <template>
   <Modal :is-open="props.isOpen" title="Bulk Add Codex Accounts" @close="handleClose">
     <div class="flex flex-col gap-4">
-      <p class="text-xs text-text-muted">
+      <p class="text-sm text-text-muted">
         Paste an array of codex account JSON objects. Each must include accessToken (and ideally refreshToken, idToken).
       </p>
 
       <textarea
         v-model="jsonText"
         aria-label="Codex account JSON"
-        class="w-full rounded border border-accent/30 bg-sidebar p-2 text-sm font-mono resize-y min-h-60 focus:outline-none focus:ring-1 focus:ring-primary"
+        class="min-h-60 w-full resize-y rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-primary"
         :placeholder="PLACEHOLDER"
         :disabled="submitting"
       />
@@ -109,25 +109,18 @@ const failedItems = computed(
         >
           {{ result.success }} added{{ result.failed > 0 ? `, ${result.failed} failed` : "" }}
         </div>
-        <ul v-if="failedItems.length > 0" class="rounded border border-accent/20 bg-sidebar/50 p-2 text-xs font-mono max-h-40 overflow-y-auto">
-          <li v-for="item in failedItems" :key="item.index" class="text-red-400">
+        <ul v-if="failedItems.length > 0" class="max-h-40 overflow-y-auto rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-xs">
+          <li v-for="item in failedItems" :key="item.index" class="text-danger">
             [{{ item.index }}] {{ item.error }}
           </li>
         </ul>
       </div>
-
-      <div class="flex gap-2">
-        <Button
-          full-width
-          :disabled="submitting || !jsonText.trim()"
-          @click="handleSubmit"
-        >
-          {{ submitting ? "Importing..." : "Import All" }}
-        </Button>
-        <Button variant="ghost" full-width :disabled="submitting" @click="handleClose">
-          Close
-        </Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" :disabled="submitting" @click="handleClose">Close</Button>
+      <Button :disabled="submitting || !jsonText.trim()" @click="handleSubmit">
+        {{ submitting ? "Importing..." : "Import All" }}
+      </Button>
+    </template>
   </Modal>
 </template>

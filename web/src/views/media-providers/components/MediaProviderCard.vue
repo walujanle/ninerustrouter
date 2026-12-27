@@ -63,13 +63,13 @@ function handleToggle(active: boolean) {
 </script>
 
 <template>
-  <RouterLink :to="`/dashboard/media-providers/${kind}/${provider.id}`" class="group block">
+  <RouterLink :to="`/dashboard/media-providers/${kind}/${provider.id}`" class="block">
     <Card
-      padding="xs"
-      :class="['h-full hover:bg-black/1 dark:hover:bg-white/1 transition-colors cursor-pointer', allDisabled && 'opacity-50']"
+      padding="sm"
+      :class="['h-full cursor-pointer transition-colors hover:border-primary/50', allDisabled && 'opacity-50']"
     >
       <div class="flex min-w-0 items-center justify-between gap-3">
-        <div class="flex min-w-0 items-center gap-3">
+        <div class="flex min-w-0 items-center gap-4">
           <div class="size-8 rounded-lg flex items-center justify-center shrink-0" :style="{ backgroundColor: iconBg }">
             <ProviderIcon
               :src="`/providers/${provider.id}.png`"
@@ -82,7 +82,7 @@ function handleToggle(active: boolean) {
           </div>
           <div class="min-w-0">
             <h2 class="font-semibold text-sm">{{ provider.name }}</h2>
-            <div class="flex items-center gap-2 mt-0.5 flex-wrap">
+            <div class="flex items-center gap-2 mt-1 flex-wrap">
               <Badge v-if="isCustom" variant="default" size="sm">Custom</Badge>
               <Badge v-if="isNoAuth" variant="success" size="sm">Ready</Badge>
               <Badge v-else-if="allDisabled" variant="default" size="sm">Disabled</Badge>
@@ -97,7 +97,7 @@ function handleToggle(active: boolean) {
         </div>
         <div
           v-if="total > 0"
-          class="shrink-0 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+          class="shrink-0"
         >
           <Toggle
             :model-value="!allDisabled"

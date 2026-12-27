@@ -4,8 +4,10 @@ import CardSkeleton from "@/components/ui/CardSkeleton.vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
+import Select from "@/components/ui/UiSelect.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { useNotificationStore } from "@/stores/notification";
 import { del, get, post, put } from "@/utils/api";
@@ -271,6 +273,12 @@ function clearSelection() {
 	selectionAnchor.value = null;
 }
 
+const STATUS_FILTERS = [
+	{ value: "all", label: "All statuses" },
+	{ value: "enabled", label: "Enabled" },
+	{ value: "disabled", label: "Disabled" },
+];
+
 function setStatusFilter(next: "all" | "enabled" | "disabled") {
 	statusFilter.value = next;
 	clearSelection();
@@ -496,7 +504,7 @@ const activeCount = computed(
 <template>
   <div
     v-if="loading"
-    class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-1 sm:gap-6 sm:px-0"
+    class="mx-auto flex w-full max-w-5xl flex-col gap-6"
   >
     <CardSkeleton />
     <CardSkeleton />
@@ -504,31 +512,31 @@ const activeCount = computed(
 
   <div
     v-else
-    class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-1 sm:gap-6 sm:px-0"
+    class="mx-auto flex w-full max-w-5xl flex-col gap-6"
   >
     <div class="flex justify-end">
       <div class="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:items-center">
         <div ref="relayMenuRef" class="relative">
           <Button
-            size="sm"
             variant="secondary"
             icon="rocket_launch"
+            class-name="w-full sm:w-auto"
             :aria-expanded="showRelayMenu"
             @click="showRelayMenu = !showRelayMenu"
           >
             Deploy Relay
-            <AppIcon :name="showRelayMenu ? 'expand_less' : 'expand_more'" class="ml-1 text-[18px]" />
+            <AppIcon :name="showRelayMenu ? 'expand_less' : 'expand_more'" class="text-[18px]" />
           </Button>
 
           <div
             v-if="showRelayMenu"
-            class="absolute left-0 top-full z-50 mt-1 w-48 rounded-xl border border-black/10 bg-white p-1 shadow-xl dark:border-white/10 dark:bg-zinc-900 sm:left-auto sm:right-0"
+            class="absolute left-0 top-full z-50 mt-2 w-52 rounded-xl border border-border bg-surface p-2 shadow-elev sm:left-auto sm:right-0"
           >
             <button
               v-for="relay in RELAYS"
               :key="relay.id"
               type="button"
-              class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+              class="flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-text-main transition-colors hover:bg-surface-2"
               @click="openRelay(relay)"
             >
               <AppIcon :name="relay.icon" :class="['text-[20px]', relay.iconClass]" />
@@ -537,32 +545,26 @@ const activeCount = computed(
           </div>
         </div>
 
-        <Button size="sm" variant="secondary" icon="upload" @click="openBatchImportModal">
+        <Button variant="secondary" icon="upload" @click="openBatchImportModal">
           Batch Import
         </Button>
-        <Button size="sm" icon="add" @click="openCreateModal">Add Proxy Pool</Button>
+        <Button icon="add" @click="openCreateModal">Add Proxy Pool</Button>
       </div>
     </div>
 
     <Card>
-      <div class="mb-4 flex flex-wrap items-center gap-2">
-        <label class="flex items-center gap-2 text-xs text-text-muted">
-          Status
-          <select
-            id="proxy-pool-status-filter"
-            :value="statusFilter"
-            :disabled="bulkBusy || healthChecking"
-            class="rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text-main"
-            @change="setStatusFilter(($event.target as HTMLSelectElement).value as 'all' | 'enabled' | 'disabled')"
-          >
-            <option value="all">All</option>
-            <option value="enabled">Enabled</option>
-            <option value="disabled">Disabled</option>
-          </select>
-        </label>
+      <div class="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <Select
+          class-name="w-36"
+          aria-label="Status"
+          :options="STATUS_FILTERS"
+          :model-value="statusFilter"
+          :disabled="bulkBusy || healthChecking"
+          @update:model-value="setStatusFilter($event as 'all' | 'enabled' | 'disabled')"
+        />
         <label
           v-if="visiblePools.length > 0"
-          class="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer"
+          class="flex cursor-pointer items-center gap-2 text-sm text-text-muted"
         >
           <input
             type="checkbox"
@@ -573,17 +575,19 @@ const activeCount = computed(
           />
           {{ allSelected ? "Unselect visible" : "Select all visible" }}
         </label>
-        <Badge variant="default">Total: {{ proxyPools.length }}</Badge>
-        <Badge variant="success">Active: {{ activeCount }}</Badge>
-        <span class="text-xs text-text-muted">Showing {{ visiblePools.length }} · Shift+click to select a range</span>
+        <div class="flex items-center gap-2">
+          <Badge variant="default">Total: {{ proxyPools.length }}</Badge>
+          <Badge variant="success">Active: {{ activeCount }}</Badge>
+        </div>
+        <span class="text-xs text-text-muted sm:ml-auto">Showing {{ visiblePools.length }}. Shift+click selects a range.</span>
       </div>
 
       <div
         v-if="selectedVisibleIds.length > 0 || healthChecking"
-        class="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2"
+        class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3"
       >
         <AppIcon name="checklist" class="text-[18px] text-primary" />
-        <span class="text-xs font-medium text-primary">
+        <span class="text-sm font-medium text-primary">
           {{ selectedVisibleIds.length > 0 ? `${selectedVisibleIds.length} selected` : "Visible pools" }}
         </span>
         <div class="ml-auto flex flex-wrap items-center gap-2">
@@ -645,13 +649,13 @@ const activeCount = computed(
       <div v-else-if="visiblePools.length === 0" class="text-center py-10">
         <p class="text-sm text-text-muted">No proxy pools match this status.</p>
       </div>
-      <div v-else class="flex flex-col divide-y divide-black/4 dark:divide-white/5">
+      <div v-else class="-mb-4 flex flex-col divide-y divide-border border-t border-border sm:-mb-6">
         <div
           v-for="pool in visiblePools"
           :key="pool.id"
-          class="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+          class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-4"
         >
-          <div class="flex items-start gap-3 min-w-0 flex-1">
+          <div class="flex min-w-0 flex-auto basis-64 items-start gap-4">
             <input
               type="checkbox"
               :checked="selectedIds.includes(pool.id)"
@@ -674,56 +678,29 @@ const activeCount = computed(
                   {{ pool.boundConnectionCount || 0 }} bound
                 </Badge>
               </div>
-              <p class="text-xs text-text-muted truncate mt-1">{{ pool.proxyUrl }}</p>
-              <p v-if="pool.noProxy" class="text-xs text-text-muted truncate">
+              <p class="mt-2 truncate font-mono text-xs text-text-muted">{{ pool.proxyUrl }}</p>
+              <p v-if="pool.noProxy" class="mt-1 truncate text-xs text-text-muted">
                 No proxy: {{ pool.noProxy }}
               </p>
-              <p class="text-[11px] text-text-muted mt-1">
+              <p class="text-xs text-text-muted mt-1">
                 Last tested: {{ formatDateTime(pool.lastTestedAt) }}
                 {{ pool.lastError ? ` · ${pool.lastError}` : "" }}
               </p>
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-1">
-            <Toggle :aria-label="`Use ${pool.name}`"
+          <div class="ml-auto flex items-center gap-2 max-sm:w-full max-sm:justify-between max-sm:pl-8">
+            <IconButton icon="science" :label="`Test ${pool.name}`" :loading="testingId === pool.id" @click="handleTest(pool.id)" />
+            <IconButton icon="edit" :label="`Edit ${pool.name}`" @click="openEditModal(pool)" />
+            <Toggle
               size="sm"
+              class-name="mx-1"
+              :aria-label="`Use ${pool.name}`"
               :model-value="pool.isActive === true"
               :title="pool.isActive ? 'Disable' : 'Enable'"
               @update:model-value="handleToggleActive(pool)"
             />
-            <button
-              type="button"
-              class="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
-              :aria-label="`Test ${pool.name}`"
-              title="Test proxy"
-              :disabled="testingId === pool.id"
-              @click="handleTest(pool.id)"
-            >
-              <AppIcon
-                :name="testingId === pool.id ? 'progress_activity' : 'science'"
-                class="text-[18px]"
-                :style="testingId === pool.id ? { animation: 'spin 1s linear infinite' } : undefined"
-              />
-            </button>
-            <button
-              type="button"
-              class="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
-              :aria-label="`Edit ${pool.name}`"
-              title="Edit"
-              @click="openEditModal(pool)"
-            >
-              <AppIcon name="edit" class="text-[18px]" />
-            </button>
-            <button
-              type="button"
-              class="p-2 rounded hover:bg-red-500/10 text-red-500"
-              :aria-label="`Delete ${pool.name}`"
-              title="Delete"
-              @click="handleDelete(pool)"
-            >
-              <AppIcon name="delete" class="text-[18px]" />
-            </button>
+            <IconButton icon="delete" variant="danger" :label="`Delete ${pool.name}`" @click="handleDelete(pool)" />
           </div>
         </div>
       </div>
@@ -736,29 +713,27 @@ const activeCount = computed(
     >
       <div class="flex flex-col gap-4">
         <div>
-          <label for="batch-import-text" class="text-sm font-medium text-text-main mb-1 block">Paste Proxy List (One per line)</label>
+          <label for="batch-import-text" class="mb-1.5 block text-sm font-medium text-text-main">Paste Proxy List (One per line)</label>
           <textarea
             id="batch-import-text"
             :value="batchImportText"
             placeholder="http://user:pass@127.0.0.1:7897
 127.0.0.1:7897:user:pass"
-            class="w-full min-h-45 py-2 px-3 text-sm text-text-main bg-white dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-md focus:ring-1 focus:ring-primary/30 focus:border-primary/50 focus:outline-none transition-all"
+            class="min-h-45 w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-main transition-colors focus:border-primary/50 focus:ring-1 focus:ring-primary/30 focus:outline-none"
             @input="batchImportText = ($event.target as HTMLTextAreaElement).value"
           />
-          <p class="text-xs text-text-muted mt-1">
+          <p class="mt-2 text-xs text-text-muted">
             Supported formats: protocol://user:pass@host:port, host:port:user:pass
           </p>
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button full-width :disabled="!batchImportText.trim() || importing" @click="handleBatchImport">
-            {{ importing ? "Importing..." : "Import" }}
-          </Button>
-          <Button full-width variant="ghost" :disabled="importing" @click="closeBatchImportModal">
-            Cancel
-          </Button>
-        </div>
       </div>
+      <template #footer>
+        <Button variant="outline" :disabled="importing" @click="closeBatchImportModal">Cancel</Button>
+        <Button :disabled="!batchImportText.trim() || importing" @click="handleBatchImport">
+          {{ importing ? "Importing..." : "Import" }}
+        </Button>
+      </template>
     </Modal>
 
     <RelayDeployModal
@@ -792,7 +767,7 @@ const activeCount = computed(
           hint="Comma-separated hosts/domains to bypass proxy"
         />
 
-        <div class="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center justify-between gap-4 rounded-lg border border-border p-4">
           <div>
             <p class="font-medium text-sm">Active</p>
             <p class="text-xs text-text-muted">Inactive pools are never used.</p>
@@ -800,7 +775,7 @@ const activeCount = computed(
           <Toggle aria-label="Active" v-model="formData.isActive" :disabled="saving" />
         </div>
 
-        <div class="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center justify-between gap-4 rounded-lg border border-border p-4">
           <div>
             <p class="font-medium text-sm">Strict Proxy</p>
             <p class="text-xs text-text-muted">Fail the request when the proxy is unreachable, instead of connecting directly.</p>
@@ -808,19 +783,13 @@ const activeCount = computed(
           <Toggle aria-label="Strict proxy" v-model="formData.strictProxy" :disabled="saving" />
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Button
-            full-width
-            :disabled="!formData.name.trim() || !formData.proxyUrl.trim() || saving"
-            @click="handleSave"
-          >
-            {{ saving ? "Saving..." : "Save" }}
-          </Button>
-          <Button full-width variant="ghost" :disabled="saving" @click="closeFormModal">
-            Cancel
-          </Button>
-        </div>
       </div>
+      <template #footer>
+        <Button variant="outline" :disabled="saving" @click="closeFormModal">Cancel</Button>
+        <Button :disabled="!formData.name.trim() || !formData.proxyUrl.trim() || saving" @click="handleSave">
+          {{ saving ? "Saving..." : "Save" }}
+        </Button>
+      </template>
     </Modal>
 
   </div>

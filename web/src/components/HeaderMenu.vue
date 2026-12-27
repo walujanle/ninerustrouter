@@ -33,23 +33,23 @@ function close() {
   <div ref="menuRef" class="relative">
     <button
       type="button"
-      class="flex items-center justify-center p-2 rounded-lg text-text-muted hover:text-text-main hover:bg-black/5 dark:hover:bg-white/5 transition-all"
+      class="flex size-10 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface-2 hover:text-text-main"
       title="Menu"
       aria-label="Menu"
       ref="trigger"
       :aria-expanded="isOpen"
       @click="isOpen = !isOpen"
     >
-      <AppIcon name="grid_view" />
+      <AppIcon name="grid_view" class="text-[20px]" />
     </button>
 
     <div
       v-if="isOpen"
-      class="absolute right-0 top-full mt-2 w-60 bg-surface border border-black/10 dark:border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden py-1"
+      class="absolute right-0 top-full mt-2 z-50 w-60 rounded-xl border border-border bg-surface p-2 shadow-elev"
     >
       <button
         type="button"
-        class="flex items-center gap-3 w-full px-4 py-2.5 text-sm text-danger hover:bg-red-500/10"
+        class="flex items-center min-h-10 w-full gap-3 rounded-lg px-3 py-2 text-sm text-danger hover:bg-red-500/10"
         @click="close(); stopServer()"
       >
         <AppIcon name="power_settings_new" class="text-[20px]" />
@@ -57,7 +57,7 @@ function close() {
       </button>
       <button
         type="button"
-        class="flex items-center gap-3 w-full px-4 py-2.5 text-sm transition-colors text-danger hover:bg-red-500/10"
+        class="flex items-center min-h-10 w-full gap-3 rounded-lg px-3 py-2 text-sm transition-colors text-danger hover:bg-red-500/10"
         @click="close(); logOut()"
       >
         <AppIcon name="logout" class="text-[20px]" />

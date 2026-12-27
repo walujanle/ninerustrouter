@@ -24,14 +24,14 @@ const showEmpty = computed(() => props.combos.length === 0 && !!props.emptyText)
 </script>
 
 <template>
-  <p v-if="showEmpty" class="text-xs text-text-muted italic">{{ emptyText }}</p>
-  <div v-else-if="combos.length > 0" class="flex flex-col gap-2">
+  <p v-if="showEmpty" class="text-sm text-text-muted">{{ emptyText }}</p>
+  <div v-else-if="combos.length > 0" class="flex flex-col gap-3">
     <RouterLink v-for="combo in combos" :key="combo.id" :to="`/dashboard/media-providers/combo/${combo.id}`">
-      <Card padding="xs" class="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-pointer">
+      <Card padding="sm" class="cursor-pointer transition-colors hover:border-primary/50">
         <div class="flex min-w-0 items-center gap-3">
           <AppIcon name="layers" class="text-primary text-[18px]" />
           <code class="text-sm font-mono font-medium flex-1 truncate">{{ combo.name }}</code>
-          <div class="flex flex-wrap items-center gap-1 sm:shrink-0">
+          <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
             <div
               v-for="(entry, i) in combo.models.slice(0, 6)"
               :key="`${entry}-${i}`"
@@ -48,11 +48,11 @@ const showEmpty = computed(() => props.combos.length === 0 && !!props.emptyText)
                 :fallback-color="entryProvider(entry).provider?.color"
               />
             </div>
-            <span v-if="combo.models.length > 6" class="text-[10px] text-text-muted ml-1">
+            <span v-if="combo.models.length > 6" class="text-xs text-text-muted ml-1">
               +{{ combo.models.length - 6 }}
             </span>
           </div>
-          <span class="text-[11px] text-text-muted shrink-0">{{ combo.models.length }}</span>
+          <span class="text-xs text-text-muted shrink-0">{{ combo.models.length }}</span>
           <AppIcon name="chevron_right" class="text-text-muted text-[16px]" />
         </div>
       </Card>

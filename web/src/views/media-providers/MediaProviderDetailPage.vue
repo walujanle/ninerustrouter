@@ -44,6 +44,7 @@ const provider = computed<Record<string, any> | null>(() => {
 	return builtInProvider.value ?? null;
 });
 
+const kindLabel = (kind: string) => MEDIA_PROVIDER_KINDS.find((k) => k.id === kind)?.label ?? kind.toUpperCase();
 const kinds = computed(() => (isCustom.value ? ["embedding"] : (provider.value?.serviceKinds ?? ["llm"])));
 
 // A built-in provider that does not declare this kind, or an unknown id, is a
@@ -113,13 +114,13 @@ function onSaved(node: Record<string, any>) {
     Provider not found for this media kind.
   </div>
 
-  <div v-else class="flex flex-col gap-8">
+  <div v-else class="flex flex-col gap-6">
     <div>
       <RouterLink
         :to="`/dashboard/media-providers/${kind}`"
-        class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary transition-colors mb-4"
+        class="mb-6 inline-flex items-center gap-2 text-sm text-text-muted transition-colors hover:text-primary"
       >
-        <AppIcon name="arrow_back" class="text-lg" />
+        <AppIcon name="arrow_back" class="text-[16px]" />
         {{ kindConfig?.label }}
       </RouterLink>
 
@@ -139,28 +140,28 @@ function onSaved(node: Record<string, any>) {
         </div>
         <div class="flex-1">
           <div class="flex flex-wrap items-center gap-2 sm:gap-3">
-            <h2 class="text-3xl font-semibold tracking-tight">{{ provider.name }}</h2>
+            <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight">{{ provider.name }}</h2>
             <a
               v-if="!isCustom && provider.notice?.apiKeyUrl"
               :href="provider.notice.apiKeyUrl"
               target="_blank"
               rel="noopener noreferrer"
-              class="text-xs text-primary hover:underline inline-flex items-center gap-1"
+              class="inline-flex min-h-8 items-center gap-1.5 text-sm text-primary hover:underline"
             >
-              <AppIcon name="open_in_new" class="text-sm" />
+              <AppIcon name="open_in_new" class="text-[16px]" />
               Get API Key
             </a>
           </div>
-          <div class="flex items-center gap-1.5 mt-1 flex-wrap">
+          <div class="mt-2 flex flex-wrap items-center gap-2">
             <Badge v-if="isCustom" variant="default" size="sm">Custom · {{ customNode?.prefix }}</Badge>
             <Badge v-for="k in kinds" :key="k" :variant="k === kind ? 'primary' : 'default'" size="sm">
-              {{ k.toUpperCase() }}
+              {{ kindLabel(k) }}
             </Badge>
           </div>
         </div>
         <div v-if="isCustom" class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           <Button size="sm" variant="secondary" icon="edit" @click="showEditModal = true">Edit</Button>
-          <Button size="sm" variant="secondary" icon="delete" @click="handleDeleteCustom">Delete</Button>
+          <Button size="sm" variant="danger-ghost" icon="delete" @click="handleDeleteCustom">Delete</Button>
         </div>
       </div>
     </div>
@@ -175,16 +176,18 @@ function onSaved(node: Record<string, any>) {
 
     <div
       v-if="!isCustom && provider.notice?.text && !provider.deprecated"
-      class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center"
+      class="flex flex-col gap-3 rounded-lg border border-border bg-surface px-4 py-3 sm:flex-row sm:items-center"
     >
-      <AppIcon name="info" class="text-[16px] text-blue-500 shrink-0" />
-      <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-800 dark:text-blue-300">{{ provider.notice.text }}</p>
+      <p class="flex min-w-0 flex-1 items-start gap-3 text-sm leading-relaxed text-text-main">
+        <AppIcon name="info" class="mt-0.5 shrink-0 text-[18px] text-text-muted" />
+        <span class="min-w-0">{{ provider.notice.text }}</span>
+      </p>
       <a
         v-if="provider.notice.apiKeyUrl"
         :href="provider.notice.apiKeyUrl"
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex justify-center rounded bg-blue-700 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 sm:py-0.5"
+        class="inline-flex min-h-8 items-center justify-center rounded-lg border border-border px-3 text-xs font-semibold text-text-main transition-colors hover:bg-surface-2"
       >
         Get API key
       </a>

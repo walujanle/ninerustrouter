@@ -63,20 +63,20 @@ const noticeText = computed(() => props.provider?.notice?.text);
 
 <template>
   <Card v-if="props.config">
-    <div class="flex items-center justify-between mb-3">
+    <div class="flex items-center justify-between gap-4 mb-4">
       <h2 class="text-lg font-semibold">{{ props.title }}</h2>
       <a
         v-if="signupUrl"
         :href="signupUrl"
         target="_blank"
         rel="noopener noreferrer"
-        class="text-xs text-primary hover:underline inline-flex items-center gap-1"
+        class="inline-flex min-h-8 items-center gap-1.5 text-sm text-primary hover:underline"
       >
-        <AppIcon name="open_in_new" class="text-sm" />
+        <AppIcon name="open_in_new" class="text-[16px]" />
         Get API Key
       </a>
     </div>
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3">
       <div v-for="r in rows" :key="r.key" class="flex items-center gap-3 min-w-0">
         <span class="text-xs text-text-muted w-28 shrink-0">{{ r.label }}</span>
         <a

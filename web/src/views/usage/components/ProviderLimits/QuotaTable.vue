@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import Button from "@/components/ui/UiButton.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import type { NormalizedQuota, QuotaRow } from "./utils";
 import { formatResetTime, getRemainingPercentage } from "./utils";
 
@@ -153,11 +155,11 @@ const pageEnd = computed(() =>
 	Math.min(page.value * PAGE_SIZE, sortedQuotas.value.length),
 );
 
-const cellPad = computed(() => (props.compact ? "py-1 px-1.5" : "py-2 px-3"));
-const nameText = computed(() => (props.compact ? "text-[11px]" : "text-sm"));
-const resetPrimary = computed(() => (props.compact ? "text-[11px]" : "text-sm"));
+const cellPad = computed(() => (props.compact ? "py-3" : "py-3 px-3"));
+const nameText = computed(() => (props.compact ? "text-xs" : "text-sm"));
+const resetPrimary = computed(() => (props.compact ? "text-xs" : "text-sm"));
 const resetSecondary = computed(() =>
-	props.compact ? "text-[10px] leading-tight" : "text-xs",
+	props.compact ? "text-xs leading-tight" : "text-xs",
 );
 const sortLabel = "Sorted by account remaining";
 const hasHideAction = computed(() => typeof props.onHideQuota === "function");
@@ -166,12 +168,12 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
 <template>
   <div v-if="quotas && quotas.length > 0" class="space-y-2">
     <div class="flex items-center justify-between gap-2">
-      <div class="text-[10px] text-text-muted">
+      <div class="text-xs text-text-muted">
         {{ sortedQuotas.length }} quota{{ sortedQuotas.length > 1 ? "s" : "" }}
       </div>
       <div
         v-if="props.showSortLabel"
-        class="rounded-md border border-black/10 bg-black/2 px-2 py-1 text-[10px] text-text-muted dark:border-white/10 dark:bg-white/3"
+        class="rounded-md border border-border bg-surface-2 px-2 py-1 text-xs text-text-muted"
       >
         {{ sortLabel }}
       </div>
@@ -181,7 +183,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
       <div
         v-for="quota in currentPageRows"
         :key="`${quota.name}-${quota.index}`"
-        :class="`flex items-center gap-2 border-b border-black/5 dark:border-white/5 hover:bg-black/2 dark:hover:bg-white/2 transition-colors ${cellPad}`"
+        :class="`flex items-center gap-3 border-b border-border-subtle last:border-b-0 ${cellPad}`"
       >
         <!-- Name -->
         <div class="flex w-1/3 max-w-36 min-w-0 items-center gap-1.5">
@@ -199,11 +201,11 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         </div>
 
         <!-- Progress + used/total -->
-        <div :class="`min-w-0 flex-1 ${props.compact ? 'space-y-1' : 'space-y-1.5'}`">
+        <div :class="`min-w-0 flex-1 space-y-1.5`">
           <div
             v-if="quota.unlimited !== true && quota.isCreditBalance !== true"
-            :class="`${props.compact ? 'h-1' : 'h-1.5'} rounded-full overflow-hidden border ${getColorClasses(quota.remaining).bgLight} ${
-              quota.remaining === 0 ? 'border-black/10 dark:border-white/10' : 'border-transparent'
+            :class="`h-1.5 rounded-full overflow-hidden border ${getColorClasses(quota.remaining).bgLight} ${
+              quota.remaining === 0 ? 'border-border' : 'border-transparent'
             }`"
           >
             <div
@@ -213,7 +215,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
           </div>
 
           <div
-            :class="`flex items-center justify-between gap-1 min-w-0 ${props.compact ? 'text-[10px]' : 'text-xs'}`"
+            :class="`flex items-center justify-between gap-1 min-w-0 text-xs`"
           >
             <span
               class="text-text-muted truncate"
@@ -248,7 +250,7 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         </div>
 
         <!-- Reset time -->
-        <div class="min-w-0 shrink">
+        <div class="min-w-0 shrink sm:w-28 sm:shrink-0 sm:text-right">
           <template v-if="formatResetTime(quota.resetAt) !== '-' || formatResetTimeDisplay(quota.resetAt)">
             <template v-if="props.compact">
               <div
@@ -289,44 +291,22 @@ const hasHideAction = computed(() => typeof props.onHideQuota === "function");
         </div>
 
         <!-- Hide action -->
-        <button
+        <IconButton
           v-if="hasHideAction"
-          type="button"
-          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-black/5 hover:text-text-main dark:hover:bg-white/5"
-          title="Hide this quota row"
-          :aria-label="`Hide quota ${quota.name}`"
+          icon="visibility_off"
+          size="sm"
+          :label="`Hide quota ${quota.name}`"
           @click="props.onHideQuota?.(quota)"
-        >
-          <AppIcon name="visibility_off" class="text-[15px]" />
-        </button>
+        />
       </div>
     </div>
 
-    <div
-      v-if="totalPages > 1"
-      class="rounded-md border border-black/10 bg-black/2 px-2 py-1.5 dark:border-white/10 dark:bg-white/3"
-    >
-      <div class="flex items-center justify-between gap-2 text-[10px] text-text-muted">
-        <span> Showing {{ pageStart }}-{{ pageEnd }} of {{ sortedQuotas.length }} </span>
-        <span> Page {{ page }} / {{ totalPages }} </span>
-      </div>
-      <div class="mt-1.5 flex items-center justify-end gap-1">
-        <button
-          type="button"
-          :disabled="page === 1"
-          class="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
-          @click="page = Math.max(1, page - 1)"
-        >
-          Prev
-        </button>
-        <button
-          type="button"
-          :disabled="page === totalPages"
-          class="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
-          @click="page = Math.min(totalPages, page + 1)"
-        >
-          Next
-        </button>
+    <div v-if="totalPages > 1" class="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-text-muted">
+      <span>Showing {{ pageStart }}-{{ pageEnd }} of {{ sortedQuotas.length }}</span>
+      <div class="flex items-center gap-2">
+        <Button variant="outline" size="sm" :disabled="page === 1" @click="page = Math.max(1, page - 1)">Prev</Button>
+        <span class="tabular-nums">Page {{ page }} / {{ totalPages }}</span>
+        <Button variant="outline" size="sm" :disabled="page === totalPages" @click="page = Math.min(totalPages, page + 1)">Next</Button>
       </div>
     </div>
   </div>

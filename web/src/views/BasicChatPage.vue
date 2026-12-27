@@ -412,7 +412,7 @@ onBeforeUnmount(() => {
     />
 
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div class="flex shrink-0 items-center gap-1 border-b border-border-subtle px-2 py-1 xl:hidden">
+      <div class="flex shrink-0 items-center gap-2 border-b border-border-subtle px-3 py-2 xl:hidden">
         <button
           type="button"
           aria-haspopup="dialog"

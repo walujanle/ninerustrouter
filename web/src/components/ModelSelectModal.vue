@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 
 import CapacityBadges from "@/components/ui/CapacityBadges.vue";
 import ProviderIcon from "@/components/ui/ProviderIcon.vue";
+import Button from "@/components/ui/UiButton.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import { getModelKind, useModels } from "@/constants/models";
 import {
@@ -559,32 +560,33 @@ function handleClose() {
 <template>
   <Modal :is-open="props.isOpen" :title="props.title" :size="props.size" @close="handleClose">
     <!-- Info bar -->
-    <div class="flex items-center gap-2 mb-3 px-2.5 py-2 bg-primary/8 border border-primary/20 rounded-lg text-xs text-text-muted">
-      <AppIcon name="info" class="text-primary shrink-0" style="font-size: 14px" />
+    <div class="mb-4 flex items-center gap-2 text-sm text-text-muted">
+      <AppIcon name="info" class="shrink-0 text-[16px]" />
       <span>Select a model to add it. Select it again to remove it.</span>
     </div>
 
-    <!-- Search - compact -->
-    <div class="mb-3">
+    <!-- Search -->
+    <div class="mb-4">
       <div class="relative">
-        <AppIcon name="search" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted text-[16px]" />
+        <AppIcon name="search" class="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[16px]" />
         <input
           v-model="searchQuery"
           type="text"
-          placeholder="Search models or combos. Use !term to exclude, /regex/ for patterns"
+          placeholder="Search models or combos"
           aria-label="Search models and combos"
-          class="w-full pl-8 pr-20 py-2 bg-surface border border-border rounded text-xs focus:outline-none focus:ring-1 focus:ring-primary/50"
+          aria-describedby="model-search-help"
+          class="form-field pl-9 pr-24 focus:outline-none focus:ring-1 focus:ring-primary/50"
         />
         <div class="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
           <span
             v-if="parsedQuery.isRegex"
-            class="rounded bg-primary/15 px-1 py-0.5 text-[9px] font-medium text-primary"
+            class="rounded-md bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary"
             title="Regular expression"
             >regex</span
           >
           <span
             v-if="parsedQuery.negativeTerms.length > 0 && !parsedQuery.isRegex"
-            class="rounded bg-black/10 px-1 py-0.5 text-[9px] font-medium text-text-muted dark:bg-white/10"
+            class="rounded-md bg-black/10 px-1.5 py-0.5 text-xs font-medium text-text-muted dark:bg-white/10"
             title="Excluding terms"
             >!exclude</span
           >
@@ -592,55 +594,56 @@ function handleClose() {
             v-if="searchQuery"
             type="button"
             aria-label="Clear search"
-            class="flex size-5 items-center justify-center rounded text-text-muted hover:bg-black/5 hover:text-text-main dark:hover:bg-white/10"
+            class="grid size-7 place-items-center rounded-md text-text-muted hover:bg-surface-3 hover:text-text-main"
             @click="searchQuery = ''"
           >
             <AppIcon name="close" class="text-[14px]" />
           </button>
         </div>
       </div>
+      <p id="model-search-help" class="mt-2 text-xs text-text-muted">Use !term to leave results out, or /regex/ for a pattern.</p>
       <div
         v-if="!props.closeOnSelect && visibleModels.length > 0"
-        class="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-text-muted"
+        class="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-text-muted"
       >
         <span>{{ visibleModels.length }} models</span>
-        <div class="flex items-center gap-1">
-          <button
+        <div class="flex items-center gap-2">
+          <Button
             v-if="visibleUnadded.length > 0"
-            type="button"
-            class="rounded border border-border px-1.5 py-0.5 hover:border-primary/50 hover:text-primary"
+            variant="outline"
+            size="sm"
             @click="handleSelectAllVisible"
           >
             Select All ({{ visibleUnadded.length }})
-          </button>
-          <button
+          </Button>
+          <Button
             v-if="visibleAdded.length > 0"
-            type="button"
-            class="rounded border border-border px-1.5 py-0.5 hover:border-primary/50 hover:text-primary"
+            variant="outline"
+            size="sm"
             @click="handleDeselectAllVisible"
           >
             Deselect All ({{ visibleAdded.length }})
-          </button>
+          </Button>
         </div>
       </div>
     </div>
 
-    <!-- Models grouped by provider - compact -->
-    <div class="max-h-100 overflow-y-auto space-y-3">
+    <!-- Models grouped by provider -->
+    <div class="max-h-100 space-y-6 overflow-y-auto">
       <!-- Combos section - always first -->
       <div v-if="filteredCombos.length > 0">
-        <div class="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5">
+        <div class="sticky top-0 z-10 mb-2 flex items-center gap-2 bg-surface py-1">
           <AppIcon name="layers" class="text-primary text-[14px]" />
-          <span class="text-xs font-medium text-primary">Combos</span>
-          <span class="text-[10px] text-text-muted">({{ filteredCombos.length }})</span>
+          <span class="text-sm font-medium">Combos</span>
+          <span class="text-xs text-text-muted">({{ filteredCombos.length }})</span>
         </div>
-        <div class="flex flex-wrap gap-1.5">
+        <div class="flex flex-wrap gap-2">
           <button
             v-for="combo in filteredCombos"
             :key="combo.id"
             type="button"
             :class="`
-              px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer flex items-center gap-1
+              min-h-8 rounded-lg border px-3 py-1 text-left text-xs font-medium transition-colors pointer-coarse:min-h-10 flex items-center gap-2
               ${
 								props.selectedModel === combo.name
 									? 'bg-brand-700 text-white border-primary'
@@ -655,7 +658,7 @@ function handleClose() {
               v-if="props.addedModelValues.includes(combo.name)"
               name="check"
               class="leading-none"
-              style="font-size: 10px"
+              style="font-size: 14px"
             />
             {{ combo.name }}
           </button>
@@ -665,26 +668,26 @@ function handleClose() {
       <!-- Provider models -->
       <div v-for="(group, providerId) in filteredGroups" :key="providerId">
         <!-- Provider header -->
-        <div class="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5">
+        <div class="sticky top-0 z-10 mb-2 flex items-center gap-2 bg-surface py-1">
           <ProviderIcon
             :src="`/providers/${providerId}.png`"
             :alt="group.name"
-            :size="14"
+            :size="16"
             :fallback-text="(group.name || providerId).slice(0, 2).toUpperCase()"
             :fallback-color="group.color"
           />
-          <span class="text-xs font-medium text-primary">{{ group.name }}</span>
-          <span class="text-[10px] text-text-muted">({{ group.models.length }})</span>
+          <span class="text-sm font-medium">{{ group.name }}</span>
+          <span class="text-xs text-text-muted">({{ group.models.length }})</span>
         </div>
 
-        <div class="flex flex-wrap gap-1.5">
+        <div class="flex flex-wrap gap-2">
           <button
             v-for="model in group.models"
             :key="model.value"
             type="button"
             :title="model.isPlaceholder ? 'Select to pre-fill, then edit model ID in the input' : undefined"
             :class="`
-              px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer
+              min-h-8 rounded-lg border px-3 py-1 text-left text-xs font-medium transition-colors pointer-coarse:min-h-10
               ${
 								model.isPlaceholder
 									? 'border-dashed border-border text-text-muted hover:border-primary/50 hover:text-primary bg-surface italic'
@@ -697,20 +700,20 @@ function handleClose() {
             `"
             @click="handleSelect(model)"
           >
-            <span class="flex items-center gap-1">
+            <span class="flex items-center gap-2">
               <AppIcon
                 v-if="props.addedModelValues.includes(model.value) && !model.isPlaceholder"
                 name="check"
                 class="leading-none"
-                style="font-size: 10px"
+                style="font-size: 14px"
               />
               <template v-if="model.isPlaceholder">
-                <AppIcon name="edit" class="text-[11px]" />
+                <AppIcon name="edit" class="text-xs" />
                 {{ model.name }}
               </template>
               <template v-else-if="model.isCustom">
                 {{ model.name }}
-                <span class="text-[9px] opacity-60 font-normal">custom</span>
+                <span class="text-xs opacity-60 font-normal">custom</span>
                 <CapacityBadges :caps="getCaps(model.value) ?? model.caps" />
               </template>
               <template v-else>
@@ -724,7 +727,7 @@ function handleClose() {
 
       <div v-if="Object.keys(filteredGroups).length === 0 && filteredCombos.length === 0" class="text-center py-4 text-text-muted">
         <AppIcon name="search_off" class="text-2xl mb-1 block" />
-        <p class="text-xs">No models found</p>
+        <p class="text-sm">No models found</p>
       </div>
     </div>
   </Modal>

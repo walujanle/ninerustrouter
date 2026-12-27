@@ -90,7 +90,7 @@ function handleKeyDown(e: KeyboardEvent) {
             type="text"
             :value="modelId"
             placeholder="e.g. claude-opus-4-5"
-            class="flex-1 px-3 py-2 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+            class="form-field min-w-0 flex-1 focus:border-primary focus:outline-none"
             @input="(e: Event) => { modelId = (e.target as HTMLInputElement).value; testStatus = null; testError = ''; }"
             @keydown="handleKeyDown"
           />
@@ -104,13 +104,13 @@ function handleKeyDown(e: KeyboardEvent) {
             {{ testStatus === "testing" ? "Testing..." : "Test" }}
           </Button>
         </div>
-        <p class="text-xs text-text-muted mt-1">
-          Sent to provider as: <code class="font-mono bg-sidebar px-1 rounded">{{ stripAlias(modelId.trim()) || "model-id" }}</code>
+        <p class="mt-2 text-xs text-text-muted">
+          Sent to provider as: <code class="font-mono rounded bg-surface-2 px-1.5 py-0.5">{{ stripAlias(modelId.trim()) || "model-id" }}</code>
         </p>
       </div>
 
       <fieldset class="border-0 p-0 m-0 min-w-0">
-        <legend class="text-sm font-medium mb-1.5">Capabilities</legend>
+        <legend class="mb-3 text-sm font-medium">Capabilities</legend>
         <div class="flex flex-wrap gap-4">
           <Toggle
             v-for="(meta, key) in CAPACITY_META"
@@ -133,18 +133,10 @@ function handleKeyDown(e: KeyboardEvent) {
         <AppIcon name="cancel" class="text-base shrink-0" />
         <span>{{ testError || "Model not reachable" }}</span>
       </div>
-
-      <div class="flex gap-2 pt-1">
-        <Button variant="ghost" full-width size="sm" @click="emit('close')">Cancel</Button>
-        <Button
-          full-width
-          size="sm"
-          :disabled="!modelId.trim()"
-          @click="handleSave"
-        >
-          Add Model
-        </Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button :disabled="!modelId.trim()" @click="handleSave">Add Model</Button>
+    </template>
   </Modal>
 </template>

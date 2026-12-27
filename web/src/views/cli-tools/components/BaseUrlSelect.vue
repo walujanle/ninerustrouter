@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
+import IconButton from "@/components/ui/UiIconButton.vue";
 import { localEndpoint } from "@/constants/config";
 import {
 	deletePreset,
@@ -68,23 +69,14 @@ function removeSaved() {
       <select
         :value="selected"
         aria-label="Endpoint"
-        class="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
+        class="form-field min-w-0 flex-1 focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
         @change="select"
       >
         <option v-for="value in known" :key="value" :value="value">{{ value }}</option>
         <option :value="CUSTOM">Another URL</option>
         <option v-if="!isKnown && url.trim()" :value="SAVE">Save this URL to the list</option>
       </select>
-      <button
-        v-if="savedPreset"
-        type="button"
-        aria-label="Remove this URL from the list"
-        title="Remove this URL from the list"
-        class="shrink-0 rounded p-1.5 text-text-muted hover:text-danger"
-        @click="removeSaved"
-      >
-        <AppIcon name="delete" class="text-[16px]" />
-      </button>
+      <IconButton v-if="savedPreset" icon="delete" variant="danger" label="Remove this URL from the list" @click="removeSaved" />
     </div>
     <input
       v-if="!isKnown"
@@ -92,7 +84,7 @@ function removeSaved() {
       type="url"
       aria-label="Endpoint URL"
       placeholder="https://example.com/v1"
-      class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
+      class="form-field focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
       @input="custom = true"
     />
   </div>

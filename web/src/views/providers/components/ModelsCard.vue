@@ -70,7 +70,7 @@ async function handleAdd(modelId: string) {
     </div>
     <p v-if="testError" class="mb-3 text-xs text-danger wrap-break-word">{{ testError }}</p>
 
-    <div class="flex flex-wrap gap-3">
+    <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
       <ModelRow
         v-for="model in builtInModels"
         :key="model.id"
@@ -100,10 +100,10 @@ async function handleAdd(modelId: string) {
 
       <button
         type="button"
-        class="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-black/15 dark:border-white/15 text-xs text-text-muted hover:text-primary hover:border-primary/40 transition-colors"
+        class="flex min-h-14 items-center justify-center gap-2 rounded-lg border border-dashed border-primary/40 px-4 py-3 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
         @click="showAddCustomModel = true"
       >
-        <AppIcon name="add" class="text-sm" />
+        <AppIcon name="add" class="text-[16px]" />
         Add Model
       </button>
     </div>

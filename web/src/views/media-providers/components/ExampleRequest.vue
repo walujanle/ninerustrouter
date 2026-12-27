@@ -44,9 +44,9 @@ const shownCurl = computed(() => curl(props.apiKey ? maskKey(props.apiKey) : "YO
 </script>
 
 <template>
-  <div class="mt-1">
-    <div class="mb-1.5 flex items-center justify-between gap-2">
-      <h3 class="text-xs font-semibold text-text-muted">Request</h3>
+  <div class="mt-2">
+    <div class="mb-2 flex items-center justify-between gap-3">
+      <h3 class="text-sm font-medium">Request</h3>
       <div class="flex items-center gap-2">
         <Button size="sm" variant="ghost" :icon="copied === 'curl' ? 'check' : 'content_copy'" @click="copy(curl(apiKey || 'YOUR_KEY'), 'curl')">
           {{ copied === "curl" ? "Copied" : "Copy" }}
@@ -54,14 +54,14 @@ const shownCurl = computed(() => curl(props.apiKey ? maskKey(props.apiKey) : "YO
         <Button size="sm" icon="play_arrow" :loading="running" :disabled="!canRun" @click="emit('run')">Run</Button>
       </div>
     </div>
-    <pre class="whitespace-pre-wrap wrap-anywhere rounded-lg bg-sidebar px-3 py-2.5 font-mono text-xs text-text-main">{{ shownCurl }}</pre>
+    <pre class="whitespace-pre-wrap wrap-anywhere rounded-lg bg-surface-2 p-4 font-mono text-xs text-text-main">{{ shownCurl }}</pre>
   </div>
 
   <p v-if="error" role="alert" class="wrap-anywhere text-xs text-danger">{{ error }}</p>
 
   <div>
-    <div class="mb-1.5 flex items-center justify-between gap-2">
-      <h3 aria-live="polite" class="text-xs font-semibold text-text-muted">
+    <div class="mb-2 flex items-center justify-between gap-3">
+      <h3 aria-live="polite" class="text-sm font-medium">
         {{ latencyMs === undefined ? "Example response" : `Response in ${latencyMs} ms` }}
       </h3>
       <Button
@@ -74,6 +74,6 @@ const shownCurl = computed(() => curl(props.apiKey ? maskKey(props.apiKey) : "YO
         {{ copied === "response" ? "Copied" : "Copy" }}
       </Button>
     </div>
-    <pre class="whitespace-pre-wrap wrap-anywhere rounded-lg bg-sidebar px-3 py-2.5 font-mono text-xs text-text-muted">{{ response }}</pre>
+    <pre class="whitespace-pre-wrap wrap-anywhere rounded-lg bg-surface-2 p-4 font-mono text-xs text-text-muted">{{ response }}</pre>
   </div>
 </template>

@@ -11,7 +11,7 @@ const theme = useThemeStore();
 
 const variants: Record<string, string> = {
 	default: cn(
-		"flex items-center justify-center size-10 rounded-full",
+		"flex items-center justify-center size-10 rounded-lg",
 		"text-text-muted hover:text-text-main",
 		"hover:bg-surface-2 transition-colors",
 	),
@@ -37,7 +37,7 @@ const variants: Record<string, string> = {
     <AppIcon
       :name="theme.isDark ? 'light_mode' : 'dark_mode'"
       :class="cn(
-        'text-[22px]',
+        'text-[20px]',
         props.variant === 'card' && 'transition-transform duration-300 group-hover:rotate-12',
       )"
     />

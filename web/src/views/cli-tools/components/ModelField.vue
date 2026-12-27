@@ -32,19 +32,19 @@ const picking = ref(false);
         :aria-label="label"
         :placeholder="placeholder"
         spellcheck="false"
-        class="w-full rounded-lg border border-border bg-surface-2 py-2 pl-3 pr-9 text-sm focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
+        class="form-field pr-10 focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
       />
       <button
         v-if="model"
         type="button"
         :aria-label="`Clear ${label}`"
-        class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-danger"
+        class="absolute right-1 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-text-muted hover:text-danger"
         @click="model = ''"
       >
         <AppIcon name="close" class="text-[14px]" />
       </button>
     </div>
-    <Button variant="secondary" size="sm" :aria-label="`Choose ${label}`" @click="picking = true">Choose</Button>
+    <Button variant="secondary" :aria-label="`Choose ${label}`" @click="picking = true">Choose</Button>
     <ModelSelectModal
       v-if="picking"
       is-open

@@ -1,21 +1,24 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { cn } from "@/utils/cn";
 
 defineOptions({ inheritAttrs: false });
 
 const props = withDefaults(
 	defineProps<{
-		variant?: "primary" | "secondary" | "outline" | "ghost" | "danger" | "success";
+		variant?: "primary" | "secondary" | "outline" | "ghost" | "danger" | "danger-ghost" | "success";
 		size?: "sm" | "md" | "lg";
 		type?: "button" | "submit" | "reset";
 		icon?: string;
 		iconRight?: string;
 		disabled?: boolean;
 		loading?: boolean;
+		// A switched-on state, for buttons that carry `aria-pressed`.
+		active?: boolean;
 		fullWidth?: boolean;
 		className?: string;
 	}>(),
-	{ variant: "primary", size: "md", type: "button", disabled: false, loading: false, fullWidth: false },
+	{ variant: "primary", size: "md", type: "button", disabled: false, loading: false, active: false, fullWidth: false },
 );
 
 const variants: Record<string, string> = {
@@ -27,15 +30,23 @@ const variants: Record<string, string> = {
 	ghost: "text-text-muted hover:bg-surface-2 hover:text-text-main",
 	danger:
 		"bg-red-700 hover:bg-red-800 text-white shadow-sm disabled:bg-surface-3 disabled:text-text-muted",
+	"danger-ghost": "text-danger hover:bg-danger/10",
 	success:
 		"bg-green-700 hover:bg-green-800 text-white shadow-sm disabled:bg-surface-3 disabled:text-text-muted",
 };
 
 const sizes: Record<string, string> = {
-	sm: "min-h-8 px-3 py-1 text-xs rounded-lg",
-	md: "min-h-9 px-4 py-1.5 text-sm rounded-lg",
-	lg: "min-h-11 px-6 py-2 text-sm rounded-lg",
+	sm: "min-h-8 pointer-coarse:min-h-10 px-3 py-1 text-xs",
+	md: "min-h-9 pointer-coarse:min-h-11 px-4 py-1.5 text-sm",
+	lg: "min-h-11 px-6 py-2 text-sm",
 };
+
+const look = computed(() => {
+	if (!props.active) return variants[props.variant];
+	return cn("bg-primary/10 text-primary hover:bg-primary/15", props.variant === "outline" && "border border-primary/40");
+});
+
+const iconSize = computed(() => (props.size === "sm" ? "text-[16px]" : "text-[18px]"));
 </script>
 
 <template>
@@ -43,9 +54,9 @@ const sizes: Record<string, string> = {
     v-bind="$attrs"
     :type="props.type"
     :class="cn(
-      'inline-flex items-center justify-center gap-2 font-semibold transition-colors duration-150 ease-out cursor-pointer',
+      'inline-flex items-center justify-center gap-2 rounded-lg font-semibold transition-colors duration-150 ease-out cursor-pointer',
       'disabled:opacity-60 disabled:cursor-not-allowed',
-      variants[props.variant],
+      look,
       sizes[props.size],
       props.fullWidth && 'w-full',
       props.className,
@@ -53,9 +64,9 @@ const sizes: Record<string, string> = {
     :aria-busy="props.loading"
     :disabled="props.disabled || props.loading"
   >
-    <AppIcon v-if="props.loading" name="progress_activity" class="animate-spin text-[18px]" />
-    <AppIcon v-else-if="props.icon" :name="props.icon" class="text-[18px]" />
+    <AppIcon v-if="props.loading" name="progress_activity" :class="['animate-spin', iconSize]" />
+    <AppIcon v-else-if="props.icon" :name="props.icon" :class="iconSize" />
     <slot />
-    <AppIcon v-if="props.iconRight && !props.loading" :name="props.iconRight" class="text-[18px]" />
+    <AppIcon v-if="props.iconRight && !props.loading" :name="props.iconRight" :class="iconSize" />
   </button>
 </template>

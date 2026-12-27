@@ -85,7 +85,7 @@ const bgClass = computed(() => (props.color ? "" : "bg-gray-900"));
     <div
       v-if="visible"
       role="tooltip"
-      :class="`pointer-events-none fixed z-[60] w-max max-w-56 rounded px-2 py-1 text-[11px] leading-snug ${bgClass} text-white whitespace-normal shadow-lg`"
+      :class="`pointer-events-none fixed z-[60] w-max max-w-56 rounded px-2 py-1 text-xs leading-snug ${bgClass} text-white whitespace-normal shadow-lg`"
       :style="{
         top: `${coords.top}px`,
         left: `${coords.left}px`,

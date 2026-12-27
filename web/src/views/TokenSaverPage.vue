@@ -79,13 +79,13 @@ onMounted(() => settingsStore.fetchSettings({ force: true }));
       <Button variant="outline" @click="settingsStore.fetchSettings()">Retry</Button>
     </div>
     <div v-else class="divide-y divide-border">
-      <div class="flex items-center justify-between gap-4 pb-4">
+      <div class="flex items-center justify-between gap-6 pb-6">
         <div class="min-w-0">
           <h2 class="font-medium">
             Shorter tool output
-            <a href="https://github.com/rtk-ai/rtk" target="_blank" rel="noreferrer" class="text-xs font-normal text-primary underline">RTK</a>
+            <a href="https://github.com/rtk-ai/rtk" target="_blank" rel="noreferrer" class="ml-1 text-xs font-normal text-primary underline">RTK</a>
           </h2>
-          <p class="text-sm text-text-muted">Compresses git, grep, ls, tree and log output before it reaches the model.</p>
+          <p class="mt-1 text-sm text-text-muted">Compresses git, grep, ls, tree and log output before it reaches the model.</p>
         </div>
         <Toggle
           aria-label="Shorter tool output"
@@ -95,14 +95,14 @@ onMounted(() => settingsStore.fetchSettings({ force: true }));
         />
       </div>
 
-      <div v-for="saver in STYLE_SAVERS" :key="saver.name" class="py-4">
-        <div class="flex items-center justify-between gap-4">
+      <div v-for="saver in STYLE_SAVERS" :key="saver.name" class="py-6">
+        <div class="flex items-center justify-between gap-6">
           <div class="min-w-0">
             <h2 class="font-medium">
               {{ saver.title }}
-              <a :href="saver.url" target="_blank" rel="noreferrer" class="text-xs font-normal text-primary underline">{{ saver.name }}</a>
+              <a :href="saver.url" target="_blank" rel="noreferrer" class="ml-1 text-xs font-normal text-primary underline">{{ saver.name }}</a>
             </h2>
-            <p class="text-sm text-text-muted">{{ saver.description }}</p>
+            <p class="mt-1 text-sm text-text-muted">{{ saver.description }}</p>
           </div>
           <Toggle
             :aria-label="saver.title"
@@ -111,7 +111,7 @@ onMounted(() => settingsStore.fetchSettings({ force: true }));
             @update:model-value="settingsStore.patchSettings({ [saver.enabledField]: $event })"
           />
         </div>
-        <div v-if="settings[saver.enabledField] === true" class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div v-if="settings[saver.enabledField] === true" class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
           <SegmentedControl
             size="sm"
             :aria-label="`${saver.title} level`"
@@ -123,11 +123,11 @@ onMounted(() => settingsStore.fetchSettings({ force: true }));
         </div>
       </div>
 
-      <div class="pt-4">
-        <div class="flex items-center justify-between gap-4">
+      <div class="pt-6">
+        <div class="flex items-center justify-between gap-6">
           <div class="min-w-0">
             <h2 class="font-medium">Custom system prompt</h2>
-            <p class="text-sm text-text-muted">Adds your own instruction to every request.</p>
+            <p class="mt-1 text-sm text-text-muted">Adds your own instruction to every request.</p>
           </div>
           <Toggle
             aria-label="Custom system prompt"
@@ -136,7 +136,7 @@ onMounted(() => settingsStore.fetchSettings({ force: true }));
             @update:model-value="settingsStore.patchSettings({ customPromptEnabled: $event })"
           />
         </div>
-        <div v-if="settings.customPromptEnabled === true" class="mt-3">
+        <div v-if="settings.customPromptEnabled === true" class="mt-4">
           <!-- Saved on change, which fires when the field loses focus. -->
           <textarea
             aria-label="Custom system prompt text"
@@ -147,7 +147,7 @@ onMounted(() => settingsStore.fetchSettings({ force: true }));
             class="w-full rounded-lg border border-border bg-surface-2 p-3 text-sm text-text-main focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
             @change="savePrompt"
           />
-          <p id="custom-prompt-help" class="mt-1 text-xs text-text-muted">
+          <p id="custom-prompt-help" class="mt-2 text-xs text-text-muted">
             Saved when you leave the field. Applies to every provider and model. An empty prompt adds nothing.
           </p>
         </div>

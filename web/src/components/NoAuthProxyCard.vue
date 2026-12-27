@@ -84,13 +84,13 @@ const rotationHint = computed(() => {
 
 <template>
   <Card>
-    <div class="flex items-center gap-3 mb-4">
-      <div class="inline-flex items-center justify-center w-10 h-10 rounded-full bg-green-500/10 text-green-500">
+    <div class="mb-6 flex items-center gap-4">
+      <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2 text-text-muted">
         <AppIcon name="lock_open" class="text-[20px]" />
       </div>
       <div class="flex-1">
         <p class="text-sm font-medium">No authentication required</p>
-        <p class="text-xs text-text-muted">This provider works without an account. You can send its requests through a proxy pool.</p>
+        <p class="mt-1 text-sm text-text-muted">This provider works without an account. You can send its requests through a proxy pool.</p>
       </div>
       <Badge v-if="savedFlash" variant="success" size="sm">Saved</Badge>
     </div>

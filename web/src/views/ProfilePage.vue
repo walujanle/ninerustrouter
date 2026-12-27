@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Input from "@/components/ui/UiInput.vue";
@@ -10,12 +11,15 @@ import { useProviders } from "@/constants/providers";
 import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
 import { get, patch, post } from "@/utils/api";
-import { cn } from "@/utils/cn";
 import { logOut, stopServer } from "@/utils/session";
 
 type Status = { type: string; message: string };
 
-const THEME_OPTIONS: Array<"light" | "dark" | "system"> = ["light", "dark", "system"];
+const THEME_CHOICES = [
+	{ value: "light", label: "Light", icon: "light_mode" },
+	{ value: "dark", label: "Dark", icon: "dark_mode" },
+	{ value: "system", label: "System", icon: "contrast" },
+];
 
 const themeStore = useThemeStore();
 const settingsStore = useSettingsStore();
@@ -320,53 +324,38 @@ function cancelBackup() {
 </script>
 
 <template>
-  <div class="max-w-2xl mx-auto px-4 sm:px-0">
+  <div class="mx-auto max-w-2xl">
     <div class="flex flex-col gap-6">
       <div v-if="settingsError" role="alert">
         {{ settingsError }}
         <Button variant="ghost" @click="reloadSettings">Retry</Button>
       </div>
       <Card>
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
-          <div class="flex items-center gap-3 sm:gap-4">
-            <div class="size-10 sm:size-12 rounded-lg bg-green-500/10 text-green-500 flex items-center justify-center shrink-0">
-              <AppIcon name="computer" class="text-xl sm:text-2xl" />
+        <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex items-center gap-4">
+            <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2 text-text-muted">
+              <AppIcon name="computer" class="text-[20px]" />
             </div>
             <div>
-              <h2 class="text-lg sm:text-xl font-semibold">Dashboard</h2>
+              <h2 class="text-lg font-semibold">Dashboard</h2>
               <p class="text-sm text-text-muted">{{ isRemoteHost ? "Remote connection" : "Local connection" }}</p>
             </div>
           </div>
-          <div class="inline-flex p-1 rounded-lg bg-black/5 dark:bg-white/5 w-full sm:w-auto">
-            <button
-              v-for="option in THEME_OPTIONS"
-              :key="option"
-              type="button"
-              :class="cn(
-                'flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-md font-medium transition-all flex-1 sm:flex-initial',
-                themeStore.theme === option
-                  ? 'bg-white dark:bg-white/10 text-text-main shadow-sm'
-                  : 'text-text-muted hover:text-text-main'
-              )"
-              :aria-pressed="themeStore.theme === option"
-              @click="themeStore.setTheme(option)"
-            >
-              <AppIcon
-                :name="option === 'light' ? 'light_mode' : option === 'dark' ? 'dark_mode' : 'contrast'"
-                class="text-[18px]"
-              />
-              <span class="capitalize text-xs sm:text-sm">{{ option }}</span>
-            </button>
-          </div>
+          <SegmentedControl
+            size="sm"
+            aria-label="Theme"
+            class="w-full sm:w-auto"
+            :options="THEME_CHOICES"
+            :model-value="themeStore.theme"
+            @update:model-value="themeStore.setTheme($event as typeof themeStore.theme)"
+          />
         </div>
-        <div class="flex flex-col gap-3 pt-4 border-t border-border">
-          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between p-3 rounded-lg bg-bg border border-border gap-2">
+        <div class="flex flex-col gap-4 border-t border-border-subtle pt-6">
             <div>
-              <p class="font-medium text-sm sm:text-base">Configuration backups</p>
-              <p class="text-xs sm:text-sm text-text-muted">Backups contain credentials. Keep them private. Import replaces the included settings and connections. Usage history stays on the server.</p>
+              <p class="text-sm font-medium">Configuration backups</p>
+              <p class="mt-1 text-sm text-text-muted">Backups contain credentials. Keep them private. Import replaces the included settings and connections. Usage history stays on the server.</p>
             </div>
-          </div>
-          <div class="flex flex-col sm:flex-row gap-2">
+          <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             <Button
               variant="secondary"
               icon="download"
@@ -413,17 +402,17 @@ function cancelBackup() {
 
       <!-- Security -->
       <Card>
-        <div class="flex items-center gap-3 mb-4">
-          <div class="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
+        <div class="mb-6 flex items-center gap-4">
+          <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2 text-text-muted">
             <AppIcon name="shield" class="text-[20px]" />
           </div>
-          <h3 class="text-base sm:text-lg font-semibold">Security</h3>
+          <h2 class="text-lg font-semibold">Security</h2>
         </div>
-        <div class="flex flex-col gap-4">
-          <div class="flex items-start sm:items-center justify-between gap-4">
+        <div class="flex flex-col gap-6">
+          <div class="flex items-center justify-between gap-6">
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Require local login</p>
-              <p class="text-xs sm:text-sm text-text-muted">
+              <p class="text-sm font-medium">Require local login</p>
+              <p class="mt-1 text-sm text-text-muted">
                 Turn off to skip sign-in on this computer. Remote and proxied connections always require login.
               </p>
             </div>
@@ -434,7 +423,7 @@ function cancelBackup() {
             />
           </div>
           <form
-            class="flex flex-col gap-4 pt-4 border-t border-border/50"
+            class="flex flex-col gap-4 border-t border-border-subtle pt-6"
             @submit.prevent="handlePasswordChange"
           >
             <div v-if="settings.hasPassword" class="flex flex-col gap-2">
@@ -475,7 +464,7 @@ function cancelBackup() {
 
             <p
               v-if="passStatus.message" role="status"
-              :class="['text-xs sm:text-sm', passStatus.type === 'error' ? 'text-danger' : 'text-success']"
+              :class="['text-sm', passStatus.type === 'error' ? 'text-danger' : 'text-success']"
             >
               {{ passStatus.message }}
             </p>
@@ -491,17 +480,17 @@ function cancelBackup() {
 
       <!-- Routing Preferences -->
       <Card>
-        <div class="flex items-center gap-3 mb-4">
-          <div class="p-2 rounded-lg bg-blue-500/10 text-blue-500 shrink-0">
+        <div class="mb-6 flex items-center gap-4">
+          <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2 text-text-muted">
             <AppIcon name="route" class="text-[20px]" />
           </div>
-          <h3 class="text-base sm:text-lg font-semibold">Routing Strategy</h3>
+          <h2 class="text-lg font-semibold">Routing Strategy</h2>
         </div>
-        <div class="flex flex-col gap-4">
-          <div class="flex items-start sm:items-center justify-between gap-4">
+        <div class="flex flex-col gap-6">
+          <div class="flex items-center justify-between gap-6">
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Round Robin</p>
-              <p class="text-xs sm:text-sm text-text-muted">
+              <p class="text-sm font-medium">Round Robin</p>
+              <p class="mt-1 text-sm text-text-muted">
                 Rotate between accounts. When off, accounts are used in priority order.
               </p>
             </div>
@@ -515,11 +504,11 @@ function cancelBackup() {
           <!-- Sticky Round Robin Limit -->
           <div
             v-if="settings.fallbackStrategy === 'round-robin'"
-            class="flex items-start sm:items-center justify-between gap-4 pt-2 border-t border-border/50"
+            class="flex items-center justify-between gap-6 border-t border-border-subtle pt-6"
           >
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Sticky Limit</p>
-              <p class="text-xs sm:text-sm text-text-muted">
+              <p class="text-sm font-medium">Sticky Limit</p>
+              <p class="mt-1 text-sm text-text-muted">
                 Calls per account before switching
               </p>
             </div>
@@ -536,10 +525,10 @@ function cancelBackup() {
           </div>
 
           <!-- Combo Round Robin -->
-          <div class="flex items-start sm:items-center justify-between gap-4 pt-4 border-t border-border/50">
+          <div class="flex items-center justify-between gap-6 border-t border-border-subtle pt-6">
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Combo Round Robin</p>
-              <p class="text-xs sm:text-sm text-text-muted">
+              <p class="text-sm font-medium">Combo Round Robin</p>
+              <p class="mt-1 text-sm text-text-muted">
                 Rotate between the models of a combo. When off, a combo starts with its first model.
               </p>
             </div>
@@ -553,11 +542,11 @@ function cancelBackup() {
           <!-- Combo Sticky Round Robin Limit -->
           <div
             v-if="settings.comboStrategy === 'round-robin'"
-            class="flex items-center justify-between pt-2 border-t border-border/50"
+            class="flex items-center justify-between gap-6 border-t border-border-subtle pt-6"
           >
             <div>
-              <p class="font-medium">Combo Sticky Limit</p>
-              <p class="text-sm text-text-muted">
+              <p class="text-sm font-medium">Combo Sticky Limit</p>
+              <p class="mt-1 text-sm text-text-muted">
                 Calls per combo model before switching
               </p>
             </div>
@@ -577,18 +566,18 @@ function cancelBackup() {
 
       <!-- Network -->
       <Card>
-        <div class="flex items-center gap-3 mb-4">
-          <div class="p-2 rounded-lg bg-purple-500/10 text-purple-500 shrink-0">
+        <div class="mb-6 flex items-center gap-4">
+          <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2 text-text-muted">
             <AppIcon name="wifi" class="text-[20px]" />
           </div>
-          <h3 class="text-base sm:text-lg font-semibold">Network</h3>
+          <h2 class="text-lg font-semibold">Network</h2>
         </div>
 
-        <div class="flex flex-col gap-4">
-          <div class="flex items-start sm:items-center justify-between gap-4">
+        <div class="flex flex-col gap-6">
+          <div class="flex items-center justify-between gap-6">
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Outbound Proxy</p>
-              <p class="text-xs sm:text-sm text-text-muted">Send OAuth and provider requests through a proxy.</p>
+              <p class="text-sm font-medium">Outbound Proxy</p>
+              <p class="text-sm text-text-muted">Send OAuth and provider requests through a proxy.</p>
             </div>
             <Toggle aria-label="Outbound proxy"
               :model-value="settings.outboundProxyEnabled === true"
@@ -599,7 +588,7 @@ function cancelBackup() {
 
           <form
             v-if="settings.outboundProxyEnabled === true"
-            class="flex flex-col gap-4 pt-2 border-t border-border/50"
+            class="flex flex-col gap-4 border-t border-border-subtle pt-6"
             @submit.prevent="saveProxy(proxyForm, 'Proxy settings saved.')"
           >
             <div class="flex flex-col gap-2">
@@ -610,10 +599,10 @@ function cancelBackup() {
                 :disabled="busy || proxyLoading"
                 @update:model-value="proxyForm = { ...proxyForm, outboundProxyUrl: $event }"
               />
-              <p class="text-xs sm:text-sm text-text-muted">Leave empty to use the proxy from the environment, if one is set.</p>
+              <p class="text-sm text-text-muted">Leave empty to use the proxy from the environment, if one is set.</p>
             </div>
 
-            <div class="flex flex-col gap-2 pt-2 border-t border-border/50">
+            <div class="flex flex-col gap-2 border-t border-border-subtle pt-6">
               <Input
                 label="No Proxy"
                 placeholder="localhost,127.0.0.1"
@@ -621,10 +610,10 @@ function cancelBackup() {
                 :disabled="busy || proxyLoading"
                 @update:model-value="proxyForm = { ...proxyForm, outboundNoProxy: $event }"
               />
-              <p class="text-xs sm:text-sm text-text-muted">Comma-separated hosts that skip the proxy.</p>
+              <p class="text-sm text-text-muted">Comma-separated hosts that skip the proxy.</p>
             </div>
 
-            <div class="pt-2 border-t border-border/50 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div class="border-t border-border-subtle pt-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <Button
                 type="button"
                 variant="secondary"
@@ -643,7 +632,7 @@ function cancelBackup() {
 
           <p
             v-if="proxyStatus.message" role="status"
-            :class="['text-xs sm:text-sm pt-2 border-t border-border/50', proxyStatus.type === 'error' ? 'text-danger' : 'text-success']"
+            :class="['text-sm border-t border-border-subtle pt-6', proxyStatus.type === 'error' ? 'text-danger' : 'text-success']"
           >
             {{ proxyStatus.message }}
           </p>
@@ -652,17 +641,17 @@ function cancelBackup() {
 
       <!-- Updates -->
       <Card>
-        <div class="flex items-center gap-3 mb-4">
-          <div class="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
+        <div class="mb-6 flex items-center gap-4">
+          <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2 text-text-muted">
             <AppIcon name="system_update" class="text-[20px]" />
           </div>
-          <h3 class="text-base sm:text-lg font-semibold">Updates</h3>
+          <h2 class="text-lg font-semibold">Updates</h2>
         </div>
-        <div class="flex flex-col gap-4">
-          <div class="flex items-start sm:items-center justify-between gap-4">
+        <div class="flex flex-col gap-6">
+          <div class="flex items-center justify-between gap-6">
             <div class="flex-1 min-w-0">
-              <p class="font-medium text-sm sm:text-base">Automatically check for updates</p>
-              <p class="text-xs sm:text-sm text-text-muted">
+              <p class="text-sm font-medium">Automatically check for updates</p>
+              <p class="mt-1 text-sm text-text-muted">
                 Checks the GitHub release once a day and at startup. When off, no check runs.
               </p>
             </div>
@@ -672,7 +661,7 @@ function cancelBackup() {
               @update:model-value="save({ autoUpdateCheck: $event })"
             />
           </div>
-          <div class="text-xs sm:text-sm text-text-muted pt-4 border-t border-border/50 flex flex-col gap-1">
+          <div class="text-sm text-text-muted border-t border-border-subtle pt-6 flex flex-col gap-1">
             <p>Current: v{{ APP_CONFIG.version }}</p>
             <p>
               Latest:
@@ -691,12 +680,12 @@ function cancelBackup() {
       </Card>
 
       <!-- Account actions -->
-      <div class="flex flex-col sm:flex-row gap-2">
+      <div class="flex flex-col gap-3 sm:flex-row">
         <Button
-          variant="outline"
+          variant="danger-ghost"
           full-width
           icon="power_settings_new"
-          class-name="text-danger border-danger/40 hover:bg-danger/10 hover:border-danger/60"
+          class-name="border border-danger/40"
           @click="stopServer"
         >
           Stop the server
@@ -712,7 +701,7 @@ function cancelBackup() {
       </div>
 
       <!-- App Info -->
-      <div class="text-center text-xs sm:text-sm text-text-muted py-4">
+      <div class="text-center text-sm text-text-muted py-4">
         <p>{{ APP_CONFIG.name }} v{{ APP_CONFIG.version }}</p>
       </div>
     </div>
@@ -735,7 +724,7 @@ function cancelBackup() {
         </p>
         <fieldset v-else>
           <legend class="mb-1.5 text-sm font-medium text-text-main">Providers to include</legend>
-          <div class="overflow-hidden rounded-[10px] border border-border">
+          <div class="overflow-hidden rounded-lg border border-border">
             <label class="flex cursor-pointer items-center gap-3 border-b border-border bg-surface-2 px-3 py-2.5 text-sm">
               <input
                 v-model="allProvidersSelected"
@@ -773,7 +762,7 @@ function cancelBackup() {
       />
       <template #footer>
         <Button
-          variant="ghost"
+          variant="outline"
           :disabled="dbLoading"
           @click="cancelBackup"
         >

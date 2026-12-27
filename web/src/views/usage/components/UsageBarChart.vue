@@ -6,11 +6,10 @@ import { Bar } from "vue-chartjs";
 import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { fmtCompactTokens } from "@/utils/formatTokens";
-import { hexToRgba, tooltipStyle, useTickColor } from "./chartStyle";
+import { hexToRgba, tooltipStyle, useChartColors } from "./chartStyle";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ChartTooltip);
 
-const COLORS = ["#6366f1", "#14b8a6", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#10b981", "#f97316"];
 const MEASURES = [
 	{ value: "tokens", label: "Tokens" },
 	{ value: "requests", label: "Requests" },
@@ -26,7 +25,7 @@ const props = defineProps<{
 }>();
 
 const measure = ref("tokens");
-const tickColor = useTickColor();
+const { tickColor, seriesColor } = useChartColors();
 
 const bars = computed(() =>
 	props.rows
@@ -53,15 +52,16 @@ const chartData = computed(() => ({
 	datasets: [
 		{
 			data: bars.value.map(({ value }) => value),
-			backgroundColor: bars.value.map((_, i) => hexToRgba(COLORS[i % COLORS.length], 0.85)),
-			hoverBackgroundColor: bars.value.map((_, i) => COLORS[i % COLORS.length]),
+			backgroundColor: hexToRgba(seriesColor.value, 0.85),
+			hoverBackgroundColor: seriesColor.value,
 			borderRadius: 4,
+			maxBarThickness: 48,
 		},
 	],
 }));
 
 const chartOptions = computed(() => {
-	const ticks = { color: tickColor.value, font: { size: 10 } };
+	const ticks = { color: tickColor.value, font: { size: 12 } };
 	const names = {
 		grid: { display: false },
 		border: { display: false },
@@ -95,13 +95,13 @@ const chartOptions = computed(() => {
 </script>
 
 <template>
-  <Card class="flex min-w-0 flex-col gap-3 p-3 sm:p-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+  <Card class="flex min-w-0 flex-col gap-6">
+    <div class="flex flex-wrap items-center justify-between gap-4">
       <h2 class="text-sm font-semibold">{{ title }}</h2>
       <SegmentedControl v-model="measure" size="sm" :aria-label="`${title} measure`" :options="MEASURES" />
     </div>
-    <p v-if="!bars.length" class="flex h-45 items-center justify-center text-sm text-text-muted">No usage yet.</p>
-    <div v-else class="h-45 w-full">
+    <p v-if="!bars.length" class="flex h-50 items-center justify-center text-sm text-text-muted">No usage yet.</p>
+    <div v-else class="h-50 w-full">
       <Bar role="img" :aria-label="summary" :data="chartData" :options="chartOptions" />
     </div>
   </Card>

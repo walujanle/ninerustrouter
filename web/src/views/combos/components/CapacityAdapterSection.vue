@@ -17,14 +17,12 @@ function setEntry(key: string, entry: CapEntry) {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="min-w-0">
-        <p class="text-sm font-medium">Vision Adapter</p>
-        <p class="text-xs text-text-muted mt-0.5">
-          Your model can&apos;t read image/audio? Auto-switches to a model in the pool below.
-        </p>
-      </div>
+  <section class="mt-2 flex flex-col gap-4">
+    <div>
+      <h2 class="text-lg font-semibold">Vision Adapter</h2>
+      <p class="mt-1 text-sm text-text-muted">
+        Your model can&apos;t read image/audio? Auto-switches to a model in the pool below.
+      </p>
     </div>
     <div class="flex flex-col gap-4">
       <CapacityAdapterCap
@@ -37,5 +35,5 @@ function setEntry(key: string, entry: CapEntry) {
         @change="setEntry(cap.key, $event)"
       />
     </div>
-  </div>
+  </section>
 </template>

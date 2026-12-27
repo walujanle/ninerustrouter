@@ -8,6 +8,7 @@ import CardSkeleton from "@/components/ui/CardSkeleton.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 import Modal from "@/components/ui/UiModal.vue";
+import Select from "@/components/ui/UiSelect.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { getModelKind, useModels } from "@/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider, useProviders } from "@/constants/providers";
@@ -649,7 +650,7 @@ watch(connections, () => {
 </script>
 
 <template>
-  <div v-if="loading" class="flex flex-col gap-8">
+  <div v-if="loading" class="flex flex-col gap-6">
     <CardSkeleton />
     <CardSkeleton />
   </div>
@@ -661,14 +662,14 @@ watch(connections, () => {
     </RouterLink>
   </div>
 
-  <div v-else class="flex min-w-0 flex-col gap-6 px-1 sm:gap-8 sm:px-0">
+  <div v-else class="flex min-w-0 flex-col gap-6">
     <!-- Header -->
     <div class="min-w-0">
       <RouterLink
         to="/dashboard/providers"
-        class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary transition-colors mb-4"
+        class="inline-flex items-center gap-2 text-sm text-text-muted hover:text-primary transition-colors mb-6"
       >
-        <AppIcon name="arrow_back" class="text-lg" />
+        <AppIcon name="arrow_back" class="text-[16px]" />
         Back to Providers
       </RouterLink>
       <div class="flex min-w-0 items-center gap-3 sm:gap-4">
@@ -701,13 +702,13 @@ watch(connections, () => {
               :href="providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website"
               target="_blank"
               rel="noopener noreferrer"
-              class="text-xs text-primary hover:underline inline-flex items-center gap-1"
+              class="inline-flex min-h-8 items-center gap-1.5 text-sm text-primary hover:underline"
             >
-              <AppIcon name="open_in_new" class="text-sm" />
+              <AppIcon name="open_in_new" class="text-[16px]" />
               {{ providerInfo.notice?.apiKeyUrl ? "Get API Key" : "Sign up / Learn more" }}
             </a>
           </div>
-          <p class="text-text-muted">
+          <p class="text-sm text-text-muted">
             {{ connections.length }} connection{{ connections.length === 1 ? "" : "s" }}
           </p>
         </div>
@@ -716,7 +717,7 @@ watch(connections, () => {
 
     <div
       v-if="providerInfo.deprecated"
-      class="flex items-center gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/30"
+      class="flex items-center gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-3"
     >
       <AppIcon name="warning" class="text-[16px] text-yellow-500 mt-0.5 shrink-0" />
       <p class="text-xs text-red-800 dark:text-yellow-400 leading-relaxed">{{ providerInfo.deprecationNotice }}</p>
@@ -724,18 +725,20 @@ watch(connections, () => {
 
     <div
       v-if="providerInfo.notice?.text && !providerInfo.deprecated"
-      class="flex flex-col gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 sm:flex-row sm:items-center"
+      class="flex flex-col gap-3 rounded-lg border border-border bg-surface px-4 py-3 sm:flex-row sm:items-center"
     >
-      <AppIcon name="info" class="text-[16px] text-blue-500 shrink-0" />
-      <p class="min-w-0 flex-1 text-xs leading-relaxed text-blue-800 dark:text-blue-300">{{ providerInfo.notice.text }}</p>
+      <p class="flex min-w-0 flex-1 items-start gap-3 text-sm leading-relaxed text-text-main">
+        <AppIcon name="info" class="mt-0.5 shrink-0 text-[18px] text-text-muted" />
+        <span class="min-w-0">{{ providerInfo.notice.text }}</span>
+      </p>
       <a
         v-if="providerInfo.notice.apiKeyUrl"
         :href="providerInfo.notice.apiKeyUrl"
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex justify-center rounded bg-blue-700 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 sm:py-0.5"
+        class="inline-flex min-h-8 items-center justify-center rounded-lg border border-border px-3 text-xs font-semibold text-text-main transition-colors hover:bg-surface-2"
       >
-        Get API Key →
+        Get API Key
       </a>
     </div>
 
@@ -776,9 +779,9 @@ watch(connections, () => {
     <!-- Connections -->
     <NoAuthProxyCard v-if="isFreeNoAuth" :provider-id="providerId" />
     <Card v-else>
-      <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="mb-4 flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <h2 class="text-lg font-semibold">Connections</h2>
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+        <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <Button
             v-if="connections.length > 0 && proxyPools.length > 0"
             size="sm"
@@ -819,21 +822,17 @@ watch(connections, () => {
             </Button>
           </template>
           <!-- Round Robin toggle -->
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-xs text-text-muted font-medium">Round Robin</span>
-            <Toggle aria-label="Round-robin account selection"
-              :model-value="roundRobin"
-              @update:model-value="setRoundRobin"
-            />
-            <div v-if="roundRobin" class="flex items-center gap-1.5">
-              <label :for="stickyLimitId" class="text-xs text-text-muted">Sticky:</label>
+          <div class="flex flex-wrap items-center gap-4 max-sm:mt-2 sm:ml-4">
+            <Toggle label="Round Robin" :model-value="roundRobin" @update:model-value="setRoundRobin" />
+            <div v-if="roundRobin" class="flex items-center gap-2">
+              <label :for="stickyLimitId" class="text-sm text-text-muted">Sticky</label>
               <input
                 :id="stickyLimitId"
                 type="number"
                 min="1"
                 :value="stickyLimit"
                 placeholder="1"
-                class="w-14 px-2 py-1 text-xs border border-border rounded-md bg-surface focus:outline-none focus:border-primary"
+                class="h-9 w-16 rounded-lg border border-border bg-surface-2 px-2 text-sm focus:border-primary focus:outline-none"
                 @change="setStickyLimit(($event.target as HTMLInputElement).value)"
               />
             </div>
@@ -885,7 +884,7 @@ watch(connections, () => {
       <template v-else>
         <div
           v-if="oneByOneSummary"
-          class="mb-4 rounded-lg border border-black/10 bg-black/2 px-3 py-2 text-xs text-text-muted dark:border-white/10 dark:bg-white/3"
+          class="mb-4 rounded-lg border border-border bg-surface-2 px-4 py-3 text-xs text-text-muted"
         >
           <div class="flex flex-wrap items-center gap-3">
             <span>Total: {{ oneByOneSummary.total }}</span>
@@ -900,22 +899,22 @@ watch(connections, () => {
         </div>
         <div
           v-if="connections.length > 0"
-          class="mb-3 flex items-center gap-2 border-b border-black/3 pb-2 dark:border-white/3"
+          class="flex items-center border-b border-border pb-3"
         >
-          <label class="flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-primary">
+          <label class="flex cursor-pointer items-center gap-4 text-sm text-text-muted hover:text-primary">
             <input
               type="checkbox"
               :checked="allSelected"
-              class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+              class="size-4 rounded border-gray-300 text-primary focus:ring-primary"
               @change="toggleSelectAllConnections"
             />
             Select All
           </label>
         </div>
 
-        <div class="flex min-w-0 flex-col divide-y divide-black/3 dark:divide-white/3 max-h-125 overflow-y-auto pr-1">
-          <div v-for="(conn, index) in connections" :key="conn.id" class="flex min-w-0 items-stretch">
-            <div class="flex shrink-0 items-center pl-1 sm:pl-2">
+        <div class="flex max-h-150 min-w-0 flex-col divide-y divide-border-subtle overflow-y-auto pr-1">
+          <div v-for="(conn, index) in connections" :key="conn.id" class="flex min-w-0 items-stretch gap-4">
+            <div class="flex shrink-0 items-center">
               <input
                 type="checkbox"
                 :checked="selectedConnectionIds.includes(conn.id)"
@@ -943,7 +942,7 @@ watch(connections, () => {
           </div>
         </div>
 
-        <div v-if="!isCompatible" class="mt-4 grid grid-cols-1 gap-2 sm:flex">
+        <div v-if="!isCompatible" class="grid grid-cols-1 gap-2 border-t border-border-subtle pt-4 sm:flex">
           <Button
             v-if="providerId === 'codex'"
             size="sm"
@@ -981,19 +980,18 @@ watch(connections, () => {
 
     <!-- Models -->
     <Card>
-      <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div class="flex items-center gap-3">
+      <div class="mb-4 flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
           <h2 class="text-lg font-semibold">Available Models</h2>
-          <select
+          <Select
             v-if="providerThinkingLevels"
-            :value="thinkingMode"
+            class-name="w-44"
             aria-label="Thinking mode"
             title="Appends (level) suffix to copied model names"
-            class="rounded-md border border-border bg-surface px-2 py-1 text-xs focus:border-primary focus:outline-none"
+            :options="thinkingOptions"
+            :model-value="thinkingMode"
             @change="handleThinkingModeChange"
-          >
-            <option v-for="opt in thinkingOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-          </select>
+          />
         </div>
         <div v-if="!isCompatible" class="flex flex-wrap items-center gap-2">
           <template v-if="catalogConnection">
@@ -1024,15 +1022,15 @@ watch(connections, () => {
           </Button>
         </div>
       </div>
-      <p v-if="modelSyncError" role="status" class="mb-3 text-xs text-danger wrap-break-word">{{ modelSyncError }}</p>
-      <div v-if="testError" class="mb-3">
-        <p class="text-xs text-danger wrap-break-word">{{ testError }}</p>
-        <div v-if="showChinaLink" class="mt-1.5">
+      <p v-if="modelSyncError" role="status" class="mb-4 text-sm text-danger wrap-break-word">{{ modelSyncError }}</p>
+      <div v-if="testError" class="mb-4">
+        <p class="text-sm text-danger wrap-break-word">{{ testError }}</p>
+        <div v-if="showChinaLink" class="mt-2">
           <a
             :href="chinaLinkUrl"
             target="_blank"
             rel="noreferrer"
-            class="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-warning hover:bg-amber-500/20 transition-colors"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-warning hover:bg-amber-500/20 transition-colors"
           >
             <span>Allow China-hosted models</span>
             <AppIcon name="open_in_new" class="text-[13px]" />
@@ -1058,7 +1056,7 @@ watch(connections, () => {
         @test-model="testModel"
       />
 
-      <div v-else class="flex flex-wrap gap-3">
+      <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
         <!-- Custom models first -->
         <ModelRow
           v-for="model in customModelRows"
@@ -1094,25 +1092,25 @@ watch(connections, () => {
           @disable="disableModels([model.id])"
         />
 
-        <!-- Add model button — inline, same style as model chips -->
+        <!-- Add model button, in line with the model rows -->
         <button
           type="button"
-          class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto"
+          class="flex min-h-14 items-center justify-center gap-2 rounded-lg border border-dashed border-primary/40 px-4 py-3 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
           @click="showAddCustomModel = true"
         >
-          <AppIcon name="add" class="text-sm" />
+          <AppIcon name="add" class="text-[16px]" />
           Add Model
         </button>
 
         <!-- Suggested models from provider API — show only models not yet added -->
-        <div v-if="suggestedNotAdded.length > 0" class="w-full mt-2">
-          <p class="text-xs text-text-muted mb-2">Free models with at least 200k context:</p>
+        <div v-if="suggestedNotAdded.length > 0" class="col-span-full mt-4">
+          <p class="mb-3 text-sm text-text-muted">Free models with at least 200k context:</p>
           <div class="flex flex-wrap gap-2">
             <button
               v-for="m in suggestedNotAdded"
               :key="m.id"
               type="button"
-              class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+              class="flex min-h-8 items-center gap-1.5 rounded-lg border border-border px-3 py-1 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
               :title="`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`"
               @click="addModels([m.id])"
             >
@@ -1123,14 +1121,14 @@ watch(connections, () => {
         </div>
 
         <!-- Disabled models — restorable -->
-        <div v-if="disabledDisplayModels.length > 0" class="w-full mt-2">
-          <p class="text-xs text-text-muted mb-2">Disabled models ({{ disabledDisplayModels.length }}):</p>
+        <div v-if="disabledDisplayModels.length > 0" class="col-span-full mt-4">
+          <p class="mb-3 text-sm text-text-muted">Disabled models ({{ disabledDisplayModels.length }}):</p>
           <div class="flex flex-wrap gap-2">
             <button
               v-for="m in disabledDisplayModels"
               :key="m.id"
               type="button"
-              class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+              class="flex min-h-8 items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-1 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
               title="Restore model"
               @click="enableModels(m.id)"
             >
@@ -1153,7 +1151,7 @@ watch(connections, () => {
           <button
             type="button"
             :disabled="bulkUpdatingProxy || activePools.length === 0"
-            class="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
+            class="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleApplyOneToOne"
           >
             <AppIcon name="sync_alt" class="text-text-muted text-[18px]" />
@@ -1162,7 +1160,7 @@ watch(connections, () => {
           <button
             type="button"
             :disabled="bulkUpdatingProxy"
-            class="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
+            class="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleApplySinglePool(null)"
           >
             <AppIcon name="link_off" class="text-text-muted text-[18px]" />
@@ -1173,21 +1171,21 @@ watch(connections, () => {
             :key="pool.id"
             type="button"
             :disabled="bulkUpdatingProxy || pool.isActive !== true"
-            class="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
+            class="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-black/4 dark:hover:bg-white/4 disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleApplySinglePool(pool.id)"
           >
             <AppIcon name="lan" class="text-text-muted text-[18px]" />
             <span class="truncate text-sm text-text-main">{{ pool.name }}</span>
-            <span v-if="pool.isActive !== true" class="text-[10px] text-text-muted">(inactive)</span>
+            <span v-if="pool.isActive !== true" class="text-xs text-text-muted">(inactive)</span>
           </button>
         </div>
 
         <p v-if="bulkUpdatingProxy" class="text-xs text-text-muted">Applying...</p>
 
-        <Button variant="ghost" full-width :disabled="bulkUpdatingProxy" @click="closeBulkProxyModal">
-          Cancel
-        </Button>
       </div>
+      <template #footer>
+        <Button variant="outline" :disabled="bulkUpdatingProxy" @click="closeBulkProxyModal">Cancel</Button>
+      </template>
     </Modal>
 
     <!-- Modals -->

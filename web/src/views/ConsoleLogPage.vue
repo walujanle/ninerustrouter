@@ -78,10 +78,10 @@ watch(logs, async () => {
 
 <template>
   <div>
-    <Card>
-      <div class="flex items-center justify-between px-4 pt-3 pb-2">
+    <Card padding="none" class="overflow-hidden">
+      <div class="flex items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <span
-          class="inline-flex items-center gap-1.5 text-xs"
+          class="inline-flex items-center gap-2 text-sm"
           :class="connected ? 'text-green-800 dark:text-green-400' : 'text-red-800 dark:text-red-400'"
         >
           <span class="size-2 rounded-full" :class="connected ? 'bg-green-500' : 'bg-red-500'" />
@@ -98,11 +98,11 @@ watch(logs, async () => {
         role="log"
         aria-label="Console log"
         aria-live="off"
-        class="bg-[#38383A] rounded-b-lg p-4 text-xs font-mono wrap-anywhere h-[max(10rem,calc(100dvh-14rem))] overflow-y-auto"
+        class="bg-[#38383A] p-4 text-xs leading-relaxed sm:px-6 font-mono wrap-anywhere h-[max(10rem,calc(100dvh-14rem))] overflow-y-auto"
       >
         <span v-if="logs.length === 0 && connected" class="text-gray-300">Nothing logged yet.</span>
         <span v-else-if="logs.length === 0" class="text-gray-300">Connecting to the log…</span>
-        <div v-else class="space-y-0.5">
+        <div v-else class="space-y-1">
           <div v-for="(row, i) in rows" :key="i" class="whitespace-pre-wrap" :class="row.color">
             <!-- Colour alone would hide the level from a screen reader. -->
             <span v-if="row.level" class="sr-only">{{ row.level }}: </span>

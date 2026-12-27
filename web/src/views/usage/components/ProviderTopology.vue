@@ -304,7 +304,7 @@ watch(() => nodes.value.length, refit);
 </script>
 
 <template>
-  <div ref="container" class="h-80 w-full min-w-0 rounded-lg border border-border bg-surface-2/30 sm:h-120">
+  <div ref="container" class="h-80 w-full min-w-0 overflow-hidden rounded-xl border border-border bg-surface sm:h-120">
     <VueFlow
       :nodes="nodes"
       :edges="edges"

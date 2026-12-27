@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 
+import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Input from "@/components/ui/UiInput.vue";
@@ -13,6 +14,10 @@ import { isProviderKeyValid } from "@/utils/providerKeys";
 
 const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 const NONE_PROXY_POOL_VALUE = "__none__";
+const MODES = [
+	{ value: "single", label: "Single" },
+	{ value: "bulk", label: "Bulk Add" },
+];
 
 const props = withDefaults(
 	defineProps<{
@@ -83,6 +88,11 @@ watch(
 		bulkResult.value = null;
 	},
 );
+
+function setMode(value: string) {
+	mode.value = value === "bulk" ? "bulk" : "single";
+	bulkResult.value = null;
+}
 
 const regionOptions = computed(() =>
 	(providerRegions.value || []).map((r: Record<string, any>) => ({
@@ -179,19 +189,23 @@ const canSave = computed(
   >
     <div class="flex flex-col gap-4">
       <!-- Mode switcher -->
-      <div class="flex gap-2">
-        <Button size="sm" :variant="mode === 'single' ? 'primary' : 'ghost'" @click="() => { mode = 'single'; bulkResult = null; }">Single</Button>
-        <Button size="sm" :variant="mode === 'bulk' ? 'primary' : 'ghost'" @click="() => { mode = 'bulk'; bulkResult = null; }">Bulk Add</Button>
-      </div>
+      <SegmentedControl
+        size="sm"
+        class="self-start"
+        aria-label="How many keys to add"
+        :options="MODES"
+        :model-value="mode"
+        @update:model-value="setMode"
+      />
 
       <div v-if="mode === 'bulk'" class="flex flex-col gap-3">
-        <p class="text-xs text-text-muted">
+        <p class="text-sm text-text-muted">
           One key per line. Format: <code>name|apiKey</code> or just <code>apiKey</code> (auto-named by index).
         </p>
         <textarea
           v-model="bulkText"
           aria-label="API keys"
-          class="w-full rounded border border-accent/30 bg-sidebar p-2 text-sm font-mono resize-y min-h-35 focus:outline-none focus:ring-1 focus:ring-primary"
+          class="min-h-35 w-full resize-y rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-primary"
           :placeholder="BULK_PLACEHOLDER"
         />
         <div
@@ -199,12 +213,6 @@ const canSave = computed(
           :class="`text-sm font-medium ${bulkResult.failed > 0 ? 'text-warning' : 'text-success'}`"
         >
           {{ bulkResult.success }} added{{ bulkResult.failed > 0 ? `, ${bulkResult.failed} failed` : "" }}
-        </div>
-        <div class="flex gap-2">
-          <Button :disabled="saving || !bulkText.trim()" full-width @click="handleBulkSubmit">
-            {{ saving ? "Adding..." : "Add All Keys" }}
-          </Button>
-          <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
         </div>
       </div>
 
@@ -219,9 +227,9 @@ const canSave = computed(
             v-model="formData.apiKey"
             label="API Key"
             type="password"
-            class="flex-1"
+            class-name="flex-1"
           />
-          <div class="pt-6">
+          <div class="mt-6.5">
             <Button :disabled="!formData.apiKey || validating || saving" variant="secondary" @click="validateKey(formData.apiKey)">
               {{ validating ? "Checking..." : "Check" }}
             </Button>
@@ -263,13 +271,14 @@ const canSave = computed(
           No active proxy pools. Add one on the Proxy Pools page to use it here.
         </p>
 
-        <div class="flex gap-2">
-          <Button :disabled="!canSave" full-width @click="handleSubmit">
-            {{ saving ? "Saving..." : "Save" }}
-          </Button>
-          <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
-        </div>
       </template>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button v-if="mode === 'bulk'" :disabled="saving || !bulkText.trim()" @click="handleBulkSubmit">
+        {{ saving ? "Adding..." : "Add All Keys" }}
+      </Button>
+      <Button v-else :disabled="!canSave" @click="handleSubmit">{{ saving ? "Saving..." : "Save" }}</Button>
+    </template>
   </Modal>
 </template>

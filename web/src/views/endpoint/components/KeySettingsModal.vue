@@ -60,7 +60,7 @@ async function submit() {
 
 <template>
   <Modal is-open :title="title" @close="emit('close')">
-    <form class="flex flex-col gap-4" @submit.prevent="submit">
+    <form id="key-settings" class="flex flex-col gap-4" @submit.prevent="submit">
       <Input v-model="form.name" label="Name" placeholder="Laptop" maxlength="100" required />
       <Input v-model="form.note" label="Note" placeholder="Who or what uses this key" maxlength="500" />
 
@@ -82,10 +82,10 @@ async function submit() {
       <Input v-if="form.expiry === 'date'" v-model="form.expiryDate" type="date" label="Last day" required />
 
       <p v-if="error" role="alert" class="text-sm text-danger">{{ error }}</p>
-      <div class="flex gap-2">
-        <Button type="submit" full-width :loading="saving">{{ apiKey ? "Save" : "Create" }}</Button>
-        <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
-      </div>
     </form>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button type="submit" form="key-settings" :loading="saving">{{ apiKey ? "Save" : "Create" }}</Button>
+    </template>
   </Modal>
 </template>

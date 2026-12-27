@@ -154,7 +154,7 @@ async function handleSubmit() {
         label="Name"
         :placeholder="isOAuth ? 'Account name' : 'Production Key'"
       />
-      <div v-if="isOAuth && props.connection.email" class="bg-sidebar/50 p-3 rounded-lg">
+      <div v-if="isOAuth && props.connection.email" class="rounded-lg bg-surface-2 px-4 py-3">
         <p class="text-sm text-text-muted mb-1">Email</p>
         <p class="font-medium">{{ props.connection.email }}</p>
       </div>
@@ -173,9 +173,9 @@ async function handleSubmit() {
             type="password"
             placeholder="Enter new API key"
             hint="Leave blank to keep the current API key."
-            class="flex-1"
+            class-name="flex-1"
           />
-          <div class="pt-6">
+          <div class="mt-6.5">
             <Button
               variant="secondary"
               :disabled="!formData.apiKey || validating || saving"
@@ -206,10 +206,10 @@ async function handleSubmit() {
         </Badge>
       </div>
 
-      <div class="flex gap-2">
-        <Button full-width :disabled="saving" @click="handleSubmit">{{ saving ? "Saving..." : "Save" }}</Button>
-        <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button :disabled="saving" @click="handleSubmit">{{ saving ? "Saving..." : "Save" }}</Button>
+    </template>
   </Modal>
 </template>

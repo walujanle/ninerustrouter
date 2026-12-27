@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import { useNotificationStore } from "@/stores/notification";
 
@@ -159,10 +160,10 @@ watch(() => props.providerId, load, { immediate: true });
 
 <template>
   <Card>
-    <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h3 class="text-sm font-semibold text-text-main">Custom Headers</h3>
-        <p class="text-xs text-text-muted">
+        <h2 class="text-lg font-semibold">Custom Headers</h2>
+        <p class="mt-1 text-sm text-text-muted">
           Sent upstream on every request. A value equal to the built-in one is not stored.
         </p>
       </div>
@@ -182,7 +183,7 @@ watch(() => props.providerId, load, { immediate: true });
     <p v-if="error" class="mt-2 text-xs text-danger">{{ error }}</p>
     <p v-else-if="loading" class="mt-2 text-xs text-text-muted">Loading...</p>
 
-    <div v-else class="mt-3 flex flex-col gap-2">
+    <div v-else class="mt-4 flex flex-col gap-3">
       <div
         v-for="(row, index) in rows"
         :key="`${row.name}-${index}`"
@@ -201,23 +202,15 @@ watch(() => props.providerId, load, { immediate: true });
           :aria-label="`Value of ${row.name || `header ${index + 1}`}`"
           input-class-name="font-mono text-xs"
         />
-        <div class="flex items-center justify-end gap-1">
+        <div class="flex min-w-9 items-center justify-end">
           <span
             v-if="row.builtin"
-            class="rounded bg-black/5 px-1.5 py-0.5 text-[10px] text-text-muted dark:bg-white/5"
+            class="rounded bg-black/5 px-1.5 py-0.5 text-xs text-text-muted dark:bg-white/5"
           >built-in</span>
-          <button
-            v-else
-            type="button"
-            class="rounded p-1 text-text-muted hover:bg-surface-2 hover:text-red-500"
-            aria-label="Remove header"
-            @click="removeRow(index)"
-          >
-            <AppIcon name="delete" class="text-[18px]" />
-          </button>
+          <IconButton v-else icon="delete" label="Remove header" variant="danger" @click="removeRow(index)" />
         </div>
       </div>
-      <Button variant="ghost" size="sm" icon="add" class="self-start" @click="addRow">
+      <Button variant="outline" size="sm" icon="add" class="self-start" @click="addRow">
         Add header
       </Button>
     </div>

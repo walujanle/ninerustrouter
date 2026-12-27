@@ -9,7 +9,7 @@ import Modal from "./UiModal.vue";
   <Modal v-if="pendingQuestion" is-open :title="pendingQuestion.title" size="sm" @close="pendingQuestion?.answer(false)">
     <p class="whitespace-pre-line text-text-muted">{{ pendingQuestion.message }}</p>
     <template #footer>
-      <Button variant="ghost" @click="pendingQuestion?.answer(false)">Cancel</Button>
+      <Button variant="outline" @click="pendingQuestion?.answer(false)">Cancel</Button>
       <Button :variant="pendingQuestion.variant ?? 'danger'" @click="pendingQuestion?.answer(true)">
         {{ pendingQuestion.confirmText ?? "Confirm" }}
       </Button>

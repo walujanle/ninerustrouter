@@ -43,18 +43,18 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-3xl flex-col gap-4">
+  <div class="mx-auto flex w-full max-w-3xl flex-col gap-6">
     <RouterLink
       to="/dashboard/cli-tools"
-      class="inline-flex w-fit items-center gap-1 text-sm text-text-muted hover:text-primary"
+      class="inline-flex w-fit items-center gap-2 text-sm text-text-muted hover:text-primary"
     >
-      <AppIcon name="arrow_back" class="text-[18px]" />
+      <AppIcon name="arrow_back" class="text-[16px]" />
       CLI tools
     </RouterLink>
 
     <p v-if="!tool" class="text-sm text-text-muted">This tool is not supported.</p>
     <template v-else>
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-4">
         <img :src="tool.image" alt="" width="36" height="36" class="size-9 rounded-lg object-contain" />
         <div>
           <h2 class="text-xl font-semibold text-text-main">{{ tool.name }}</h2>

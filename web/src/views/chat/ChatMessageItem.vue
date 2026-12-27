@@ -56,9 +56,9 @@ const action =
   <article :aria-label="fromUser ? 'You' : 'Reply'" class="group flex min-w-0 flex-col" :class="fromUser ? 'items-end' : 'items-stretch'">
     <div v-if="editing" class="w-full rounded-xl border border-border bg-surface p-2 focus-within:border-text-muted">
       <ChatTextarea ref="field" v-model="edited" label="Edit your message" @submit="saveEdit" @keydown.esc="editing = false" />
-      <div class="mt-2 flex flex-wrap items-center justify-end gap-2">
+      <div class="mt-2 flex flex-wrap items-center justify-end gap-3">
         <p class="mr-auto px-2 text-xs text-text-muted">The new reply replaces the old one.</p>
-        <Button variant="ghost" @click="editing = false">Cancel</Button>
+        <Button variant="outline" @click="editing = false">Cancel</Button>
         <Button :disabled="!props.canRedo || !canSave" @click="saveEdit">Send</Button>
       </div>
     </div>
@@ -99,7 +99,7 @@ const action =
       <!-- With a mouse, only the last exchange shows its actions all the time. -->
       <div
         v-if="!props.live"
-        class="mt-1 flex gap-1 transition-opacity"
+        class="mt-2 flex gap-2 transition-opacity"
         :class="[!fromUser && '-ml-2', !props.canRedo && '[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100']"
       >
         <button v-if="text" type="button" :class="action" @click="copy(text)">

@@ -3,7 +3,9 @@ import { computed, ref } from "vue";
 
 import ModelSelectModal from "@/components/ModelSelectModal.vue";
 import CapacityBadges from "@/components/ui/CapacityBadges.vue";
+import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Select from "@/components/ui/UiSelect.vue";
 import type { Combo, ModelCaps } from "../utils";
 import { aggregateComboCapabilities, fmtK, STRATEGY_OPTIONS } from "../utils";
@@ -55,9 +57,9 @@ function onSelectJudge(m: { value?: string } | null) {
 </script>
 
 <template>
-  <Card padding="sm" :class="`group ${props.selected ? 'ring-1 ring-primary/40 bg-primary/3' : ''}`">
-    <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+  <Card padding="sm" :class="`${props.selected ? 'ring-1 ring-primary/40 bg-primary/3' : ''}`">
+    <div class="flex min-w-0 flex-wrap items-center gap-x-8 gap-y-4">
+      <div class="flex min-w-0 flex-auto basis-64 items-start gap-4 sm:items-center lg:basis-96">
         <label class="flex shrink-0 items-center pt-1 sm:pt-0 cursor-pointer" title="Select combo">
           <input
             type="checkbox"
@@ -69,12 +71,12 @@ function onSelectJudge(m: { value?: string } | null) {
           />
           <span class="sr-only">Select combo</span>
         </label>
-        <div class="size-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
+        <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 max-sm:hidden">
           <AppIcon name="layers" class="text-primary text-[18px]" />
         </div>
         <div class="min-w-0 flex-1">
           <code class="block truncate font-mono text-sm font-medium">{{ props.combo.name }}</code>
-          <div class="mt-1 flex min-w-0 flex-wrap items-center gap-1">
+          <div class="mt-2 flex min-w-0 flex-wrap items-center gap-2">
             <template v-if="props.combo.models.length === 0">
               <span class="text-xs text-text-muted italic">No models</span>
             </template>
@@ -82,90 +84,59 @@ function onSelectJudge(m: { value?: string } | null) {
               <code
                 v-for="(model, index) in props.combo.models.slice(0, 3)"
                 :key="index"
-                class="inline-flex items-center gap-1 rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs text-text-muted dark:bg-white/5"
+                class="inline-flex max-w-full items-center gap-2 rounded-md bg-surface-2 px-2 py-1 font-mono text-xs text-text-muted"
               >
-                <span>{{ model }}</span>
+                <span class="wrap-anywhere">{{ model }}</span>
                 <CapacityBadges :caps="memberCaps(model)" />
               </code>
             </template>
-            <span v-if="props.combo.models.length > 3" class="text-[10px] text-text-muted">
+            <span v-if="props.combo.models.length > 3" class="text-xs text-text-muted">
               +{{ props.combo.models.length - 3 }} more
             </span>
           </div>
-          <div v-if="comboCaps" class="mt-1 flex items-center gap-2 text-[10px] text-text-muted">
+          <div v-if="comboCaps" class="mt-2 flex items-center gap-2 text-xs text-text-muted">
             <span>ctx {{ fmtK(comboCaps.contextWindow) }}</span>
             <span class="opacity-40">·</span>
             <span>max {{ fmtK(comboCaps.maxOutput) }}</span>
           </div>
           <!-- Fusion: judge picker (Auto = first model) -->
-          <div v-if="isFusion" class="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
-            <span class="text-[11px] font-medium text-text-muted">Judge</span>
+          <div v-if="isFusion" class="mt-3 flex min-w-0 flex-wrap items-center gap-2">
+            <span class="text-xs font-medium text-text-muted">Judge</span>
             <button
               type="button"
-              class="inline-flex max-w-full items-center gap-1 rounded border border-dashed border-primary/40 px-1.5 py-0.5 font-mono text-[11px] text-primary hover:border-primary hover:bg-primary/5 transition-colors"
+              class="inline-flex min-h-8 max-w-full items-center gap-2 rounded-lg border border-dashed border-primary/40 px-3 py-1 font-mono text-xs text-primary hover:border-primary hover:bg-primary/5 transition-colors"
               title="Pick the model that fuses panel answers"
               @click="showJudgeSelect = true"
             >
-              <AppIcon name="gavel" class="text-[13px]" />
-              <span class="truncate">{{ judge || `Auto — ${props.combo.models[0] || "first model"}` }}</span>
+              <AppIcon name="gavel" class="text-[14px]" />
+              <span class="truncate">{{ judge || `Auto: ${props.combo.models[0] || "first model"}` }}</span>
             </button>
-            <button
-              v-if="judge"
-              type="button"
-              class="p-0.5 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors"
-              title="Reset judge to Auto"
-              @click="emit('set-strategy', { judgeModel: '' })"
-            >
-              <AppIcon name="close" class="text-[13px]" />
-            </button>
+            <IconButton v-if="judge" icon="close" size="sm" label="Reset judge to Auto" @click="emit('set-strategy', { judgeModel: '' })" />
           </div>
         </div>
       </div>
 
       <!-- Actions -->
-      <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3 sm:shrink-0">
-        <!-- Strategy selector — always visible -->
-        <div class="w-full sm:w-50">
-          <Select
-            :options="STRATEGY_OPTIONS"
-            :model-value="current"
-            :aria-label="`Strategy for ${props.combo.name}`"
-            select-class-name="py-1.5 text-xs"
-            @update:model-value="emit('set-strategy', { fallbackStrategy: $event })"
-          />
-        </div>
-
-        <div class="grid grid-cols-3 gap-1 sm:flex">
-          <button
-            type="button"
-            class="flex flex-col items-center rounded px-2 py-1 text-text-muted transition-colors hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
+      <div class="ml-auto flex flex-wrap items-center gap-x-4 gap-y-3 max-sm:w-full">
+        <Select
+          class-name="w-full sm:w-52"
+          :options="STRATEGY_OPTIONS"
+          :model-value="current"
+          :aria-label="`Strategy for ${props.combo.name}`"
+          @update:model-value="emit('set-strategy', { fallbackStrategy: $event })"
+        />
+        <div class="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
+          <Button
+            variant="ghost"
+            size="sm"
+            :icon="props.copied === `combo-${props.combo.id}` ? 'check' : 'content_copy'"
             title="Copy combo name"
-            @click.stop="emit('copy', props.combo.name, `combo-${props.combo.id}`)"
+            @click="emit('copy', props.combo.name, `combo-${props.combo.id}`)"
           >
-            <AppIcon
-              :name="props.copied === `combo-${props.combo.id}` ? 'check' : 'content_copy'"
-              class="text-[18px]"
-            />
-            <span class="text-[10px] leading-tight">Copy</span>
-          </button>
-          <button
-            type="button"
-            class="flex flex-col items-center rounded px-2 py-1 text-text-muted transition-colors hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
-            title="Edit"
-            @click="emit('edit')"
-          >
-            <AppIcon name="edit" class="text-[18px]" />
-            <span class="text-[10px] leading-tight">Edit</span>
-          </button>
-          <button
-            type="button"
-            class="flex flex-col items-center rounded px-2 py-1 text-danger transition-colors hover:bg-red-500/10"
-            title="Delete"
-            @click="emit('delete')"
-          >
-            <AppIcon name="delete" class="text-[18px]" />
-            <span class="text-[10px] leading-tight">Delete</span>
-          </button>
+            Copy
+          </Button>
+          <Button variant="ghost" size="sm" icon="edit" @click="emit('edit')">Edit</Button>
+          <Button variant="danger-ghost" size="sm" icon="delete" class-name="sm:ml-2" @click="emit('delete')">Delete</Button>
         </div>
       </div>
     </div>

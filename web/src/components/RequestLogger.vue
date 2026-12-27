@@ -69,8 +69,8 @@ const rows = computed(() =>
 
 <template>
   <div class="flex flex-col gap-4">
-    <div class="flex flex-wrap gap-2 items-center justify-between">
-      <h2 class="text-xl font-semibold">Request log</h2>
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h2 class="text-lg font-semibold">Request log</h2>
       <Toggle v-model="autoRefresh" label="Refresh every 3 seconds" />
     </div>
 
@@ -78,37 +78,37 @@ const rows = computed(() =>
       Could not load the request log.
       <button type="button" class="underline" @click="fetchLogs()">Retry</button>
     </p>
-    <Card class="overflow-hidden bg-black/5 dark:bg-black/20">
+    <Card class="overflow-hidden" padding="none">
       <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the log. -->
-      <section tabindex="0" aria-label="Request log" class="p-0 overflow-x-auto max-h-150 overflow-y-auto font-mono text-xs">
+      <section tabindex="0" aria-label="Request log" class="max-h-150 overflow-auto font-mono text-xs">
         <div v-if="loading && rows.length === 0" class="p-8 text-center text-text-muted">Loading…</div>
         <div v-else-if="rows.length === 0" class="p-8 text-center text-text-muted">{{ failed ? "Nothing to show." : "No requests yet." }}</div>
         <table v-else class="w-full text-left border-collapse whitespace-nowrap">
           <thead class="sticky top-0 bg-surface-2 border-b border-border z-10">
             <tr>
-              <th scope="col" class="px-3 py-2 border-r border-border">Time</th>
-              <th scope="col" class="px-3 py-2 border-r border-border">Model</th>
-              <th scope="col" class="px-3 py-2 border-r border-border">Provider</th>
-              <th scope="col" class="px-3 py-2 border-r border-border">Account</th>
-              <th scope="col" class="px-3 py-2 border-r border-border text-right">In</th>
-              <th scope="col" class="px-3 py-2 border-r border-border text-right">Out</th>
-              <th scope="col" class="px-3 py-2">Status</th>
+              <th scope="col" class="px-4 py-3 font-medium">Time</th>
+              <th scope="col" class="px-4 py-3 font-medium">Model</th>
+              <th scope="col" class="px-4 py-3 font-medium">Provider</th>
+              <th scope="col" class="px-4 py-3 font-medium">Account</th>
+              <th scope="col" class="px-4 py-3 font-medium text-right">In</th>
+              <th scope="col" class="px-4 py-3 font-medium text-right">Out</th>
+              <th scope="col" class="px-4 py-3 font-medium">Status</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border/50">
-            <tr v-for="row in rows" :key="row.id" class="hover:bg-primary/5 transition-colors">
-              <td class="px-3 py-1.5 border-r border-border text-text-muted tabular-nums">{{ row.time }}</td>
-              <td class="px-3 py-1.5 border-r border-border font-medium truncate max-w-80" :title="row.model">{{ row.model }}</td>
-              <td class="px-3 py-1.5 border-r border-border">
+          <tbody class="divide-y divide-border-subtle">
+            <tr v-for="row in rows" :key="row.id" class="hover:bg-surface-2 transition-colors">
+              <td class="px-4 py-2.5 text-text-muted tabular-nums">{{ row.time }}</td>
+              <td class="px-4 py-2.5 font-medium truncate max-w-80" :title="row.model">{{ row.model }}</td>
+              <td class="px-4 py-2.5">
                 <span
-                  class="inline-block max-w-45 truncate align-middle px-1.5 py-0.5 rounded bg-surface-2 border border-border text-[10px] font-bold"
+                  class="inline-block max-w-45 truncate rounded-md bg-surface-2 px-2 py-0.5 align-middle text-xs font-medium"
                   :title="row.provider"
                 >{{ row.provider }}</span>
               </td>
-              <td class="px-3 py-1.5 border-r border-border truncate max-w-50" :title="row.account">{{ row.account }}</td>
-              <td class="px-3 py-1.5 border-r border-border text-right tabular-nums text-primary">{{ row.sent }}</td>
-              <td class="px-3 py-1.5 border-r border-border text-right tabular-nums text-success">{{ row.received }}</td>
-              <td :class="['px-3 py-1.5 font-bold', row.statusClass]">{{ row.status }}</td>
+              <td class="px-4 py-2.5 truncate max-w-50" :title="row.account">{{ row.account }}</td>
+              <td class="px-4 py-2.5 text-right tabular-nums text-primary">{{ row.sent }}</td>
+              <td class="px-4 py-2.5 text-right tabular-nums text-success">{{ row.received }}</td>
+              <td :class="['px-4 py-2.5 font-medium', row.statusClass]">{{ row.status }}</td>
             </tr>
           </tbody>
         </table>

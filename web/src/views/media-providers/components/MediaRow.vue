@@ -10,8 +10,8 @@ const id = useId();
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-    <label :for="id" class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">{{ label }}</label>
+  <div class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+    <label :for="id" class="w-full text-sm font-medium text-text-main sm:w-24 sm:shrink-0">{{ label }}</label>
     <div class="w-full min-w-0 flex-1">
       <slot :id="id" />
     </div>

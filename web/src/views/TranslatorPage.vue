@@ -3,6 +3,7 @@ import { defineComponent, h, ref } from "vue";
 
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { get, post } from "@/utils/api";
 import { attempt } from "@/utils/attempt";
@@ -17,28 +18,20 @@ const STEPS = [
 	{ id: 7, label: "Client Response", file: "7_res_client.txt" },
 ];
 
-const META_COLORS: Record<string, string> = {
-	blue: "bg-blue-500/10 text-blue-500",
-	orange: "bg-orange-500/10 text-orange-500",
-	green: "bg-green-500/10 text-green-500",
-	purple: "bg-purple-500/10 text-purple-500",
-};
-
 const MetaBadge = defineComponent({
 	props: {
 		label: { type: String, required: true },
 		value: { type: String, default: "" },
-		color: { type: String, required: true },
 	},
 	setup(props) {
 		return () =>
 			h(
 				"span",
 				{
-					class: `inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-mono ${META_COLORS[props.color]}`,
+					class: "inline-flex items-center gap-1.5 rounded-md bg-surface-3 px-2.5 py-1 font-mono text-xs text-text-main",
 				},
 				[
-					h("span", { class: "text-text-muted/70 font-sans text-[10px]" }, `${props.label}:`),
+					h("span", { class: "text-text-muted font-sans text-xs" }, `${props.label}:`),
 					props.value,
 				],
 			);
@@ -192,27 +185,25 @@ function handleEditorChange(id: number, value: string | undefined) {
 </script>
 
 <template>
-  <div class="space-y-3">
-    <!-- Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
-      <div v-if="meta" class="flex items-center gap-2 flex-wrap justify-end">
-        <MetaBadge label="src" :value="meta.sourceFormat" color="blue" />
-        <AppIcon name="arrow_forward" class="text-text-muted text-[14px]" />
-        <MetaBadge label="dst" :value="meta.targetFormat" color="orange" />
-        <MetaBadge label="provider" :value="meta.provider" color="green" />
-        <MetaBadge label="model" :value="meta.model" color="purple" />
-      </div>
+  <div class="flex flex-col gap-4">
+    <!-- What the pasted request was recognised as -->
+    <div v-if="meta" class="flex flex-wrap items-center gap-2">
+      <MetaBadge label="src" :value="meta.sourceFormat" />
+      <AppIcon name="arrow_forward" class="text-text-muted text-[14px]" />
+      <MetaBadge label="dst" :value="meta.targetFormat" />
+      <MetaBadge label="provider" :value="meta.provider" />
+      <MetaBadge label="model" :value="meta.model" />
     </div>
 
-    <Card v-for="step in STEPS" :key="step.id">
-      <div class="space-y-3">
+    <Card v-for="step in STEPS" :key="step.id" padding="sm">
+      <div class="flex flex-col gap-4">
         <!-- Step header -->
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2 class="min-w-0 flex-auto">
+        <div class="flex min-h-9 items-center justify-between gap-4">
+          <h2 class="min-w-0 flex-1">
           <button
             type="button"
             :aria-expanded="isExpanded(step.id)"
-            class="flex w-full flex-wrap items-center gap-2 text-left group wrap-anywhere"
+            class="group flex min-h-9 w-full flex-wrap items-center gap-x-3 gap-y-1 text-left wrap-anywhere"
             @click="toggle(step.id)"
           >
             <AppIcon
@@ -225,15 +216,8 @@ function handleEditorChange(id: number, value: string | undefined) {
             <span v-if="contentOf(step.id)" class="text-xs text-success">({{ contentOf(step.id).length }} chars)</span>
           </button>
           </h2>
-          <div v-if="!isExpanded(step.id)" class="flex gap-1 shrink-0">
-            <Button
-              size="sm"
-              variant="ghost"
-              icon="folder_open"
-              :aria-label="`Load ${step.label}`"
-              :loading="loading[`load-${step.id}`]"
-              @click="handleLoad(step.id)"
-            />
+          <div v-if="!isExpanded(step.id)" class="flex shrink-0 items-center gap-2">
+            <IconButton icon="folder_open" :label="`Load ${step.label}`" :loading="loading[`load-${step.id}`]" @click="handleLoad(step.id)" />
             <Button
               v-if="step.id === 1"
               size="sm"
@@ -265,7 +249,7 @@ function handleEditorChange(id: number, value: string | undefined) {
               :id="`translator-step-${step.id}`"
               :aria-label="`${step.label} (${step.file})`"
               spellcheck="false"
-              class="w-full h-100 p-3 bg-bg-alt text-text-main font-mono text-xs leading-relaxed resize-y outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              class="block h-100 w-full bg-bg p-4 text-text-main font-mono text-xs leading-relaxed resize-y outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               :value="contentOf(step.id)"
               @input="handleEditorChange(step.id, ($event.target as HTMLTextAreaElement).value)"
             />

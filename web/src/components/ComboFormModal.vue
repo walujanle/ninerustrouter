@@ -4,6 +4,7 @@ import { VueDraggable } from "vue-draggable-plus";
 
 import ModelSelectModal from "@/components/ModelSelectModal.vue";
 import Button from "@/components/ui/UiButton.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 
@@ -165,26 +166,27 @@ const isEdit = !!props.combo;
   <Modal
     :is-open="props.isOpen"
     :title="props.title || (isEdit ? 'Edit Combo' : 'Create Combo')"
+    size="lg"
     @close="emit('close')"
   >
-    <div class="flex flex-col gap-3">
+    <div class="flex flex-col gap-6">
       <div>
         <template v-if="props.forcePrefix">
-          <label :for="`combo-name-${uid}`" class="text-sm font-medium mb-1 block">Combo Name</label>
+          <label :for="`combo-name-${uid}`" class="mb-1.5 block text-sm font-medium">Combo Name</label>
           <div class="flex items-stretch">
             <span
-              class="inline-flex items-center px-2 rounded-l border border-r-0 border-black/10 dark:border-white/10 bg-black/4 dark:bg-white/4 text-text-muted font-mono text-sm"
+              class="inline-flex items-center rounded-l-lg border border-r-0 border-border bg-surface-3 px-3 text-text-muted font-mono text-sm"
               >{{ props.forcePrefix }}</span
             >
             <input
               :id="`combo-name-${uid}`"
               :value="name"
               placeholder="my-combo"
-              class="flex-1 min-w-0 rounded-r border border-black/10 dark:border-white/10 bg-white dark:bg-black/20 px-2 py-1.5 font-mono text-sm outline-none focus:border-primary"
+              class="h-9 min-w-0 flex-1 rounded-r-lg border border-border bg-surface-2 px-3 font-mono text-sm outline-none focus:border-primary"
               @input="handleNameChange(($event.target as HTMLInputElement).value)"
             />
           </div>
-          <p v-if="nameError" class="text-[11px] text-danger mt-0.5">{{ nameError }}</p>
+          <p v-if="nameError" class="text-xs text-danger mt-1.5">{{ nameError }}</p>
         </template>
         <template v-else>
           <Input
@@ -195,19 +197,19 @@ const isEdit = !!props.combo;
             @update:model-value="handleNameChange"
           />
         </template>
-        <p class="text-[10px] text-text-muted mt-0.5">
+        <p class="mt-1.5 text-xs text-text-muted">
           <template v-if="props.forcePrefix">Auto-prefixed with "{{ props.forcePrefix }}". </template>Only letters, numbers, -, _ and . allowed
         </p>
       </div>
 
       <div>
-        <div class="text-sm font-medium mb-1.5 block">Models</div>
+        <div class="mb-2 text-sm font-medium">Models</div>
         <div
           v-if="models.length === 0"
-          class="text-center py-4 border border-dashed border-black/10 dark:border-white/10 rounded-lg bg-black/1 dark:bg-white/1"
+          class="rounded-lg border border-dashed border-border py-6 text-center"
         >
           <AppIcon name="layers" class="text-text-muted text-xl mb-1" />
-          <p class="text-xs text-text-muted">No models added yet</p>
+          <p class="mt-1 text-sm text-text-muted">No models added yet</p>
         </div>
         <!-- Drag handle only: the row body stays click-to-edit. `models` is the
              v-model, so the reordered array is what gets saved; no persistence
@@ -218,84 +220,61 @@ const isEdit = !!props.combo;
           :animation="150"
           handle=".combo-drag-handle"
           ghost-class="opacity-40"
-          class="flex max-h-[55vh] min-w-0 flex-col gap-1 overflow-y-auto sm:max-h-87.5"
+          class="flex max-h-[55vh] min-w-0 flex-col gap-2 overflow-y-auto sm:max-h-87.5"
         >
           <div
             v-for="(model, index) in models"
             :key="index"
-            class="group flex min-w-0 items-center gap-1.5 rounded-md bg-black/2 px-2 py-1 transition-colors hover:bg-black/4 dark:bg-white/2 dark:hover:bg-white/4"
+            class="flex min-w-0 items-center gap-2 rounded-lg bg-surface-2 px-2 py-1.5"
           >
             <button
               type="button"
-              class="combo-drag-handle shrink-0 cursor-grab touch-none rounded p-0.5 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
+              class="combo-drag-handle grid size-8 shrink-0 cursor-grab touch-none place-items-center rounded-lg text-text-muted hover:bg-surface-3 hover:text-text-main"
+              :aria-label="`Drag ${model} to reorder`"
               title="Drag to reorder"
             >
-              <AppIcon name="drag_indicator" class="text-[12px]" />
+              <AppIcon name="drag_indicator" class="text-[16px]" />
             </button>
-            <span class="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{{ index + 1 }}</span>
+            <span class="text-xs font-medium text-text-muted w-3 text-center shrink-0">{{ index + 1 }}</span>
             <input
               v-if="editingIndex === index"
               v-model="draft"
-              class="min-w-0 flex-1 rounded border border-primary/40 bg-white px-1.5 py-0.5 font-mono text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:bg-black/20"
+              class="h-8 min-w-0 flex-1 rounded-lg border border-primary/40 bg-surface px-2 font-mono text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               @blur="commitEdit"
               @keydown="handleItemKeyDown"
             />
             <button
               v-else
               type="button"
-              class="min-w-0 flex-1 cursor-text truncate rounded px-1.5 py-0.5 font-mono text-xs text-text-main text-left hover:bg-black/5 dark:hover:bg-white/5"
-              title="Click to edit"
+              class="min-h-8 min-w-0 flex-1 cursor-text truncate rounded-lg px-2 text-left font-mono text-xs text-text-main hover:bg-surface-3"
+              :title="`${model}. Click to edit`"
               @click="startEdit(index)"
             >
               {{ model }}
             </button>
-            <div class="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                :class="`p-0.5 rounded ${index === 0 ? 'text-text-muted/20 cursor-not-allowed' : 'text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5'}`"
-                :disabled="index === 0"
-                title="Move up"
-                @click="handleMoveUp(index)"
-              >
-                <AppIcon name="arrow_upward" class="text-[12px]" />
-              </button>
-              <button
-                type="button"
-                :class="`p-0.5 rounded ${index === models.length - 1 ? 'text-text-muted/20 cursor-not-allowed' : 'text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5'}`"
-                :disabled="index === models.length - 1"
-                title="Move down"
-                @click="handleMoveDown(index)"
-              >
-                <AppIcon name="arrow_downward" class="text-[12px]" />
-              </button>
+            <div class="flex shrink-0 items-center gap-1 pointer-coarse:gap-2">
+              <IconButton icon="arrow_upward" size="sm" label="Move up" :disabled="index === 0" @click="handleMoveUp(index)" />
+              <IconButton icon="arrow_downward" size="sm" label="Move down" :disabled="index === models.length - 1" @click="handleMoveDown(index)" />
+              <IconButton icon="close" size="sm" variant="danger" label="Remove" @click="handleRemoveModel(index)" />
             </div>
-            <button
-              type="button"
-              class="p-0.5 hover:bg-red-500/10 rounded text-text-muted hover:text-red-500 transition-all"
-              title="Remove"
-              @click="handleRemoveModel(index)"
-            >
-              <AppIcon name="close" class="text-[12px]" />
-            </button>
           </div>
         </VueDraggable>
         <button
           type="button"
-          class="w-full mt-2 py-2 border border-dashed border-black/10 dark:border-white/10 rounded-lg text-xs text-primary font-medium hover:text-primary hover:border-primary/50 transition-colors flex items-center justify-center gap-1"
+          class="mt-3 flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-primary/40 text-sm font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
           @click="showModelSelect = true"
         >
           <AppIcon name="add" class="text-[16px]" />
           Add Model
         </button>
       </div>
-
-      <div class="flex flex-col gap-2 pt-1 sm:flex-row">
-        <Button variant="ghost" full-width size="sm" @click="emit('close')">Cancel</Button>
-        <Button full-width size="sm" :disabled="!name.trim() || !!nameError || saving" @click="handleSave">
-          {{ saving ? "Saving..." : isEdit ? "Save" : "Create" }}
-        </Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button :disabled="!name.trim() || !!nameError || saving" @click="handleSave">
+        {{ saving ? "Saving..." : isEdit ? "Save" : "Create" }}
+      </Button>
+    </template>
   </Modal>
 
   <ModelSelectModal

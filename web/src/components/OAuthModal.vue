@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 
 import Button from "@/components/ui/UiButton.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
@@ -522,24 +523,24 @@ function copyAuthUrl() {
       <!-- Waiting + Manual Input combined (non-device-code) -->
       <template v-if="(step === 'waiting' || step === 'input') && !isDeviceCode">
         <!-- Option A: Auto via popup -->
-        <div class="flex items-center gap-2 px-3 py-2 border border-border rounded-lg bg-sidebar/50">
-          <AppIcon name="progress_activity" class="text-base text-primary animate-spin" />
+        <div class="flex items-center gap-3 rounded-lg border border-border bg-surface-2 px-4 py-3">
+          <AppIcon name="progress_activity" class="text-[18px] text-primary animate-spin" />
           <span class="text-sm">Waiting for popup authorization…</span>
         </div>
 
         <!-- Divider -->
-        <div class="flex items-center gap-3 my-1">
+        <div class="my-2 flex items-center gap-4">
           <div class="flex-1 h-px bg-border" />
-          <span class="text-xs text-text-muted uppercase tracking-wider">Or paste callback URL manually</span>
+          <span class="text-sm text-text-muted">Or paste the callback URL</span>
           <div class="flex-1 h-px bg-border" />
         </div>
 
         <!-- Option B: Manual paste -->
-        <div class="space-y-4">
+        <div class="space-y-6">
           <div>
             <p class="text-sm font-medium mb-2">Step 1: Open this URL in your browser</p>
             <div class="flex gap-2">
-              <Input aria-label="Sign-in URL" :model-value="authData?.authUrl || ''" readonly class="flex-1 font-mono text-xs" />
+              <Input aria-label="Sign-in URL" :model-value="authData?.authUrl || ''" readonly class-name="flex-1" input-class-name="font-mono" />
               <Button
                 variant="secondary"
                 :icon="copied === 'auth_url' ? 'check' : 'content_copy'"
@@ -553,16 +554,11 @@ function copyAuthUrl() {
 
           <div>
             <p class="text-sm font-medium mb-2">Step 2: Paste the callback URL here</p>
-            <p class="text-xs text-text-muted mb-2">
+            <p class="mb-3 text-sm text-text-muted">
               After authorization, copy the full URL from your browser.
             </p>
-            <Input v-model="callbackUrl" aria-label="Callback URL" :placeholder="placeholderUrl" class="font-mono text-xs" />
+            <Input v-model="callbackUrl" aria-label="Callback URL" :placeholder="placeholderUrl" input-class-name="font-mono" />
           </div>
-        </div>
-
-        <div class="flex gap-2">
-          <Button full-width :disabled="!callbackUrl" @click="handleManualSubmit">Connect</Button>
-          <Button variant="ghost" full-width @click="handleClose">Cancel</Button>
         </div>
       </template>
 
@@ -570,20 +566,18 @@ function copyAuthUrl() {
       <template v-if="step === 'waiting' && isDeviceCode && deviceData">
         <div class="text-center py-4">
           <p class="text-sm text-text-muted mb-4">Visit the login URL below and authorize:</p>
-          <div class="bg-sidebar p-4 rounded-lg mb-4">
-            <p class="text-xs text-text-muted mb-1">Login URL</p>
+          <div class="mb-4 rounded-lg bg-surface-2 p-4">
+            <p class="mb-2 text-sm text-text-muted">Login URL</p>
             <div class="flex items-center gap-2">
               <code class="flex-1 text-sm break-all">{{ deviceLoginUrl() }}</code>
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 :icon="copied === 'login_url' ? 'check' : 'content_copy'"
+                label="Copy the login URL"
                 :disabled="!deviceLoginUrl()"
                 @click="copy(deviceLoginUrl(), 'login_url')"
               />
               <Button
-                size="sm"
-                variant="ghost"
+                variant="outline"
                 icon="open_in_new"
                 :disabled="!deviceLoginUrl()"
                 @click="openDeviceLogin"
@@ -593,13 +587,12 @@ function copyAuthUrl() {
             </div>
           </div>
           <div class="bg-primary/10 p-4 rounded-lg">
-            <p class="text-xs text-text-muted mb-1">Your Code</p>
+            <p class="mb-2 text-sm text-text-muted">Your Code</p>
             <div class="flex items-center justify-center gap-2">
               <p class="text-2xl font-mono font-bold text-primary">{{ deviceData.user_code }}</p>
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 :icon="copied === 'user_code' ? 'check' : 'content_copy'"
+                label="Copy the code"
                 @click="copy(deviceData.user_code, 'user_code')"
               />
             </div>
@@ -617,10 +610,9 @@ function copyAuthUrl() {
           <AppIcon name="check_circle" class="text-3xl text-green-600" />
         </div>
         <h3 class="text-lg font-semibold mb-2">Connected</h3>
-        <p class="text-sm text-text-muted mb-4">
+        <p class="text-sm text-text-muted">
           Your {{ props.providerInfo.name }} account has been connected.
         </p>
-        <Button full-width @click="handleClose">Done</Button>
       </div>
 
       <!-- Error Step -->
@@ -629,12 +621,19 @@ function copyAuthUrl() {
           <AppIcon name="error" class="text-3xl text-red-600" />
         </div>
         <h3 class="text-lg font-semibold mb-2">Could not connect</h3>
-        <p class="text-sm text-red-600 mb-4">{{ error }}</p>
-        <div class="flex gap-2">
-          <Button variant="secondary" full-width @click="startOAuthFlow">Try Again</Button>
-          <Button variant="ghost" full-width @click="handleClose">Cancel</Button>
-        </div>
+        <p class="text-sm text-danger">{{ error }}</p>
       </div>
     </div>
+    <template v-if="step === 'success'" #footer>
+      <Button @click="handleClose">Done</Button>
+    </template>
+    <template v-else-if="step === 'error'" #footer>
+      <Button variant="outline" @click="handleClose">Cancel</Button>
+      <Button @click="startOAuthFlow">Try Again</Button>
+    </template>
+    <template v-else-if="(step === 'waiting' || step === 'input') && !isDeviceCode" #footer>
+      <Button variant="outline" @click="handleClose">Cancel</Button>
+      <Button :disabled="!callbackUrl" @click="handleManualSubmit">Connect</Button>
+    </template>
   </Modal>
 </template>

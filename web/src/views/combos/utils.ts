@@ -91,9 +91,9 @@ export function normalizeCapEntry(entry: unknown): CapEntry {
 }
 
 export const STRATEGY_OPTIONS = [
-	{ value: "fallback", label: "Fallback — try in order" },
-	{ value: "round-robin", label: "Round Robin — rotate" },
-	{ value: "fusion", label: "Fusion — panel + judge" },
+	{ value: "fallback", label: "Fallback: try in order" },
+	{ value: "round-robin", label: "Round Robin: rotate" },
+	{ value: "fusion", label: "Fusion: panel + judge" },
 ];
 
 export const fmtK = (n?: number): string => {

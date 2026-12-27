@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { cn } from "@/utils/cn";
 import { popOverlay, pushOverlay } from "@/utils/overlayStack";
+import IconButton from "./UiIconButton.vue";
 
 const props = withDefaults(
 	defineProps<{
@@ -76,26 +77,19 @@ onBeforeUnmount(() => {
         :class="cn(
           'relative flex flex-col w-full max-h-[calc(100dvh-2rem)] bg-surface',
           'border border-border-subtle',
-          'rounded-[14px] shadow-elev',
+          'rounded-xl shadow-elev',
           sizes[props.size],
           props.className,
         )"
       >
         <div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
           <h2 class="text-base font-semibold wrap-anywhere">{{ props.title }}</h2>
-          <button
-            type="button"
-            aria-label="Close"
-            class="shrink-0 p-2 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
-            @click="emit('close')"
-          >
-            <AppIcon name="close" class="text-[20px]" />
-          </button>
+          <IconButton icon="close" label="Close" @click="emit('close')" />
         </div>
         <div class="min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6">
           <slot />
         </div>
-        <div v-if="$slots.footer" class="flex flex-wrap items-center justify-end gap-3 p-4 border-t border-border-subtle">
+        <div v-if="$slots.footer" class="flex flex-wrap items-center justify-end gap-3 border-t border-border-subtle px-4 py-4 sm:px-6 max-sm:*:flex-1">
           <slot name="footer" />
         </div>
       </div>

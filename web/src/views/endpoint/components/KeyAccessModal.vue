@@ -47,23 +47,24 @@ async function save(restricted: boolean) {
       <p class="text-sm text-text-muted">
         A restricted key may use only the models and combos you choose. A chosen combo may use all of its models.
       </p>
-      <p v-if="allow.length === 0" class="rounded-lg border border-border p-3 text-sm text-text-muted">
+      <p v-if="allow.length === 0" class="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-text-muted">
         Nothing is chosen. Saved like this, the key cannot use any model.
       </p>
-      <ul v-else class="flex max-h-60 flex-wrap gap-1.5 overflow-y-auto">
-        <li v-for="entry in allow" :key="entry" class="flex min-w-0 items-center gap-1 rounded border border-border bg-surface-2 py-0.5 pl-2 pr-1 text-xs wrap-anywhere">
+      <ul v-else class="flex max-h-60 flex-wrap gap-2 overflow-y-auto">
+        <li v-for="entry in allow" :key="entry" class="flex min-w-0 items-center gap-1 rounded-lg border border-border bg-surface-2 py-1 pl-3 pr-1 text-xs wrap-anywhere">
           {{ entry }}
-          <button type="button" :aria-label="`Remove ${entry}`" class="rounded p-1 text-text-muted hover:text-danger" @click="remove([entry])">
-            <AppIcon name="close" class="text-[12px]" />
+          <button type="button" :aria-label="`Remove ${entry}`" class="grid place-items-center rounded-md text-text-muted hover:text-danger" @click="remove([entry])">
+            <AppIcon name="close" class="text-[14px]" />
           </button>
         </li>
       </ul>
       <Button variant="secondary" full-width @click="picking = true">Choose models and combos</Button>
-      <div class="flex flex-col gap-2 sm:flex-row">
-        <Button full-width :loading="saving" @click="save(true)">Restrict the key</Button>
-        <Button v-if="apiKey.access.restricted" variant="outline" full-width :disabled="saving" @click="save(false)">Allow every model</Button>
-      </div>
     </div>
+    <template #footer>
+      <Button v-if="apiKey.access.restricted" variant="outline" :disabled="saving" @click="save(false)">Allow every model</Button>
+      <Button v-else variant="outline" @click="emit('close')">Cancel</Button>
+      <Button :loading="saving" @click="save(true)">Restrict the key</Button>
+    </template>
   </Modal>
   <ModelSelectModal
     v-if="picking"

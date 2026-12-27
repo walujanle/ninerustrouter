@@ -58,7 +58,7 @@ watch(open, (isOpen, _, onCleanup) => {
     class="fixed inset-y-0 left-0 z-50 w-[min(20rem,88vw)] shrink-0 flex-col border-r border-border bg-surface outline-none xl:static xl:z-auto xl:flex xl:w-64 xl:bg-transparent"
     :class="open ? 'flex' : 'hidden'"
   >
-    <div class="flex flex-col gap-2 p-3">
+    <div class="flex flex-col gap-3 p-3">
       <div class="flex items-center justify-between xl:hidden">
         <h2 class="text-base font-semibold">Chats</h2>
         <button
@@ -86,7 +86,7 @@ watch(open, (isOpen, _, onCleanup) => {
     <p v-if="!found.length" role="status" class="px-4 py-2 text-sm text-text-muted">
       {{ props.sessions.length ? "No chat contains this text." : "Your chats appear here. They stay in this browser." }}
     </p>
-    <ul v-else class="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-3 pb-3">
+    <ul v-else class="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 pb-3">
       <li
         v-for="item in found"
         :key="item.id"

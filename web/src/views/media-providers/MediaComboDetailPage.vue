@@ -6,6 +6,7 @@ import ModelSelectModal from "@/components/ModelSelectModal.vue";
 import ProviderIcon from "@/components/ui/ProviderIcon.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Input from "@/components/ui/UiInput.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import { useProviders } from "@/constants/providers";
@@ -233,9 +234,9 @@ async function handleTest() {
 
   <div v-else class="flex flex-col gap-6">
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex items-center gap-3 min-w-0">
-        <RouterLink :to="backHref" aria-label="Back to media providers" class="text-text-muted hover:text-primary">
-          <AppIcon name="arrow_back" />
+      <div class="flex min-w-0 items-center gap-4">
+        <RouterLink :to="backHref" aria-label="Back to media providers" class="grid size-9 shrink-0 place-items-center rounded-lg text-text-muted hover:bg-surface-2 hover:text-text-main">
+          <AppIcon name="arrow_back" class="text-[20px]" />
         </RouterLink>
         <div class="size-10 rounded-lg bg-primary/10 flex items-center justify-center">
           <AppIcon name="layers" class="text-primary" />
@@ -245,14 +246,14 @@ async function handleTest() {
           <code class="text-lg font-semibold font-mono">{{ combo.name }}</code>
         </div>
       </div>
-      <Button variant="outline" icon="delete" class="text-danger border-danger/40 hover:bg-danger/10" @click="handleDelete">
+      <Button variant="danger-ghost" icon="delete" class="border border-danger/40" @click="handleDelete">
         Delete
       </Button>
     </div>
 
     <Card>
-      <h2 class="text-lg font-semibold mb-3">Settings</h2>
-      <div class="flex flex-col gap-4">
+      <h2 class="mb-4 text-lg font-semibold">Settings</h2>
+      <div class="flex flex-col gap-6">
         <div>
           <Input
             v-model="name"
@@ -261,12 +262,12 @@ async function handleTest() {
             @update:model-value="validateName(name)"
             @blur="handleSaveName"
           />
-          <p class="text-[10px] text-text-muted mt-0.5">Only letters, numbers, -, _ and .</p>
+          <p class="text-xs text-text-muted mt-1.5">Only letters, numbers, -, _ and .</p>
         </div>
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-6">
           <div>
             <p class="text-sm font-medium">Round Robin</p>
-            <p class="text-xs text-text-muted">Rotate providers across requests instead of strict fallback order.</p>
+            <p class="mt-1 text-sm text-text-muted">Rotate providers across requests instead of strict fallback order.</p>
           </div>
           <Toggle aria-label="Round-robin model selection" :model-value="roundRobin" @update:model-value="handleToggleRoundRobin" />
         </div>
@@ -274,10 +275,10 @@ async function handleTest() {
     </Card>
 
     <Card>
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-3">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <div>
           <h2 class="text-lg font-semibold">Providers</h2>
-          <p class="text-xs text-text-muted">Tried in order (top-down) or rotated when round-robin is on.</p>
+          <p class="mt-1 text-sm text-text-muted">Tried in order (top-down) or rotated when round-robin is on.</p>
         </div>
         <Button size="sm" icon="add" @click="showPicker = true">Add Provider</Button>
       </div>
@@ -287,11 +288,11 @@ async function handleTest() {
       >
         No providers yet.
       </div>
-      <div v-else class="flex flex-col gap-2">
+      <div v-else class="flex flex-col gap-3">
         <div
           v-for="(entry, idx) in providers"
           :key="`${entry}-${idx}`"
-          class="flex items-center gap-3 p-2 rounded-lg bg-black/2 dark:bg-white/2"
+          class="flex items-center gap-4 rounded-lg bg-surface-2 px-4 py-3"
         >
           <span class="text-xs text-text-muted w-5 text-center">{{ idx + 1 }}</span>
           <ProviderIcon
@@ -309,71 +310,45 @@ async function handleTest() {
             <div class="text-sm font-medium truncate">
               {{ AI_PROVIDERS[parseModelEntry(entry).providerId]?.name || parseModelEntry(entry).providerId }}
             </div>
-            <code v-if="parseModelEntry(entry).model" class="text-[10px] text-text-muted font-mono truncate block">
+            <code v-if="parseModelEntry(entry).model" class="text-xs text-text-muted font-mono truncate block">
               {{ parseModelEntry(entry).model }}
             </code>
           </div>
-          <div class="flex items-center gap-0.5">
-            <button
-              type="button"
-              :disabled="idx === 0"
-              :class="['p-1 rounded', idx === 0 ? 'text-text-muted/40' : 'text-text-muted hover:text-primary hover:bg-black/5']"
-              title="Move up" aria-label="Move up"
-              @click="handleMove(idx, -1)"
-            >
-              <AppIcon name="arrow_upward" class="text-[16px]" />
-            </button>
-            <button
-              type="button"
-              :disabled="idx === providers.length - 1"
-              :class="[
-                'p-1 rounded',
-                idx === providers.length - 1 ? 'text-text-muted/40' : 'text-text-muted hover:text-primary hover:bg-black/5',
-              ]"
-              title="Move down" aria-label="Move down"
-              @click="handleMove(idx, 1)"
-            >
-              <AppIcon name="arrow_downward" class="text-[16px]" />
-            </button>
-            <button
-              type="button"
-              class="p-1 rounded text-text-muted hover:text-red-500 hover:bg-red-500/10"
-              title="Remove" aria-label="Remove"
-              @click="handleRemoveProvider(idx)"
-            >
-              <AppIcon name="close" class="text-[16px]" />
-            </button>
+          <div class="flex items-center gap-2">
+            <IconButton icon="arrow_upward" size="sm" label="Move up" :disabled="idx === 0" @click="handleMove(idx, -1)" />
+            <IconButton icon="arrow_downward" size="sm" label="Move down" :disabled="idx === providers.length - 1" @click="handleMove(idx, 1)" />
+            <IconButton icon="close" size="sm" variant="danger" label="Remove" @click="handleRemoveProvider(idx)" />
           </div>
         </div>
       </div>
     </Card>
 
     <Card v-if="combo.kind && examplePath">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-3">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <h2 class="text-lg font-semibold">Test Example</h2>
         <Button size="sm" icon="play_arrow" :disabled="testing || providers.length === 0" @click="handleTest">
           {{ testing ? "Running..." : "Run" }}
         </Button>
       </div>
       <pre
-        class="text-xs font-mono bg-black/3 dark:bg-white/3 p-3 rounded-lg overflow-x-auto whitespace-pre-wrap break-all"
+        class="text-xs font-mono bg-surface-2 p-4 rounded-lg overflow-x-auto whitespace-pre-wrap break-all"
       >{{ curlExample }}</pre>
-      <p v-if="testError" class="mt-3 text-xs text-danger wrap-break-word">{{ testError }}</p>
-      <div v-if="testResult" class="mt-3 flex flex-col gap-3">
-        <span v-if="testResult.latencyMs != null" class="text-[11px] text-text-muted">Latency: {{ testResult.latencyMs }}ms</span>
+      <p v-if="testError" class="mt-4 text-xs text-danger wrap-break-word">{{ testError }}</p>
+      <div v-if="testResult" class="mt-4 flex flex-col gap-3">
+        <span v-if="testResult.latencyMs != null" class="text-xs text-text-muted">Latency: {{ testResult.latencyMs }}ms</span>
         <pre
           v-if="testResult.json"
-          class="text-xs font-mono bg-black/3 dark:bg-white/3 p-3 rounded-lg overflow-auto max-h-75 whitespace-pre-wrap break-all"
+          class="text-xs font-mono bg-surface-2 p-4 rounded-lg overflow-auto max-h-75 whitespace-pre-wrap break-all"
         >{{ testResult.json }}</pre>
       </div>
     </Card>
 
     <Card>
-      <h2 class="text-lg font-semibold mb-3">Usage Logs</h2>
-      <p v-if="logs.length === 0" class="text-xs text-text-muted italic">No usage yet.</p>
+      <h2 class="mb-4 text-lg font-semibold">Usage Logs</h2>
+      <p v-if="logs.length === 0" class="text-sm text-text-muted">No usage yet.</p>
       <pre
         v-else
-        class="text-[11px] font-mono bg-black/3 dark:bg-white/3 p-3 rounded-lg overflow-auto max-h-100 whitespace-pre-wrap"
+        class="text-xs font-mono bg-surface-2 p-4 rounded-lg overflow-auto max-h-100 whitespace-pre-wrap"
       >{{ logs.join("\n") }}</pre>
     </Card>
 

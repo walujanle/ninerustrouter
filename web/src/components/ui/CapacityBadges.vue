@@ -20,11 +20,11 @@ const active = computed(() =>
 </script>
 
 <template>
-  <span v-if="active.length > 0" class="inline-flex items-center gap-0.5" :class="props.className">
+  <span v-if="active.length > 0" class="inline-flex shrink-0 items-center gap-1.5" :class="props.className">
     <Tooltip
       v-for="k in active"
       :key="k"
-      :text="`${CAPACITY_META[k as keyof typeof CAPACITY_META].label} — ${CAPACITY_META[k as keyof typeof CAPACITY_META].desc}`"
+      :text="`${CAPACITY_META[k as keyof typeof CAPACITY_META].label}: ${CAPACITY_META[k as keyof typeof CAPACITY_META].desc}`"
     >
       <AppIcon
         :name="CAPACITY_META[k as keyof typeof CAPACITY_META].icon"

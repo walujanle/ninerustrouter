@@ -45,6 +45,7 @@ function handleClick() {
       :disabled="props.disabled"
       :class="cn(
         'relative inline-flex shrink-0 cursor-pointer rounded-full',
+        'pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5',
         'transition-colors duration-200 ease-in-out',
         'focus:outline-none focus:ring-2 focus:ring-brand-500/30',
         props.modelValue ? 'bg-brand-700 dark:bg-brand-600' : 'bg-slate-500',

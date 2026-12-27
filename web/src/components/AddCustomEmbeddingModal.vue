@@ -146,12 +146,12 @@ async function handleValidate() {
           </div>
         </template>
       </div>
-      <div class="flex gap-2">
-        <Button full-width :disabled="!canSubmit" @click="handleSubmit">
-          {{ submitting ? (isEdit ? "Saving..." : "Creating...") : isEdit ? "Save" : "Create" }}
-        </Button>
-        <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button :disabled="!canSubmit" @click="handleSubmit">
+        {{ submitting ? (isEdit ? "Saving..." : "Creating...") : isEdit ? "Save" : "Create" }}
+      </Button>
+    </template>
   </Modal>
 </template>

@@ -16,6 +16,7 @@ export function fmtTime(iso?: string | null): string {
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, ref, watch } from "vue";
 
+import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
 
 interface Column {
@@ -131,7 +132,7 @@ const valueColumns: Record<string, Column[]> = {
 
 <template>
   <Card class="overflow-hidden" padding="none">
-    <div class="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-border bg-surface-2/50">
+    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-border p-4">
       <h2 class="font-semibold">{{ props.title }}</h2>
       <input
         v-if="props.groupedData.length > 10 || search"
@@ -139,17 +140,17 @@ const valueColumns: Record<string, Column[]> = {
         type="search"
         :aria-label="`Filter ${props.title}`"
         :placeholder="`Filter by ${props.columns[0].label.toLowerCase()}`"
-        class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm sm:w-56"
+        class="h-9 w-full rounded-lg border border-border bg-surface-2 px-3 text-sm sm:w-56"
       />
-      <nav v-if="pages > 1" aria-label="Usage pages" class="flex items-center gap-2 text-sm">
-        <button type="button" class="rounded-md border border-border px-2 py-1.5 disabled:opacity-50" :disabled="page === 1" @click="page--">Previous</button>
+      <nav v-if="pages > 1" aria-label="Usage pages" class="flex items-center gap-3 text-sm">
+        <Button variant="outline" size="sm" :disabled="page === 1" @click="page--">Previous</Button>
         <span role="status" class="tabular-nums">{{ page }} / {{ pages }}</span>
-        <button type="button" class="rounded-md border border-border px-2 py-1.5 disabled:opacity-50" :disabled="page === pages" @click="page++">Next</button>
+        <Button variant="outline" size="sm" :disabled="page === pages" @click="page++">Next</Button>
       </nav>
     </div>
     <div class="overflow-x-auto">
       <table :aria-label="props.title" class="w-full text-sm text-left">
-        <thead class="bg-surface-2/30 text-text-muted uppercase text-xs">
+        <thead class="border-b border-border bg-surface-2 text-xs text-text-muted">
           <tr>
             <th
               v-for="(col, i) in [...props.columns, ...valueColumns[props.viewMode]]"
@@ -159,12 +160,12 @@ const valueColumns: Record<string, Column[]> = {
             >
               <button
                 type="button"
-                class="w-full whitespace-nowrap px-4 py-3 text-xs font-medium uppercase tracking-wide hover:bg-surface-2"
+                class="w-full whitespace-nowrap px-4 py-3 text-xs font-medium hover:bg-surface-3"
                 :class="col.align === 'right' || i >= props.columns.length ? 'text-right' : 'text-left'"
                 @click="emit('toggle-sort', col.field)"
               >
                 {{ col.label }}
-                <AppIcon :name="props.sortBy !== col.field ? 'unfold_more' : props.sortOrder === 'asc' ? 'arrow_upward' : 'arrow_downward'" class="ml-1 inline text-sm" />
+                <AppIcon :name="props.sortBy !== col.field ? 'unfold_more' : props.sortOrder === 'asc' ? 'arrow_upward' : 'arrow_downward'" class="ml-1.5 inline text-sm" />
               </button>
             </th>
           </tr>
@@ -175,7 +176,7 @@ const valueColumns: Record<string, Column[]> = {
               class="group-summary cursor-pointer hover:bg-surface-2/50 transition-colors"
               @click="toggleGroup(group.groupKey)"
             >
-              <td class="px-4 py-3">
+              <td class="min-w-52 px-4 py-3">
                 <button
                   type="button"
                   class="flex items-center gap-2 text-left"

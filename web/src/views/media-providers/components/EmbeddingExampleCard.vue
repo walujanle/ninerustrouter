@@ -88,20 +88,20 @@ const resultPreview = computed(() =>
 <template>
   <Card>
     <h2 class="text-lg font-semibold mb-4">Example</h2>
-    <div class="flex flex-col gap-2.5">
+    <div class="flex flex-col gap-4">
       <Row v-slot="{ id }" label="Model">
         <input
           :id="id"
           v-if="isCustom"
           v-model="selectedModel"
           placeholder="e.g. voyage-3, embed-english-v3.0, text-embedding-3-small"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary font-mono"
+          class="form-field focus:border-primary focus:outline-none font-mono"
         />
         <select
           :id="id"
           v-else
           v-model="selectedModel"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
         >
           <option v-for="m in embeddingModels" :key="m.id" :value="m.id">{{ m.name || m.id }}</option>
         </select>
@@ -112,14 +112,14 @@ const resultPreview = computed(() =>
           <input
             :id="id"
             v-model="input"
-            class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+            class="form-field pr-10 focus:border-primary focus:outline-none"
           />
           <button
             v-if="input"
             type="button"
             aria-label="Clear input"
             title="Clear input"
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-primary transition-colors"
+            class="absolute right-1 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-text-muted hover:text-text-main"
             @click="input = ''"
           >
             <AppIcon name="close" class="text-[14px]" />
@@ -131,7 +131,7 @@ const resultPreview = computed(() =>
         <select
           :id="id"
           v-model="inputType"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
         >
           <option v-for="option in inputTypeOptions" :key="option" :value="option">{{ option }}</option>
         </select>
@@ -144,7 +144,7 @@ const resultPreview = computed(() =>
           type="number"
           min="1"
           placeholder="optional, e.g. 512, 1024 (leave empty for default)"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
         />
       </Row>
 

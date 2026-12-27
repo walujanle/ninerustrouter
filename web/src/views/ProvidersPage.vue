@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import CardSkeleton from "@/components/ui/CardSkeleton.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Modal from "@/components/ui/UiModal.vue";
+import Select from "@/components/ui/UiSelect.vue";
 import { useProviders } from "@/constants/providers";
 import { useHeaderSearchStore } from "@/stores/headerSearch";
 import { get, post, put } from "@/utils/api";
@@ -362,7 +363,7 @@ function onCompatibleCreated(node: Record<string, any>) {
 </script>
 
 <template>
-  <div v-if="loading" class="flex flex-col gap-8">
+  <div v-if="loading" class="flex flex-col gap-6">
     <CardSkeleton />
     <CardSkeleton />
   </div>
@@ -372,17 +373,9 @@ function onCompatibleCreated(node: Record<string, any>) {
     <Button variant="outline" @click="fetchData">Retry</Button>
   </div>
 
-  <div v-else class="flex min-w-0 flex-col gap-6 px-1 sm:px-0">
-    <div class="flex items-center justify-end">
-      <select
-        v-model="statusFilter"
-        class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
-        aria-label="Filter providers by connection status"
-      >
-        <option v-for="option in STATUS_FILTER_OPTIONS" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </option>
-      </select>
+  <div v-else class="flex min-w-0 flex-col gap-8">
+    <div class="-mb-4 flex items-center justify-end">
+      <Select v-model="statusFilter" class-name="w-full sm:w-48" aria-label="Filter providers by connection status" :options="STATUS_FILTER_OPTIONS" />
     </div>
 
     <div v-if="!hasAnyResult" class="text-center py-8 border border-dashed border-border rounded-xl">
@@ -391,7 +384,10 @@ function onCompatibleCreated(node: Record<string, any>) {
     </div>
 
     <section v-for="section in sections" :key="section.id" class="flex flex-col gap-4">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div
+        class="flex justify-between gap-3"
+        :class="section.id === 'custom' ? 'flex-col sm:flex-row sm:items-center' : 'items-center'"
+      >
         <h2 class="text-lg font-semibold">{{ section.title }}</h2>
         <div v-if="section.id === 'custom'" class="grid gap-2 sm:flex sm:flex-wrap">
           <Button variant="outline" icon="add" @click="adding = 'anthropic'">Add Anthropic compatible</Button>
@@ -413,7 +409,7 @@ function onCompatibleCreated(node: Record<string, any>) {
       <p v-if="section.cards.length === 0" class="rounded-xl border border-dashed border-border p-4 text-center text-sm text-text-muted">
         {{ providerNodes.length ? "No custom provider matches." : "No custom providers yet." }}
       </p>
-      <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3 2xl:grid-cols-4">
+      <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <ProviderCard
           v-for="card in section.cards"
           :key="card.key"
@@ -446,14 +442,14 @@ function onCompatibleCreated(node: Record<string, any>) {
       <div class="flex min-w-0 flex-col gap-3">
         <div
           v-if="testResults.summary"
-          class="flex flex-wrap items-center gap-2 text-xs mb-1 sm:gap-3"
+          class="mb-1 flex flex-wrap items-center gap-3 text-xs"
         >
-          <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-medium">
+          <span class="rounded-md px-2 py-1 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-medium">
             {{ testResults.summary.passed }} passed
           </span>
           <span
             v-if="testResults.summary.failed > 0"
-            class="px-2 py-0.5 rounded bg-red-500/15 text-red-800 dark:text-red-300 font-medium"
+            class="rounded-md px-2 py-1 bg-red-500/15 text-red-800 dark:text-red-300 font-medium"
           >
             {{ testResults.summary.failed }} failed
           </span>
@@ -462,7 +458,7 @@ function onCompatibleCreated(node: Record<string, any>) {
         <div
           v-for="(r, i) in testResults.results || []"
           :key="r.connectionId || i"
-          class="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-black/3 px-3 py-2 text-xs dark:bg-white/3 sm:flex-nowrap"
+          class="flex min-w-0 flex-wrap items-center gap-3 rounded-lg bg-surface-2 px-4 py-3 text-xs sm:flex-nowrap"
         >
           <AppIcon
             :name="r.valid ? 'check_circle' : 'error'"
@@ -477,7 +473,7 @@ function onCompatibleCreated(node: Record<string, any>) {
             class="shrink-0 text-text-muted font-mono tabular-nums"
           >{{ r.latencyMs }}ms</span>
           <span
-            :class="`shrink-0 text-xs font-medium px-1.5 py-0.5 rounded ${
+            :class="`shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ${
               r.valid ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300' : 'bg-red-500/15 text-red-800 dark:text-red-300'
             }`"
           >

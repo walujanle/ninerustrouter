@@ -92,7 +92,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         <AppIcon name="arrow_back" class="text-lg" />
         Back to Providers
       </RouterLink>
-      <h2 class="text-3xl font-semibold tracking-tight">Add New Provider</h2>
+      <h2 class="text-2xl font-semibold tracking-tight">Add New Provider</h2>
       <p class="text-text-muted mt-2">
         Configure a new AI provider to use with your applications.
       </p>
@@ -123,8 +123,8 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         </CardSection>
 
         <!-- Auth Method -->
-        <fieldset class="flex flex-col gap-3">
-          <legend class="text-sm font-medium">
+        <fieldset>
+          <legend class="mb-3 text-sm font-medium">
             Authentication Method <span class="text-danger">*</span>
           </legend>
           <div class="flex flex-wrap gap-3">
@@ -132,7 +132,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
               v-for="method in authMethodOptions"
               :key="method.value"
               type="button"
-              :class="`flex-1 flex items-center justify-center gap-2 p-2 rounded-lg border transition-all ${
+              :class="`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm transition-colors ${
                 formData.authMethod === method.value
                   ? 'border-primary bg-primary/5 text-primary'
                   : 'border-border hover:border-primary/50'
@@ -140,7 +140,7 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
               :aria-pressed="formData.authMethod === method.value"
               @click="handleChange('authMethod', method.value)"
             >
-              <AppIcon :name="method.value === 'apikey' ? 'key' : 'lock'" />
+              <AppIcon :name="method.value === 'apikey' ? 'key' : 'lock'" class="text-[18px]" />
               <span class="font-medium">{{ method.label }}</span>
             </button>
           </div>
@@ -181,9 +181,9 @@ const selectedProvider = computed(() => AI_PROVIDERS[formData.provider]);
         </div>
 
         <!-- Actions -->
-        <div class="flex gap-3 pt-4 border-t border-border">
-          <RouterLink to="/dashboard/providers" class="flex flex-1 items-center justify-center rounded-lg text-sm font-medium text-text-muted hover:bg-surface-2">Cancel</RouterLink>
-          <Button type="submit" :loading="loading" full-width class="flex-1">
+        <div class="flex justify-end gap-3 border-t border-border pt-6 max-sm:*:flex-1">
+          <RouterLink to="/dashboard/providers" class="flex min-h-9 items-center justify-center rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2 pointer-coarse:min-h-11">Cancel</RouterLink>
+          <Button type="submit" :loading="loading">
             Create Provider
           </Button>
         </div>

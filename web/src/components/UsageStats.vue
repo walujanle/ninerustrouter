@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 import Badge from "@/components/ui/UiBadge.vue";
 import Card from "@/components/ui/UiCard.vue";
+import Select from "@/components/ui/UiSelect.vue";
 import { useProviders } from "@/constants/providers";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { get } from "@/utils/api";
@@ -99,6 +101,10 @@ const activeColumns = computed(() => {
 		default: return ENDPOINT_COLUMNS;
 	}
 });
+const VALUE_VIEWS = [
+	{ value: "costs", label: "Costs" },
+	{ value: "tokens", label: "Tokens" },
+];
 const TABLE_OPTIONS = [
 	{ value: "model", label: "Usage by Model" },
 	{ value: "account", label: "Usage by Account" },
@@ -267,12 +273,12 @@ const activeTableConfig = computed(() => {
   <div v-if="loading || (fetching && !stats)" role="status" class="py-12 text-center text-text-muted">Loading usage statistics…</div>
   <div v-else-if="!stats" role="alert" class="text-text-muted">Failed to load usage statistics.</div>
 
-  <div v-else :aria-busy="fetching" class="flex min-w-0 flex-col gap-5">
+  <div v-else :aria-busy="fetching" class="flex min-w-0 flex-col gap-6">
     <!-- Overview cards -->
     <OverviewCards :stats="stats" />
 
     <!-- Provider topology + Recent Requests -->
-    <div class="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
+    <div class="grid min-w-0 grid-cols-1 items-stretch gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
       <ProviderTopology
         v-if="providers.length"
         :providers="providers"
@@ -281,8 +287,8 @@ const activeTableConfig = computed(() => {
         :error-provider="(activity ?? stats).errorProvider || ''"
       />
       <div v-else class="grid min-h-36 place-items-center rounded-xl border border-border bg-surface text-sm text-text-muted">No providers connected</div>
-      <Card class="flex min-w-0 flex-col overflow-hidden max-h-80 sm:max-h-120" padding="sm">
-        <div class="px-1 py-2 border-b border-border shrink-0">
+      <Card class="flex max-h-90 min-w-0 flex-col overflow-hidden sm:max-h-120" padding="none">
+        <div class="shrink-0 border-b border-border px-4 py-4">
           <h2 class="text-sm font-semibold">Recent requests</h2>
         </div>
 
@@ -292,31 +298,31 @@ const activeTableConfig = computed(() => {
         <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the request list. -->
         <section v-else tabindex="0" aria-label="Recent requests" class="flex-1 overflow-y-auto">
           <table class="w-full min-w-75 border-collapse text-xs">
-            <thead class="sticky top-0 bg-bg z-10">
+            <thead class="sticky top-0 z-10 bg-surface-2">
               <tr class="border-b border-border">
-                <th class="py-1.5 text-left font-semibold text-text-muted w-2"><span class="sr-only">Status</span></th>
-                <th class="py-1.5 text-left font-semibold text-text-muted">Model</th>
-                <th class="py-1.5 text-right font-semibold text-text-muted whitespace-nowrap">In / Out</th>
-                <th class="py-1.5 text-right font-semibold text-text-muted">When</th>
+                <th class="w-6 py-2.5 pl-4 text-left font-medium text-text-muted"><span class="sr-only">Status</span></th>
+                <th class="px-2 py-2.5 text-left font-medium text-text-muted">Model</th>
+                <th class="whitespace-nowrap px-2 py-2.5 text-right font-medium text-text-muted">In / Out</th>
+                <th class="py-2.5 pl-2 pr-4 text-right font-medium text-text-muted">When</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-border/50">
+            <tbody class="divide-y divide-border-subtle">
               <tr
                 v-for="(r, i) in (activity ?? stats).recentRequests || []"
                 :key="i"
                 class="hover:bg-surface-2 transition-colors"
               >
-                <td class="py-1.5">
+                <td class="py-2.5 pl-4">
                   <span class="sr-only">{{ r.status || "Success" }}</span>
                   <span :class="`block w-1.5 h-1.5 rounded-full ${!r.status || r.status === 'ok' || r.status === 'success' ? 'bg-success' : 'bg-danger'}`" />
                 </td>
-                <td class="py-1.5 font-mono truncate max-w-30" :title="r.model">{{ r.model }}</td>
-                <td class="py-1.5 text-right whitespace-nowrap">
+                <td class="max-w-30 truncate px-2 py-2.5 font-mono" :title="r.model">{{ r.model }}</td>
+                <td class="whitespace-nowrap px-2 py-2.5 text-right tabular-nums">
                   <span class="text-primary">{{ fmt(r.promptTokens) }}↑</span>
                   {{ " " }}
                   <span class="text-success">{{ fmt(r.completionTokens) }}↓</span>
                 </td>
-                <td class="py-1.5 text-right text-text-muted whitespace-nowrap">
+                <td class="whitespace-nowrap py-2.5 pl-2 pr-4 text-right text-text-muted">
                   <TimeAgo :timestamp="r.timestamp" />
                 </td>
               </tr>
@@ -330,40 +336,16 @@ const activeTableConfig = computed(() => {
     <UsageChart :period="period" />
 
     <!-- Provider and model breakdown charts -->
-    <div v-if="stats.byProvider || stats.byModel" class="grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-2">
+    <div v-if="stats.byProvider || stats.byModel" class="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-2">
       <UsageBarChart title="By provider" :rows="providerRows" />
       <UsageBarChart title="Top models" :rows="modelRows" :limit="5" horizontal />
     </div>
 
     <!-- Table with dropdown selector -->
-    <div class="flex flex-col gap-3">
-      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <select
-          v-model="tableView"
-          aria-label="Table view"
-          class="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text-main focus:outline-none focus:ring-2 focus:ring-primary/50 sm:w-auto"
-          style="color-scheme: auto"
-        >
-          <option v-for="opt in TABLE_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-        </select>
-        <div class="grid grid-cols-2 items-center gap-1 rounded-lg border border-border bg-surface-2 p-1 sm:flex">
-          <button
-            type="button"
-            :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === 'costs' ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text-main hover:bg-surface-3'}`"
-            :aria-pressed="viewMode === 'costs'"
-            @click="viewMode = 'costs'"
-          >
-            Costs
-          </button>
-          <button
-            type="button"
-            :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === 'tokens' ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text-main hover:bg-surface-3'}`"
-            :aria-pressed="viewMode === 'tokens'"
-            @click="viewMode = 'tokens'"
-          >
-            Tokens
-          </button>
-        </div>
+    <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Select v-model="tableView" class-name="w-full sm:w-56" aria-label="Table view" :options="TABLE_OPTIONS" />
+        <SegmentedControl v-model="viewMode" size="sm" aria-label="Table values" class="w-full sm:w-auto" :options="VALUE_VIEWS" />
       </div>
       <UsageTable
         v-if="activeTableConfig"

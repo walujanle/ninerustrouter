@@ -60,14 +60,14 @@ function handleToggle(active: boolean) {
 </script>
 
 <template>
-  <div class="group relative min-w-0">
+  <div class="relative min-w-0">
     <RouterLink :to="`/dashboard/providers/${props.providerId}`" class="min-w-0">
       <Card
-        padding="xs"
-        :class="`h-full hover:bg-black/1 dark:hover:bg-white/1 transition-colors cursor-pointer ${props.stats.allDisabled ? 'opacity-50' : ''}`"
+        padding="sm"
+        :class="`h-full cursor-pointer transition-colors hover:border-primary/50 ${props.stats.allDisabled ? 'opacity-50' : ''}`"
       >
-        <div class="flex min-w-0 items-center justify-between gap-3" :class="props.stats.total > 0 ? 'pr-8' : ''">
-          <div class="flex min-w-0 items-center gap-3">
+        <div class="flex min-w-0 items-center justify-between gap-3" :class="props.stats.total > 0 ? 'pr-12' : ''">
+          <div class="flex min-w-0 items-center gap-4">
             <div
               class="size-8 shrink-0 rounded-lg flex items-center justify-center"
               :style="wrapperStyle"
@@ -82,8 +82,8 @@ function handleToggle(active: boolean) {
               />
             </div>
             <div class="min-w-0">
-              <h3 class="truncate font-semibold">{{ props.provider.name }}</h3>
-              <div class="flex min-w-0 items-center gap-1.5 text-xs flex-wrap">
+              <h3 class="truncate text-sm font-semibold">{{ props.provider.name }}</h3>
+              <div class="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-xs">
               <template v-if="props.stats.allDisabled">
                 <Badge variant="default" size="sm">
                   <span class="flex items-center gap-1">
@@ -124,7 +124,7 @@ function handleToggle(active: boolean) {
          gives the toggle no keyboard path of its own. -->
     <div
       v-if="props.stats.total > 0"
-      class="absolute right-3 top-1/2 -translate-y-1/2 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+      class="absolute right-4 top-1/2 -translate-y-1/2"
     >
       <Toggle
         size="sm"

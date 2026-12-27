@@ -167,14 +167,14 @@ function onEditSave(data: { name: string; models: string[] }) {
     <CardSkeleton />
   </div>
 
-  <div v-else class="flex min-w-0 flex-col gap-6 px-1 sm:px-0">
+  <div v-else class="flex min-w-0 flex-col gap-6">
     <!-- Header -->
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between sm:gap-8">
       <div class="min-w-0">
-        <p class="mt-1 text-sm text-text-muted">
+        <p class="text-sm text-text-muted">
           A combo groups models under one name. Pick how each one uses its models:
         </p>
-        <ul class="text-sm text-text-muted mt-2 flex flex-col gap-1">
+        <ul class="mt-3 flex flex-col gap-2 text-sm text-text-muted">
           <li><span class="font-medium text-text-main">Fallback</span>: tries the models in order until one answers.</li>
           <li><span class="font-medium text-text-main">Round Robin</span>: gives each request the next model.</li>
           <li><span class="font-medium text-text-main">Fusion</span>: asks every model, then a judge model writes one answer. Each request pays for all of them plus the judge.</li>
@@ -202,13 +202,13 @@ function onEditSave(data: { name: string; models: string[] }) {
     </Card>
     <div v-else class="flex flex-col gap-3">
       <!-- Selection toolbar -->
-      <div class="flex min-w-0 flex-col gap-2 rounded-lg border border-black/5 bg-black/1.5 px-3 py-2 dark:border-white/5 dark:bg-white/2 sm:flex-row sm:items-center sm:justify-between">
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-muted hover:text-primary select-none">
+      <div class="flex min-w-0 flex-col justify-center gap-3 px-4 sm:min-h-9 sm:flex-row sm:items-center sm:justify-between">
+        <label class="flex cursor-pointer items-center gap-4 text-sm text-text-muted hover:text-primary select-none">
           <input
             ref="selectAllBox"
             type="checkbox"
             :checked="allSelected"
-            class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+            class="size-4 rounded border-gray-300 text-primary focus:ring-primary"
             @change="toggleSelectAll"
           />
           <span>
@@ -225,12 +225,10 @@ function onEditSave(data: { name: string; models: string[] }) {
                 placeholder="Set strategy…"
                 aria-label="Strategy for the selected combos"
                 :disabled="bulkBusy"
-                select-class-name="py-1.5 text-xs"
                 @update:model-value="handleBulkSetStrategy"
               />
             </div>
             <Button
-              size="sm"
               variant="danger"
               icon="delete"
               :disabled="bulkBusy"
@@ -240,14 +238,14 @@ function onEditSave(data: { name: string; models: string[] }) {
             >
               Delete ({{ selectedIds.length }})
             </Button>
-            <Button size="sm" variant="ghost" :disabled="bulkBusy" @click="clearSelection">
+            <Button variant="ghost" :disabled="bulkBusy" @click="clearSelection">
               Clear
             </Button>
           </template>
         </div>
       </div>
 
-      <div class="flex flex-col gap-3">
+      <div class="flex flex-col gap-4">
         <ComboCard
           v-for="combo in combos"
           :key="combo.id"

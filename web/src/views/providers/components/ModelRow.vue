@@ -2,6 +2,8 @@
 import { computed } from "vue";
 
 import CapacityBadges from "@/components/ui/CapacityBadges.vue";
+import Badge from "@/components/ui/UiBadge.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 
 const props = withDefaults(
 	defineProps<{
@@ -60,70 +62,32 @@ const copyId = computed(() => `model-${props.model.id}`);
 </script>
 
 <template>
-  <div :class="`group min-w-0 max-w-full rounded-lg border px-3 py-2 ${borderColor} hover:bg-sidebar/50`">
-    <div class="flex min-w-0 items-start gap-2 sm:items-center">
-      <AppIcon :name="iconName" class="shrink-0 text-base" :style="iconColor ? { color: iconColor } : undefined" />
-      <div class="flex min-w-0 flex-1 flex-col gap-1">
-        <code class="max-w-[72vw] truncate rounded bg-sidebar px-1.5 py-0.5 font-mono text-xs text-text-muted sm:max-w-90">{{ displayModel }}</code>
-        <span class="flex min-w-0 items-center text-[9px] gap-1 pl-1">
-          <span v-if="props.model.name" class="truncate text-xs text-text-muted">{{ props.model.name }}</span>
-          <CapacityBadges :caps="props.caps" color-override="text-text-muted/70" :size="12" />
-        </span>
-      </div>
-      <div class="relative shrink-0 group/btn">
-        <button
-          type="button"
-          :disabled="props.isTesting"
-          :aria-label="props.isTesting ? 'Testing model' : `Test ${props.model.name || props.model.id}`"
-          :title="props.isTesting ? 'Testing...' : 'Test'"
-          :class="`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar hover:text-primary ${props.isTesting ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'}`"
-          @click="emit('test')"
-        >
-          <AppIcon
-            :name="props.isTesting ? 'progress_activity' : 'science'"
-            class="text-sm"
-            :style="props.isTesting ? { animation: 'spin 1s linear infinite' } : undefined"
-          />
-        </button>
-        <span class="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
-          {{ props.isTesting ? "Testing..." : "Test" }}
-        </span>
-      </div>
-      <div class="relative shrink-0 group/btn">
-        <button
-          type="button"
-          :aria-label="props.copied === copyId ? 'Copied' : 'Copy model id'"
-          :title="props.copied === copyId ? 'Copied' : 'Copy model id'"
-          class="rounded p-0.5 text-text-muted hover:bg-sidebar hover:text-primary"
-          @click="emit('copy', displayModel, copyId)"
-        >
-          <AppIcon :name="props.copied === copyId ? 'check' : 'content_copy'" class="text-sm" />
-        </button>
-        <span class="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
-          {{ props.copied === copyId ? "Copied!" : "Copy" }}
-        </span>
-      </div>
-      <span v-if="props.isFree" class="text-[10px] font-bold text-success bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>
-      <button
-        v-if="props.isCustom"
-        type="button"
-        class="ml-auto rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
-        :aria-label="`Remove ${props.model.id}`"
-        title="Remove custom model"
-        @click="emit('remove')"
-      >
-        <AppIcon name="close" class="text-sm" />
-      </button>
-      <button
-        v-else-if="props.hasDisable"
-        type="button"
-        class="ml-auto rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
-        :aria-label="`Disable ${props.model.id}`"
-        title="Disable this model"
-        @click="emit('disable')"
-      >
-        <AppIcon name="close" class="text-sm" />
-      </button>
+  <div :class="`flex min-w-0 items-center gap-3 rounded-lg border px-3 py-3 sm:px-4 ${borderColor}`">
+    <AppIcon :name="iconName" class="shrink-0 text-base text-text-muted" :class="{ 'max-sm:hidden': !props.testStatus }" :style="iconColor ? { color: iconColor } : undefined" />
+    <div class="flex min-w-0 flex-1 flex-col gap-1">
+      <code class="font-mono text-xs text-text-main max-sm:wrap-anywhere sm:truncate" :title="displayModel">{{ displayModel }}</code>
+      <span class="flex min-w-0 items-center gap-2">
+        <span v-if="props.model.name" class="truncate text-xs text-text-muted">{{ props.model.name }}</span>
+        <CapacityBadges :caps="props.caps" color-override="text-text-muted" :size="14" />
+        <Badge v-if="props.isFree" variant="success" size="sm">Free</Badge>
+      </span>
+    </div>
+    <div class="flex shrink-0 items-center gap-2">
+      <IconButton
+        icon="science"
+        size="sm"
+        :label="props.isTesting ? 'Testing model' : `Test ${props.model.name || props.model.id}`"
+        :loading="props.isTesting"
+        @click="emit('test')"
+      />
+      <IconButton
+        :icon="props.copied === copyId ? 'check' : 'content_copy'"
+        size="sm"
+        :label="props.copied === copyId ? 'Copied' : 'Copy model id'"
+        @click="emit('copy', displayModel, copyId)"
+      />
+      <IconButton v-if="props.isCustom" icon="close" size="sm" variant="danger" :label="`Remove ${props.model.id}`" @click="emit('remove')" />
+      <IconButton v-else-if="props.hasDisable" icon="block" size="sm" variant="danger" :label="`Disable ${props.model.id}`" @click="emit('disable')" />
     </div>
   </div>
 </template>

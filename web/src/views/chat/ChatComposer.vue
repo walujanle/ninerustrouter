@@ -70,7 +70,7 @@ defineExpose({ focus: () => field.value?.focus() });
       @paste="onPaste"
     />
 
-    <div class="mt-1.5 flex items-center gap-1">
+    <div class="mt-2 flex items-center gap-2">
       <button
         type="button"
         aria-label="Attach images"

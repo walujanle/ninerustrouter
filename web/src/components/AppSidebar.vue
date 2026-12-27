@@ -164,8 +164,8 @@ onBeforeUnmount(() => {
   <Modal :is-open="showUpdateModal" title="Update NineRustRouter" @close="showUpdateModal = false">
     <p class="text-sm">Download v{{ updateInfo?.latestVersion }} for your platform, unpack the archive, replace the binary and restart NineRustRouter.</p>
     <template #footer>
-      <Button variant="secondary" @click="showUpdateModal = false">Close</Button>
-      <a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer" class="text-sm font-medium text-primary underline">Open release page</a>
+      <Button variant="outline" @click="showUpdateModal = false">Close</Button>
+      <a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer" class="flex min-h-9 items-center justify-center rounded-lg bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800">Open release page</a>
     </template>
   </Modal>
 </template>
@@ -182,6 +182,9 @@ onBeforeUnmount(() => {
 	font-size: 0.875rem;
 	font-weight: 500;
 	text-align: left;
+}
+.nav-item + .nav-item {
+	margin-top: 0.125rem;
 }
 .nav-item:hover {
 	background: var(--color-surface-2);

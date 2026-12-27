@@ -27,7 +27,7 @@ const paddings: Record<string, string> = {
   <div
     :class="cn(
       'min-w-0 bg-surface border border-border',
-      props.elev ? 'rounded-xl shadow-elev' : 'rounded-xl shadow-soft',
+      'rounded-xl', props.elev ? 'shadow-elev' : 'shadow-soft',
       props.hover && 'hover:shadow-warm hover:border-brand-500/30 transition-all cursor-pointer',
       paddings[props.padding],
       props.className,
@@ -35,7 +35,7 @@ const paddings: Record<string, string> = {
   >
     <div v-if="props.title || $slots.action" class="flex items-center justify-between gap-3 flex-wrap mb-4">
       <div class="flex items-center gap-3">
-        <div v-if="props.icon" class="p-2 rounded-[10px] bg-bg text-text-muted">
+        <div v-if="props.icon" class="p-2 rounded-lg bg-bg text-text-muted">
           <AppIcon :name="props.icon" class="text-[20px]" />
         </div>
         <div>

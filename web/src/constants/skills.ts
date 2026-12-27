@@ -18,7 +18,7 @@ export const SKILLS: Skill[] = [
 		id: "9router",
 		name: "NineRustRouter (Entry)",
 		description:
-			"Setup + index of all capabilities. Start here — covers base URL, auth, model discovery, and links to every capability skill.",
+			"Setup + index of all capabilities. Start here. It covers base URL, auth, model discovery, and links to every capability skill.",
 		endpoint: null,
 		icon: "hub",
 		isEntry: true,

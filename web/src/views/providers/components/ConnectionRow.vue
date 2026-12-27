@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import Badge from "@/components/ui/UiBadge.vue";
+import Button from "@/components/ui/UiButton.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import Tooltip from "@/components/ui/UiTooltip.vue";
 import { AUTO_PING_TOOLTIP, useAutoPing } from "@/hooks/useAutoPing";
@@ -238,37 +240,19 @@ function handleSelectProxy(poolId: string | null) {
 
 <template>
   <div
-    :class="`group flex min-w-0 flex-col gap-3 rounded-lg p-2 transition-colors hover:bg-black/2 dark:hover:bg-white/2 sm:flex-row sm:items-center sm:justify-between ${props.connection.isActive === false ? 'opacity-60' : ''}`"
+    :class="`flex min-w-0 flex-wrap items-center gap-x-6 gap-y-3 py-4 ${props.connection.isActive === false ? 'opacity-60' : ''}`"
   >
-    <div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center sm:gap-3">
+    <div class="flex min-w-0 flex-auto basis-64 items-center gap-3">
       <!-- Priority arrows -->
-      <div class="flex shrink-0 flex-col">
-        <button
-          type="button"
-          :disabled="props.isFirst"
-          :class="`p-0.5 rounded ${props.isFirst ? 'text-text-muted/30 cursor-not-allowed' : 'hover:bg-sidebar text-text-muted hover:text-primary'}`"
-          aria-label="Move connection up in priority"
-          title="Move up"
-          @click="emit('moveUp')"
-        >
-          <AppIcon name="keyboard_arrow_up" class="text-sm" />
-        </button>
-        <button
-          type="button"
-          :disabled="props.isLast"
-          :class="`p-0.5 rounded ${props.isLast ? 'text-text-muted/30 cursor-not-allowed' : 'hover:bg-sidebar text-text-muted hover:text-primary'}`"
-          aria-label="Move connection down in priority"
-          title="Move down"
-          @click="emit('moveDown')"
-        >
-          <AppIcon name="keyboard_arrow_down" class="text-sm" />
-        </button>
+      <div class="flex shrink-0 flex-col gap-1">
+        <IconButton icon="keyboard_arrow_up" size="xs" label="Move connection up in priority" :disabled="props.isFirst" @click="emit('moveUp')" />
+        <IconButton icon="keyboard_arrow_down" size="xs" label="Move connection down in priority" :disabled="props.isLast" @click="emit('moveDown')" />
       </div>
       <AppIcon :name="authIcon" class="shrink-0 text-base text-text-muted" />
       <div class="flex-1 min-w-0">
         <p class="text-sm font-medium truncate">{{ displayName }}</p>
         <p v-if="secondaryDisplayName" class="text-xs text-text-muted truncate">{{ secondaryDisplayName }}</p>
-        <div class="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+        <div class="mt-2 flex min-w-0 flex-wrap items-center gap-2">
           <Badge :variant="statusVariant" size="sm" dot>
             {{ props.connection.isActive === false ? "disabled" : (effectiveStatus || "Unknown") }}
           </Badge>
@@ -287,92 +271,82 @@ function handleSelectProxy(poolId: string | null) {
           <span v-if="props.connection.globalPriority" class="text-xs text-text-muted">Auto: {{ props.connection.globalPriority }}</span>
           <Badge v-if="oneByOneLabel" :variant="oneByOneVariant" size="sm">{{ oneByOneLabel }}</Badge>
         </div>
-        <div v-if="hasAnyProxy" class="mt-1 flex items-center gap-2 flex-wrap">
-          <span class="max-w-full truncate text-[11px] text-text-muted sm:max-w-105" :title="proxyDisplayText">{{ proxyDisplayText }}</span>
-          <code v-if="maskedProxyUrl" class="max-w-full truncate rounded bg-black/5 px-1 py-0.5 font-mono text-[10px] text-text-muted dark:bg-white/5 sm:max-w-65">{{ maskedProxyUrl }}</code>
-          <span v-if="noProxyText" class="max-w-full truncate text-[11px] text-text-muted sm:max-w-[320px]" :title="noProxyText">no_proxy: {{ noProxyText }}</span>
+        <div v-if="hasAnyProxy" class="mt-2 flex flex-wrap items-center gap-2">
+          <span class="max-w-full truncate text-xs text-text-muted sm:max-w-105" :title="proxyDisplayText">{{ proxyDisplayText }}</span>
+          <code v-if="maskedProxyUrl" class="max-w-full truncate rounded bg-black/5 px-1 py-0.5 font-mono text-xs text-text-muted dark:bg-white/5 sm:max-w-65">{{ maskedProxyUrl }}</code>
+          <span v-if="noProxyText" class="max-w-full truncate text-xs text-text-muted sm:max-w-[320px]" :title="noProxyText">no_proxy: {{ noProxyText }}</span>
         </div>
       </div>
     </div>
-    <div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
-      <div class="grid flex-1 grid-cols-3 gap-1 sm:flex sm:flex-none">
-        <!-- Proxy button with inline dropdown -->
-        <div
-          v-if="(props.proxyPools || []).length > 0 || !!boundProxyPoolId"
-          ref="proxyDropdownRef"
-          class="relative"
-        >
-          <button
-            type="button"
-            :class="`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${hasAnyProxy ? 'text-primary' : 'text-text-muted hover:text-primary'}`"
+    <div class="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between max-sm:gap-1">
+      <!-- Proxy button with inline dropdown -->
+      <div
+        v-if="(props.proxyPools || []).length > 0 || !!boundProxyPoolId"
+        ref="proxyDropdownRef"
+        class="relative"
+      >
+        <span ref="proxyButtonRef" class="block">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="lan"
+            class-name="max-sm:px-2 max-sm:[&>.app-icon]:hidden"
+            :active="hasAnyProxy"
             :aria-expanded="showProxyDropdown"
-            ref="proxyButtonRef"
             @click="showProxyDropdown = !showProxyDropdown"
           >
-            <AppIcon name="lan" class="text-[18px]" />
-            <span class="text-[10px] leading-tight">Proxy</span>
-          </button>
-          <Teleport to="body">
-            <div
-              v-if="showProxyDropdown"
-              ref="proxyMenuRef"
-              class="fixed z-[60] min-w-40 max-w-[78vw] rounded-lg border border-border bg-bg py-1 shadow-lg"
-              :style="{
-                top: `${proxyDropdownPos.top}px`,
-                left: `${proxyDropdownPos.left}px`,
-                transform: proxyDropdownPos.openUp ? 'translateY(-100%)' : undefined,
-              }"
-            >
-            <button
-              type="button"
-              :class="`w-full text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${!boundProxyPoolId ? 'text-primary font-medium' : 'text-text-main'}`"
-              @click="handleSelectProxy(null)"
-            >None</button>
-            <button
-              type="button"
-              v-for="pool in (props.proxyPools || [])"
-              :key="pool.id"
-              :class="`w-full text-left px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/5 ${boundProxyPoolId === pool.id ? 'text-primary font-medium' : 'text-text-main'}`"
-              @click="handleSelectProxy(pool.id)"
-            >{{ pool.name }}</button>
-            </div>
-          </Teleport>
-        </div>
-        <Tooltip v-if="canAutoPing(props.connection)" :text="AUTO_PING_TOOLTIP">
+            Proxy
+          </Button>
+        </span>
+        <Teleport to="body">
+          <div
+            v-if="showProxyDropdown"
+            ref="proxyMenuRef"
+            class="fixed z-[60] min-w-40 max-w-[78vw] rounded-xl border border-border bg-surface p-2 shadow-elev"
+            :style="{
+              top: `${proxyDropdownPos.top}px`,
+              left: `${proxyDropdownPos.left}px`,
+              transform: proxyDropdownPos.openUp ? 'translateY(-100%)' : undefined,
+            }"
+          >
           <button
             type="button"
-            :class="`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isAutoPinged(props.connection.id) ? 'text-primary' : 'text-text-muted hover:text-primary'}`"
-            :aria-pressed="isAutoPinged(props.connection.id)"
-            @click="setAutoPing(props.connection.id, !isAutoPinged(props.connection.id))"
-          >
-            <AppIcon name="bolt" class="text-[18px]" />
-            <span class="text-[10px] leading-tight">Auto-ping</span>
-          </button>
-        </Tooltip>
-        <button
-          type="button"
-          class="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
-          @click="emit('edit')"
-        >
-          <AppIcon name="edit" class="text-[18px]" />
-          <span class="text-[10px] leading-tight">Edit</span>
-        </button>
-        <button
-          type="button"
-          class="flex flex-col items-center rounded px-2 py-1 text-danger hover:bg-red-500/10"
-          @click="emit('delete')"
-        >
-          <AppIcon name="delete" class="text-[18px]" />
-          <span class="text-[10px] leading-tight">Delete</span>
-        </button>
+            :class="`min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2 ${!boundProxyPoolId ? 'text-primary font-medium' : 'text-text-main'}`"
+            @click="handleSelectProxy(null)"
+          >None</button>
+          <button
+            type="button"
+            v-for="pool in (props.proxyPools || [])"
+            :key="pool.id"
+            :class="`min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2 ${boundProxyPoolId === pool.id ? 'text-primary font-medium' : 'text-text-main'}`"
+            @click="handleSelectProxy(pool.id)"
+          >{{ pool.name }}</button>
+          </div>
+        </Teleport>
       </div>
+      <Tooltip v-if="canAutoPing(props.connection)" :text="AUTO_PING_TOOLTIP">
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="bolt"
+          class-name="max-sm:px-2 max-sm:[&>.app-icon]:hidden"
+          :active="isAutoPinged(props.connection.id)"
+          :aria-pressed="isAutoPinged(props.connection.id)"
+          @click="setAutoPing(props.connection.id, !isAutoPinged(props.connection.id))"
+        >
+          Auto-ping
+        </Button>
+      </Tooltip>
+      <Button variant="ghost" size="sm" icon="edit" class-name="max-sm:px-2 max-sm:[&>.app-icon]:hidden" @click="emit('edit')">Edit</Button>
       <Toggle
         size="sm"
+        class-name="sm:mx-2"
         :aria-label="`Use ${displayName}`"
         :model-value="props.connection.isActive ?? true"
         :title="(props.connection.isActive ?? true) ? 'Disable connection' : 'Enable connection'"
         @update:model-value="(v: boolean) => emit('toggleActive', v)"
       />
+      <Button variant="danger-ghost" size="sm" icon="delete" class-name="max-sm:px-2 max-sm:[&>.app-icon]:hidden" @click="emit('delete')">Delete</Button>
     </div>
   </div>
 </template>

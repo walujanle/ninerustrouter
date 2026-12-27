@@ -17,10 +17,10 @@ const metrics = computed(() => [
     <div
       v-for="item in metrics"
       :key="item.label"
-      class="bg-surface p-3 last:col-span-2 sm:last:col-span-1 xl:px-5"
+      class="bg-surface p-4 last:col-span-2 sm:last:col-span-1 xl:px-6 xl:py-5"
     >
       <dt class="text-xs font-medium text-text-muted">{{ item.label }}</dt>
-      <dd class="mt-1 wrap-anywhere text-lg font-semibold tabular-nums xl:text-xl">{{ item.value }}</dd>
+      <dd class="mt-2 wrap-anywhere text-lg font-semibold tabular-nums xl:text-xl">{{ item.value }}</dd>
     </div>
   </dl>
 </template>

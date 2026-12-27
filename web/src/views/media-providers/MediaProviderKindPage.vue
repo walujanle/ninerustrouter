@@ -107,7 +107,7 @@ function onCustomCreated(node: Record<string, any>) {
 
   <div v-else-if="!isWebKind" class="flex flex-col gap-6">
     <div v-if="isEmbedding" class="flex items-center justify-end gap-2">
-      <Button size="sm" icon="add" @click="showAddCustomEmbedding = true">Add Custom Embedding</Button>
+      <Button icon="add" @click="showAddCustomEmbedding = true">Add Custom Embedding</Button>
     </div>
 
     <div

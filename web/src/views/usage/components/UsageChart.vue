@@ -11,10 +11,11 @@ import {
 } from "chart.js";
 import { computed, ref, shallowRef, watch } from "vue";
 import { Line } from "vue-chartjs";
+import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 import Card from "@/components/ui/UiCard.vue";
 import { get } from "@/utils/api";
 import { fmtCompactTokens } from "@/utils/formatTokens";
-import { hexToRgba, tooltipStyle, useTickColor } from "./chartStyle";
+import { hexToRgba, tooltipStyle, useChartColors } from "./chartStyle";
 
 ChartJS.register(CategoryScale, LinearScale, LineElement, PointElement, ChartTooltip, Legend, Filler);
 
@@ -35,10 +36,10 @@ const VIEW_MODES = [
 	{ value: "cost", label: "Cost" },
 ];
 
-const VIEW_CONFIG: Record<string, { dataKey: string; color: string; formatter: (n: number) => string; label: string }> = {
-	tokens: { dataKey: "tokens", color: "#6366f1", formatter: fmtTokens, label: "Tokens" },
-	requests: { dataKey: "requests", color: "#14b8a6", formatter: fmtRequests, label: "Requests" },
-	cost: { dataKey: "cost", color: "#f59e0b", formatter: fmtCost, label: "Cost" },
+const VIEW_CONFIG: Record<string, { dataKey: string; formatter: (n: number) => string; label: string }> = {
+	tokens: { dataKey: "tokens", formatter: fmtTokens, label: "Tokens" },
+	requests: { dataKey: "requests", formatter: fmtRequests, label: "Requests" },
+	cost: { dataKey: "cost", formatter: fmtCost, label: "Cost" },
 };
 
 watch(() => props.period, async (period, _oldPeriod, onCleanup) => {
@@ -64,14 +65,14 @@ watch(() => props.period, async (period, _oldPeriod, onCleanup) => {
 const cfg = computed(() => VIEW_CONFIG[viewMode.value]);
 const hasData = computed(() => data.value.some((d) => (d[cfg.value.dataKey] || 0) > 0));
 
-const tickColor = useTickColor();
+const { tickColor, seriesColor } = useChartColors();
 
 const chartData = computed(() => ({
 	labels: data.value.map((d) => d.label),
 	datasets: [
 		{
 			data: data.value.map((d) => d[cfg.value.dataKey] || 0),
-			borderColor: cfg.value.color,
+			borderColor: seriesColor.value,
 			borderWidth: 2,
 			pointRadius: 0,
 			pointHoverRadius: 4,
@@ -81,8 +82,8 @@ const chartData = computed(() => ({
 				const { ctx, chartArea } = context.chart;
 				if (!chartArea) return "transparent";
 				const g = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-				g.addColorStop(0.05, hexToRgba(cfg.value.color, 0.25));
-				g.addColorStop(0.95, hexToRgba(cfg.value.color, 0));
+				g.addColorStop(0.05, hexToRgba(seriesColor.value, 0.25));
+				g.addColorStop(0.95, hexToRgba(seriesColor.value, 0));
 				return g;
 			},
 		},
@@ -108,12 +109,12 @@ const chartOptions = computed(() => {
 			x: {
 				grid: { color: "rgba(128,128,128,0.1)" },
 				border: { display: false },
-				ticks: { color: tickColor.value, font: { size: 10 }, maxRotation: 0 },
+				ticks: { color: tickColor.value, font: { size: 12 }, maxRotation: 0 },
 			},
 			y: {
 				grid: { color: "rgba(128,128,128,0.1)" },
 				border: { display: false },
-				ticks: { color: tickColor.value, font: { size: 10 }, callback: (v: any) => c.formatter(Number(v)) },
+				ticks: { color: tickColor.value, font: { size: 12 }, callback: (v: any) => c.formatter(Number(v)) },
 			},
 		},
 	};
@@ -121,22 +122,8 @@ const chartOptions = computed(() => {
 </script>
 
 <template>
-  <Card class="flex min-w-0 flex-col gap-3 p-3 sm:p-4">
-    <div
-      class="grid w-full items-center gap-1 rounded-lg border border-border bg-surface-2 p-1 sm:w-auto sm:self-start"
-      :style="{ gridTemplateColumns: `repeat(${VIEW_MODES.length}, minmax(0, 1fr))` }"
-    >
-      <button
-        v-for="m in VIEW_MODES"
-        :key="m.value"
-        type="button"
-        :class="`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === m.value ? 'bg-brand-700 text-white shadow-sm' : 'text-text-muted hover:text-text-main hover:bg-surface-3'}`"
-        :aria-pressed="viewMode === m.value"
-        @click="viewMode = m.value"
-      >
-        {{ m.label }}
-      </button>
-    </div>
+  <Card class="flex min-w-0 flex-col gap-6">
+    <SegmentedControl v-model="viewMode" size="sm" aria-label="Chart measure" class="w-full sm:w-auto sm:self-start" :options="VIEW_MODES" />
 
     <div v-if="loading" class="h-48 flex items-center justify-center text-text-muted text-sm">Loading...</div>
     <p v-else-if="failed" role="alert" class="py-8 text-center text-sm text-danger">Could not load the chart for this period.</p>

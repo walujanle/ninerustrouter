@@ -126,9 +126,9 @@ watch([() => formData.value.baseUrl, checkKey, checkModelId, () => props.isOpen]
           v-model="checkKey"
           label="API Key (for Check)"
           type="password"
-          class="flex-1"
+          class-name="flex-1"
         />
-        <div class="pt-6">
+        <div class="mt-6.5">
           <Button
             :disabled="!checkKey || validating || !formData.baseUrl.trim()"
             variant="secondary"
@@ -147,12 +147,10 @@ watch([() => formData.value.baseUrl, checkKey, checkModelId, () => props.isOpen]
       <Badge v-if="validationResult" :variant="validationResult === 'success' ? 'success' : 'error'">
         {{ validationResult === "success" ? "Valid" : "Invalid" }}
       </Badge>
-      <div class="flex gap-2">
-        <Button :disabled="!canSave" full-width @click="handleSubmit">
-          Save
-        </Button>
-        <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button :disabled="!canSave" @click="handleSubmit">Save</Button>
+    </template>
   </Modal>
 </template>

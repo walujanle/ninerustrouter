@@ -4,7 +4,10 @@ import EditConnectionModal from "@/components/EditConnectionModal.vue";
 import ProviderIcon from "@/components/ui/ProviderIcon.vue";
 import Button from "@/components/ui/UiButton.vue";
 import Card from "@/components/ui/UiCard.vue";
+import IconButton from "@/components/ui/UiIconButton.vue";
+import Input from "@/components/ui/UiInput.vue";
 import Modal from "@/components/ui/UiModal.vue";
+import Select from "@/components/ui/UiSelect.vue";
 import Toggle from "@/components/ui/UiToggle.vue";
 import Tooltip from "@/components/ui/UiTooltip.vue";
 import { useProviders } from "@/constants/providers";
@@ -398,6 +401,18 @@ const emptyState = computed(() =>
 	getConnectionsEmptyMessage(totals.value, providerFilter.value, accountFilter.value),
 );
 const connectionsPageSummary = computed(() => getConnectionsPaginationSummary(pagination.value));
+const providerFilterOptions = computed(() => [
+	{ value: "all", label: "All providers" },
+	...providerOptions.value.map((provider) => ({ value: provider, label: providerLabel(provider) })),
+]);
+const pageSizeOptions = [
+	...ACCOUNT_PAGE_SIZE_OPTIONS.map((size) => ({ value: String(size), label: `${size} / page` })),
+	{ value: "custom", label: "Custom" },
+];
+const pagerBusy = computed(() => connectionsLoading.value || refreshingAll.value);
+const atFirstPage = computed(() => pagination.value.page <= 1 || pagerBusy.value);
+const atLastPage = computed(() => pagination.value.page >= pagination.value.totalPages || pagerBusy.value);
+
 const isCustomPageSize = computed(() => !ACCOUNT_PAGE_SIZE_OPTIONS.includes(pageSize.value));
 
 function applyCustomPageSize() {
@@ -412,8 +427,7 @@ function applyCustomPageSize() {
 	customPageSizeInput.value = String(nextPageSize);
 }
 
-function handlePageSizeSelect(event: Event) {
-	const nextValue = (event.target as HTMLSelectElement).value;
+function handlePageSizeSelect(nextValue: string) {
 	if (nextValue === "custom") return;
 	const nextPageSize = Number.parseInt(nextValue, 10);
 	if (Number.isFinite(nextPageSize)) {
@@ -423,8 +437,7 @@ function handlePageSizeSelect(event: Event) {
 	}
 }
 
-function handleAccountFilterChange(event: Event) {
-	const nextValue = (event.target as HTMLSelectElement).value;
+function selectAccountFilter(nextValue: string) {
 	if (shouldResetPage(accountFilter.value, nextValue)) page.value = 1;
 	accountFilter.value = nextValue;
 }
@@ -501,123 +514,75 @@ onBeforeUnmount(() => {
   <div v-else class="space-y-6">
     <p v-if="loadError" role="alert" class="text-sm text-danger">Could not refresh the connections. The list may be out of date.</p>
     <!-- Header Controls -->
-    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-end">
-      <div class="flex flex-wrap items-center gap-1.5">
-        <select
-          :value="providerFilter"
-          class="h-8 max-w-full rounded-lg border border-border bg-surface px-2 text-xs text-text-main"
-          aria-label="Filter quota providers"
-          @change="selectProvider(($event.target as HTMLSelectElement).value)"
-        >
-          <option value="all">All providers</option>
-          <option v-for="provider in providerOptions" :key="provider" :value="provider">
-            {{ providerLabel(provider) }}
-          </option>
-        </select>
+    <div class="flex flex-col gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <Select
+            class-name="flex-1 basis-36 sm:w-44 sm:flex-none"
+            aria-label="Filter quota providers"
+            :options="providerFilterOptions"
+            :model-value="providerFilter"
+            @update:model-value="selectProvider"
+          />
+          <Select
+            class-name="flex-1 basis-36 sm:w-40 sm:flex-none"
+            aria-label="Filter accounts by status"
+            :options="ACCOUNT_FILTER_OPTIONS"
+            :model-value="accountFilter"
+            @update:model-value="selectAccountFilter"
+          />
+          <Select
+            v-if="providerFilter === 'codex'"
+            v-model="quotaSortMode"
+            class-name="flex-1 basis-48 sm:w-52 sm:flex-none"
+            aria-label="Sort Codex quotas by remaining"
+            :options="QUOTA_SORT_OPTIONS"
+          />
+          <Button
+            variant="outline"
+            icon="hourglass_top"
+            :aria-pressed="expiringFirst"
+            :active="expiringFirst"
+            title="Sort accounts by earliest quota reset time"
+            @click="expiringFirst = !expiringFirst"
+          >
+            Expiring first
+          </Button>
+        </div>
+        <div class="flex items-center gap-4 max-sm:w-full max-sm:justify-between">
+          <Toggle v-model="autoRefresh" label="Refresh every minute" />
+          <IconButton icon="refresh" label="Refresh all" variant="outline" :loading="refreshingAll" @click="refreshAll()" />
+        </div>
+      </div>
 
-        <select
-          :value="accountFilter"
-          class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
-          aria-label="Filter accounts by status"
-          @change="handleAccountFilterChange"
-        >
-          <option v-for="option in ACCOUNT_FILTER_OPTIONS" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-
-        <select
-          v-if="providerFilter === 'codex'"
-          :value="quotaSortMode"
-          class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
-          aria-label="Sort Codex quotas by remaining"
-          @change="quotaSortMode = ($event.target as HTMLSelectElement).value"
-        >
-          <option v-for="option in QUOTA_SORT_OPTIONS" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-
-        <button
-          type="button"
-          :aria-pressed="expiringFirst"
-          :class="`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${expiringFirst ? 'border-amber-500/40 bg-amber-500/10 text-warning' : 'border-black/10 text-text-main hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5'}`"
-          title="Sort accounts by earliest quota reset time"
-          @click="expiringFirst = !expiringFirst"
-        >
-          <AppIcon name="hourglass_top" class="text-[14px]" />
-          <span class="hidden sm:inline">Expiring first</span>
-        </button>
-
-        <!-- Bulk: disable depleted -->
-        <button
-          type="button"
-          :disabled="bulkToggling"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-red-500/30 px-2 text-xs text-danger transition-colors hover:bg-red-500/10 disabled:opacity-50"
-          title="Disable connections with depleted quota on the current page"
-          @click="handleDisableDepleted"
-        >
-          <AppIcon name="block" class="text-[14px]" />
-          <span class="hidden sm:inline">Turn off empty</span>
-        </button>
-
-        <!-- Bulk: enable available -->
-        <button
-          type="button"
-          :disabled="bulkToggling"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/30 px-2 text-xs text-success transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
-          title="Enable connections that still have quota on the current page"
-          @click="handleEnableAvailable"
-        >
-          <AppIcon name="check_circle" class="text-[14px]" />
-          <span class="hidden sm:inline">Turn on available</span>
-        </button>
-
-        <!-- Auto quota tracker (server-side, default off) -->
-        <button
-          type="button"
-          :aria-pressed="quotaAutoTrackerEnabled"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
+      <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 border-t border-border pt-4">
+        <div class="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:px-2">
+          <Button
+            variant="outline"
+            icon="block"
+            :disabled="bulkToggling"
+            title="Disable connections with depleted quota on the current page"
+            @click="handleDisableDepleted"
+          >
+            Turn off empty
+          </Button>
+          <Button
+            variant="outline"
+            icon="check_circle"
+            :disabled="bulkToggling"
+            title="Enable connections that still have quota on the current page"
+            @click="handleEnableAvailable"
+          >
+            Turn on available
+          </Button>
+        </div>
+        <Toggle
+          label="Auto quota tracker"
           :title="quotaAutoTrackerEnabled ? 'Disable auto quota tracker' : 'Enable auto quota tracker'"
           :disabled="!settingsStore.settings"
-          @click="settingsStore.patchSettings({ quotaAutoTrackerEnabled: !quotaAutoTrackerEnabled })"
-        >
-          <AppIcon
-            :name="quotaAutoTrackerEnabled ? 'toggle_on' : 'toggle_off'"
-            :class="`text-[14px] ${quotaAutoTrackerEnabled ? 'text-primary' : 'text-text-muted'}`"
-          />
-          <span class="hidden text-text-main sm:inline">Auto quota tracker</span>
-        </button>
-
-        <!-- Auto-refresh toggle -->
-        <button
-          type="button"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
-          :aria-pressed="autoRefresh"
-          aria-label="Auto-refresh every minute"
-          :title="autoRefresh ? 'Disable auto-refresh' : 'Enable auto-refresh'"
-          @click="autoRefresh = !autoRefresh"
-        >
-          <AppIcon
-            :name="autoRefresh ? 'toggle_on' : 'toggle_off'"
-            :class="`text-[14px] ${autoRefresh ? 'text-primary' : 'text-text-muted'}`"
-          />
-          <span class="hidden text-text-main sm:inline">Auto-refresh</span>
-          <span v-if="autoRefresh" class="text-[10px] text-text-muted tabular-nums">
-            (1 min)
-          </span>
-        </button>
-
-        <!-- Refresh all button -->
-        <button
-          type="button"
-          :disabled="refreshingAll"
-          class="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-xs text-text-main transition-colors hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5 disabled:opacity-50"
-          title="Refresh all"
-          @click="refreshAll()"
-        >
-          <AppIcon name="refresh" :class="`text-[14px] ${refreshingAll ? 'animate-spin' : ''}`" />
-        </button>
+          :model-value="quotaAutoTrackerEnabled"
+          @update:model-value="settingsStore.patchSettings({ quotaAutoTrackerEnabled: $event })"
+        />
       </div>
     </div>
 
@@ -632,22 +597,22 @@ onBeforeUnmount(() => {
 
     <div
       v-if="expiringFirst"
-      class="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+      class="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-warning"
     >
       Expiring-first currently reorders accounts inside the current page. Cross-page ordering still
       follows backend pagination.
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
       <Card
         v-for="conn in sortedConnections"
         :key="conn.id"
         padding="none"
         :class-name="`min-w-0 ${conn.isActive === false ? 'border-dashed' : ''}`"
       >
-        <div class="px-3 py-2 border-b border-black/10 dark:border-white/10">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-auto basis-40 items-center gap-2 min-w-0">
+        <div class="border-b border-border px-4 py-3">
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+            <div class="flex min-w-0 flex-auto basis-40 items-center gap-3">
               <div class="w-8 h-8 shrink-0 rounded-md flex items-center justify-center overflow-hidden">
                 <ProviderIcon
                   :src="`/providers/${conn.provider}.png`"
@@ -666,14 +631,14 @@ onBeforeUnmount(() => {
                 </p>
                 <p
                   v-if="getConnectionSecondaryLabel(conn)"
-                  class="text-[11px] text-text-muted truncate"
+                  class="text-xs text-text-muted truncate"
                 >
                   {{ getConnectionSecondaryLabel(conn) }}
                 </p>
               </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1">
+            <div class="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
               <template v-if="conn.provider === 'codex'">
                 <Tooltip
                   :text="
@@ -682,8 +647,12 @@ onBeforeUnmount(() => {
                       : 'No Codex reset credits available'
                   "
                 >
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    icon="restart_alt"
+                    class-name="min-h-9 tabular-nums"
+                    :loading="busy?.id === conn.id && busy.action === 'reset'"
                     :disabled="
                       getCodexResetCreditCount(quotaData[conn.id]) <= 0 ||
                       !!loading[conn.id] ||
@@ -694,113 +663,80 @@ onBeforeUnmount(() => {
                         ? `Use one Codex reset credit. ${getCodexResetCreditCount(quotaData[conn.id])} available.`
                         : 'No Codex reset credits available'
                     "
-                    :class="`flex h-8 min-w-10 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium tabular-nums transition-colors focus-visible:outline focus-visible:outline-offset-2 focus-visible:outline-primary/60 disabled:cursor-not-allowed disabled:opacity-60 ${
-                      getCodexResetCreditCount(quotaData[conn.id]) > 0
-                        ? 'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10'
-                        : 'border-black/10 bg-black/2 text-text-muted dark:border-white/10 dark:bg-white/3'
-                    }`"
                     @click="handleResetCodexLimit(conn)"
                   >
-                    <AppIcon
-                      :name="busy?.id === conn.id && busy.action === 'reset' ? 'progress_activity' : 'restart_alt'"
-                      :class="`text-[15px] ${busy?.id === conn.id && busy.action === 'reset' ? 'animate-spin' : ''}`"
-                    />
-                    <span>{{ getCodexResetCreditCount(quotaData[conn.id]) }}</span>
-                  </button>
+                    {{ getCodexResetCreditCount(quotaData[conn.id]) }}
+                  </Button>
                 </Tooltip>
-                <Tooltip text="View Codex reset credit expiry">
-                  <button
-                    type="button"
-                    :disabled="!!loading[conn.id] || busy?.id === conn.id"
-                    aria-label="View Codex reset credit expiry"
-                    class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-muted transition-colors hover:bg-black/5 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:hover:bg-white/5"
-                    @click="handleViewCodexResetCredits(conn)"
-                  >
-                    <AppIcon name="schedule" class="text-[17px]" />
-                  </button>
-                </Tooltip>
+                <IconButton
+                  icon="schedule"
+                  label="View Codex reset credit expiry"
+                  :disabled="!!loading[conn.id] || busy?.id === conn.id"
+                  @click="handleViewCodexResetCredits(conn)"
+                />
               </template>
 
               <Tooltip
                 v-if="canAutoPing(conn)"
                 :text="AUTO_PING_TOOLTIP"
               >
-                <button
-                  type="button"
-                  aria-label="Auto-ping"
-                  :class="`flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${isAutoPinged(conn.id) ? 'text-primary' : 'text-text-muted'}`"
+                <IconButton
+                  icon="bolt"
+                  label="Auto-ping"
+                  :active="isAutoPinged(conn.id)"
                   :aria-pressed="isAutoPinged(conn.id)"
                   @click="setAutoPing(conn.id, !isAutoPinged(conn.id))"
-                >
-                  <AppIcon name="bolt" class="text-[18px]" />
-                </button>
+                />
               </Tooltip>
 
-              <Tooltip text="Refresh quota">
-                <button
-                  type="button"
-                  :disabled="!!loading[conn.id] || busy?.id === conn.id"
-                  aria-label="Refresh quota"
-                  class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
-                  @click="fetchQuota(conn.id, conn.provider ?? '', true)"
-                >
-                  <AppIcon
-                    name="refresh"
-                    :class="`text-[18px] text-text-muted ${loading[conn.id] ? 'animate-spin' : ''}`"
-                  />
-                </button>
-              </Tooltip>
-              <Tooltip text="Edit connection">
-                <button
-                  type="button"
-                  :disabled="busy?.id === conn.id"
-                  aria-label="Edit connection"
-                  class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary transition-colors disabled:opacity-50"
-                  @click="
-                    selectedConnection = conn;
-                    showEditModal = true;
-                  "
-                >
-                  <AppIcon name="edit" class="text-[18px]" />
-                </button>
-              </Tooltip>
-              <Tooltip text="Delete connection">
-                <button
-                  type="button"
-                  :disabled="busy?.id === conn.id"
-                  aria-label="Delete connection"
-                  class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-red-500/10 text-danger transition-colors disabled:opacity-50"
-                  @click="handleDeleteConnection(conn)"
-                >
-                  <AppIcon name="delete" :class="`text-[18px] ${busy?.id === conn.id && busy.action === 'delete' ? 'animate-pulse' : ''}`" />
-                </button>
-              </Tooltip>
-              <div
-                class="inline-flex items-center pl-0.5"
+              <IconButton
+                icon="refresh"
+                label="Refresh quota"
+                :loading="loading[conn.id]"
+                :disabled="busy?.id === conn.id"
+                @click="fetchQuota(conn.id, conn.provider ?? '', true)"
+              />
+              <IconButton
+                icon="edit"
+                label="Edit connection"
+                :disabled="busy?.id === conn.id"
+                @click="
+                  selectedConnection = conn;
+                  showEditModal = true;
+                "
+              />
+              <Toggle
+                size="sm"
+                class-name="ml-1"
+                :aria-label="`Active connection ${getConnectionLabel(conn)}`"
                 :title="(conn.isActive ?? true) ? 'Disable connection' : 'Enable connection'"
-              >
-                <Toggle
-                  size="sm"
-                  :aria-label="`Active connection ${getConnectionLabel(conn)}`"
-                  :model-value="conn.isActive ?? true"
-                  :disabled="busy?.id === conn.id"
-                  @update:model-value="(v: boolean) => handleToggleConnectionActive(conn.id, v)"
-                />
-              </div>
+                :model-value="conn.isActive ?? true"
+                :disabled="busy?.id === conn.id"
+                @update:model-value="(v: boolean) => handleToggleConnectionActive(conn.id, v)"
+              />
+              <IconButton
+                icon="delete"
+                label="Delete connection"
+                variant="danger"
+                class="ml-1"
+                :loading="busy?.id === conn.id && busy.action === 'delete'"
+                :disabled="busy?.id === conn.id"
+                @click="handleDeleteConnection(conn)"
+              />
             </div>
           </div>
         </div>
 
-        <div class="px-2 py-1.5">
-          <div v-if="loading[conn.id]" class="text-center py-5 text-text-muted">
+        <div class="p-4">
+          <div v-if="loading[conn.id]" class="py-6 text-center text-text-muted">
             <AppIcon name="progress_activity" class="text-[28px] animate-spin" />
           </div>
-          <div v-else-if="errors[conn.id]" class="text-center py-5">
-            <AppIcon name="error" class="text-[28px] text-red-500" />
-            <p class="mt-1.5 text-xs text-text-muted">{{ errors[conn.id] }}</p>
+          <div v-else-if="errors[conn.id]" class="py-6 text-center">
+            <AppIcon name="error" class="text-[28px] text-danger" />
+            <p class="mt-2 text-sm text-text-muted">{{ errors[conn.id] }}</p>
           </div>
-          <div v-else-if="quotaData[conn.id]?.message" class="text-center py-5">
-            <p class="text-xs text-text-muted">{{ quotaData[conn.id]?.message }}</p>
+          <div v-else-if="quotaData[conn.id]?.message" class="py-6 text-center">
+            <p class="text-sm text-text-muted">{{ quotaData[conn.id]?.message }}</p>
           </div>
           <QuotaTable
             v-else
@@ -810,19 +746,13 @@ onBeforeUnmount(() => {
             :show-sort-label="conn.provider === 'codex' && quotaSortMode !== 'default'"
             :on-hide-quota="(quotaRow: NormalizedQuota) => setQuotaHidden(conn.provider ?? '', quotaRow, true)"
           />
-          <p
-            v-if="quotaData[conn.id]?.message && !errors[conn.id] && !loading[conn.id]"
-            class="mt-2 px-1 text-[10px] leading-relaxed text-text-muted"
-          >
-            {{ quotaData[conn.id]?.message }}
-          </p>
           <div
             v-if="getHiddenQuotaRows(conn.provider ?? '', quotaData[conn.id]?.quotas || [], quotaVisibility).length > 0"
-            class="mt-2 flex min-w-0 items-center gap-1 border-t border-black/5 pt-2 text-[10px] text-text-muted dark:border-white/5"
+            class="mt-4 flex min-w-0 items-center gap-2 border-t border-border pt-4 text-xs text-text-muted"
           >
             <AppIcon name="visibility_off" class="shrink-0 text-[14px]" />
             <span class="shrink-0">Hidden:</span>
-            <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap pb-2">
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <button
                 v-for="quotaRow in getHiddenQuotaRows(
                   conn.provider ?? '',
@@ -831,7 +761,7 @@ onBeforeUnmount(() => {
                 )"
                 :key="getQuotaVisibilityKey(quotaRow)"
                 type="button"
-                class="shrink-0 rounded-md border border-black/10 px-1.5 py-0.5 transition-colors hover:bg-black/5 hover:text-text-main dark:border-white/10 dark:hover:bg-white/5"
+                class="min-h-7 max-w-full truncate rounded-lg border border-border px-2.5 transition-colors hover:bg-surface-2 hover:text-text-main"
                 title="Show this quota row"
                 @click="setQuotaHidden(conn.provider ?? '', quotaRow, false)"
               >
@@ -843,82 +773,37 @@ onBeforeUnmount(() => {
       </Card>
     </div>
 
-    <div
-      class="rounded-xl border border-black/10 bg-black/2 px-3 py-2 dark:border-white/10 dark:bg-white/3"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs text-text-muted">{{ connectionsPageSummary }}</span>
-        <div class="flex flex-wrap items-center gap-2">
-          <select
-            :value="isCustomPageSize ? 'custom' : String(pageSize)"
-            class="h-8 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
-            aria-label="Accounts per page"
-            @change="handlePageSizeSelect"
-          >
-            <option v-for="option in ACCOUNT_PAGE_SIZE_OPTIONS" :key="option" :value="String(option)">
-              {{ option }} / page
-            </option>
-            <option value="custom">Custom</option>
-          </select>
-          <input
-            v-model="customPageSizeInput"
-            type="number"
-            min="1"
-            :max="String(ACCOUNT_PAGE_SIZE_MAX)"
-            inputmode="numeric"
-            class="h-8 w-20 rounded-lg border border-black/10 bg-black/2 px-2 text-xs text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors hover:bg-black/5 dark:border-white/10 dark:bg-white/3 dark:hover:bg-white/10"
-            aria-label="Custom accounts per page"
-            placeholder="Custom"
-            @blur="applyCustomPageSize"
-            @keydown.enter="applyCustomPageSize"
-          />
-          <span class="text-xs text-text-muted">
-            Page {{ pagination.page }} / {{ pagination.totalPages }}
-          </span>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
-            :disabled="pagination.page <= 1 || connectionsLoading || refreshingAll"
-            class="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
-            @click="page = 1"
-          >
-            First Page
-          </button>
-          <button
-            type="button"
-            :disabled="pagination.page <= 1 || connectionsLoading || refreshingAll"
-            class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
-            aria-label="Previous accounts page"
-            @click="page = Math.max(1, page - 1)"
-          >
-            <AppIcon name="chevron_left" class="text-[16px]" />
-          </button>
-          <button
-            type="button"
-            :disabled="
-              pagination.page >= pagination.totalPages || connectionsLoading || refreshingAll
-            "
-            class="flex h-8 w-8 items-center justify-center rounded-lg border border-black/10 text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
-            aria-label="Next accounts page"
-            @click="page = Math.min(pagination.totalPages, page + 1)"
-          >
-            <AppIcon name="chevron_right" class="text-[16px]" />
-          </button>
-          <button
-            type="button"
-            :disabled="
-              pagination.page >= pagination.totalPages || connectionsLoading || refreshingAll
-            "
-            class="flex h-8 items-center rounded-lg border border-black/10 px-3 text-xs text-text-main transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
-            @click="page = pagination.totalPages"
-          >
-            Last Page
-          </button>
-        </div>
+    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+      <span class="text-sm text-text-muted">{{ connectionsPageSummary }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <Select
+          class-name="w-32"
+          aria-label="Accounts per page"
+          :options="pageSizeOptions"
+          :model-value="isCustomPageSize ? 'custom' : String(pageSize)"
+          @update:model-value="handlePageSizeSelect"
+        />
+        <Input
+          v-model="customPageSizeInput"
+          class-name="w-20"
+          type="number"
+          min="1"
+          :max="String(ACCOUNT_PAGE_SIZE_MAX)"
+          inputmode="numeric"
+          aria-label="Custom accounts per page"
+          placeholder="Custom"
+          @blur="applyCustomPageSize"
+          @keydown.enter="applyCustomPageSize"
+        />
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" :disabled="atFirstPage" @click="page = 1">First</Button>
+        <IconButton icon="chevron_left" label="Previous accounts page" variant="outline" :disabled="atFirstPage" @click="page = Math.max(1, page - 1)" />
+        <span class="px-2 text-sm tabular-nums text-text-muted">Page {{ pagination.page }} / {{ pagination.totalPages }}</span>
+        <IconButton icon="chevron_right" label="Next accounts page" variant="outline" :disabled="atLastPage" @click="page = Math.min(pagination.totalPages, page + 1)" />
+        <Button variant="outline" :disabled="atLastPage" @click="page = pagination.totalPages">Last</Button>
       </div>
     </div>
-
 
     <Modal v-if="resetCreditsState" is-open title="Codex reset credit expiry" size="full" @close="closeCredits">
       <p class="mb-3 wrap-anywhere text-xs text-text-muted">
@@ -939,7 +824,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="resetCreditsState.data?.credits?.length" class="space-y-3">
         <div
-          class="flex items-center justify-between rounded-xl border border-black/10 bg-black/2 px-3 py-2 text-xs text-text-muted dark:border-white/10 dark:bg-white/3"
+          class="flex items-center justify-between rounded-xl border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted"
         >
           <span>
             {{ resetCreditsState.data.credits.length }} reset credit{{
@@ -948,10 +833,10 @@ onBeforeUnmount(() => {
           </span>
           <span>{{ resetCreditsState.data.availableCount ?? 0 }} available</span>
         </div>
-        <div class="overflow-x-auto rounded-xl border border-black/10 dark:border-white/10">
+        <div class="overflow-x-auto rounded-xl border border-border">
           <table class="w-full min-w-140 text-left text-sm">
             <thead
-              class="bg-black/3 text-xs uppercase tracking-wide text-text-muted dark:bg-white/4"
+              class="bg-surface-2 text-xs text-text-muted"
             >
               <tr>
                 <th class="px-3 py-2 font-medium">Status</th>
@@ -985,7 +870,7 @@ onBeforeUnmount(() => {
       </div>
       <div
         v-else
-        class="rounded-xl border border-black/10 bg-black/2 px-3 py-8 text-center text-sm text-text-muted dark:border-white/10 dark:bg-white/3"
+        class="rounded-xl border border-border bg-surface-2 px-3 py-8 text-center text-sm text-text-muted"
       >
         No reset credit details returned for this account.
       </div>

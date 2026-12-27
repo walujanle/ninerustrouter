@@ -48,7 +48,7 @@ defineEmits<{ "update:modelValue": [value: string] }>();
         :aria-describedby="props.error || props.hint || $slots.hint ? helpId : ($attrs['aria-describedby'] as string)"
         :disabled="props.disabled"
         :class="cn(
-          'w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px]',
+          'w-full h-9 pointer-coarse:h-11 px-3 text-sm text-text-main bg-surface-2 rounded-lg',
           'border border-border placeholder-text-muted/70',
           'focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500/40',
           'transition-colors duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed',

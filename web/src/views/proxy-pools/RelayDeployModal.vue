@@ -44,7 +44,7 @@ async function deploy() {
 
 <template>
   <Modal is-open :title="`Deploy a ${props.relay.name} relay`" @close="close">
-    <form class="flex flex-col gap-4" @submit.prevent="deploy">
+    <form id="relay-deploy" class="flex flex-col gap-4" @submit.prevent="deploy">
       <p class="text-sm text-text-muted">
         Provider requests go through {{ props.relay.name }}, so providers see its address instead of yours.
       </p>
@@ -72,12 +72,12 @@ async function deploy() {
           <a v-if="field.link" :href="field.link" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Get a token</a>
         </template>
       </Input>
-      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <Button type="submit" full-width :loading="deploying" :disabled="!canDeploy">
-          {{ deploying ? "Deploying..." : "Deploy" }}
-        </Button>
-        <Button full-width variant="ghost" :disabled="deploying" @click="close">Cancel</Button>
-      </div>
     </form>
+    <template #footer>
+      <Button variant="outline" :disabled="deploying" @click="close">Cancel</Button>
+      <Button type="submit" form="relay-deploy" :loading="deploying" :disabled="!canDeploy">
+        {{ deploying ? "Deploying..." : "Deploy" }}
+      </Button>
+    </template>
   </Modal>
 </template>

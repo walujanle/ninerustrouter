@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 
+import IconButton from "@/components/ui/UiIconButton.vue";
 import { maskKey } from "@/utils/maskKey";
 import {
 	deleteKeyPreset,
@@ -65,7 +66,7 @@ function removeSaved() {
       <select
         :value="selected"
         aria-label="API key"
-        class="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
+        class="form-field min-w-0 flex-1 focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
         @change="select"
       >
         <option value="">No key</option>
@@ -73,16 +74,7 @@ function removeSaved() {
         <option :value="CUSTOM">Another key</option>
         <option v-if="!isKnown && apiKey.trim()" :value="SAVE">Save this key in this browser</option>
       </select>
-      <button
-        v-if="savedPreset"
-        type="button"
-        aria-label="Remove this key from the list"
-        title="Remove this key from the list"
-        class="shrink-0 rounded p-1.5 text-text-muted hover:text-danger"
-        @click="removeSaved"
-      >
-        <AppIcon name="delete" class="text-[16px]" />
-      </button>
+      <IconButton v-if="savedPreset" icon="delete" variant="danger" label="Remove this key from the list" @click="removeSaved" />
     </div>
     <input
       v-if="selected === CUSTOM"
@@ -92,7 +84,7 @@ function removeSaved() {
       placeholder="sk-..."
       autocomplete="off"
       spellcheck="false"
-      class="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
+      class="form-field focus:border-primary/50 focus:outline-none focus:ring-1 focus:ring-primary/30"
       @input="custom = true"
     />
   </div>

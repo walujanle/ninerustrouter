@@ -14,21 +14,21 @@ const props = withDefaults(
 defineEmits<{ "update:modelValue": [value: string] }>();
 
 const sizes: Record<string, string> = {
-	sm: "h-8 text-xs",
-	md: "h-9 text-sm",
+	sm: "h-8 pointer-coarse:h-10 text-xs",
+	md: "h-9 pointer-coarse:h-10 text-sm",
 	lg: "h-11 text-base",
 };
 </script>
 
 <template>
-  <fieldset :class="cn('inline-flex min-w-0 items-center p-1 rounded-[10px] overflow-x-auto', 'bg-surface-2', props.className)">
+  <fieldset :class="cn('inline-flex min-w-0 items-center gap-1 p-1 rounded-lg overflow-x-auto', 'border border-border bg-surface-2', props.className)">
     <button
       v-for="option in props.options"
       :key="option.value"
       type="button"
       :aria-pressed="props.modelValue === option.value"
       :class="cn(
-        'shrink-0 grow px-2 sm:px-4 rounded-lg font-medium transition-colors',
+        'shrink-0 grow px-2 sm:px-4 rounded-md font-medium transition-colors',
         sizes[props.size],
         props.modelValue === option.value ? 'bg-surface text-text-main shadow-sm' : 'text-text-muted hover:text-text-main',
       )"

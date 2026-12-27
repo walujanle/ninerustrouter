@@ -6,20 +6,22 @@ export function hexToRgba(hex: string, alpha: number) {
 	return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
-// Canvas labels do not inherit CSS changes after the chart has been drawn.
-export function useTickColor() {
+// The canvas does not inherit CSS changes after the chart has been drawn. Each chart shows one series,
+// so its axis names the bars and the brand colour is enough.
+export function useChartColors() {
 	const theme = useThemeStore();
-	const color = shallowRef("");
+	const tickColor = shallowRef("");
+	const seriesColor = shallowRef("");
 	watch(
 		() => theme.isDark,
 		() => {
-			color.value = getComputedStyle(document.documentElement)
-				.getPropertyValue("--color-text-muted")
-				.trim();
+			const style = getComputedStyle(document.documentElement);
+			tickColor.value = style.getPropertyValue("--color-text-muted").trim();
+			seriesColor.value = style.getPropertyValue("--color-brand-500").trim();
 		},
 		{ immediate: true },
 	);
-	return color;
+	return { tickColor, seriesColor };
 }
 
 export const tooltipStyle = {

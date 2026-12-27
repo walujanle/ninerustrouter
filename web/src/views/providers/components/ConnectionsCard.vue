@@ -85,23 +85,19 @@ async function handleEdit(change: Record<string, any>) {
     <Card>
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <h2 class="text-lg font-semibold">Connections</h2>
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs text-text-muted font-medium">Round Robin</span>
-          <Toggle aria-label="Round-robin account selection"
-            :model-value="roundRobin"
-            @update:model-value="setRoundRobin"
-          />
+        <div class="flex flex-wrap items-center gap-4">
+          <Toggle label="Round Robin" :model-value="roundRobin" @update:model-value="setRoundRobin" />
           <div
             v-if="roundRobin"
-            class="flex flex-wrap items-center gap-1.5"
+            class="flex flex-wrap items-center gap-2"
           >
-            <label :for="stickyLimitId" class="text-xs text-text-muted">Sticky:</label>
+            <label :for="stickyLimitId" class="text-sm text-text-muted">Sticky</label>
             <input
               :id="stickyLimitId"
               type="number"
               min="1"
               :value="stickyLimit"
-              class="w-16 px-2 py-1 text-xs border border-border rounded-md bg-surface focus:outline-none focus:border-primary"
+              class="h-9 w-16 rounded-lg border border-border bg-surface-2 px-2 text-sm focus:border-primary focus:outline-none"
               @change="setStickyLimit(($event.target as HTMLInputElement).value)"
             />
           </div>
@@ -116,7 +112,7 @@ async function handleEdit(change: Record<string, any>) {
         <Button size="sm" icon="add" @click="openAddModal">Add Connection</Button>
       </div>
       <template v-else>
-        <div class="flex flex-col divide-y divide-black/3 dark:divide-white/3 max-h-125 overflow-y-auto pr-1">
+        <div class="flex flex-col max-h-150 divide-y divide-border-subtle overflow-y-auto pr-1">
           <ConnectionRow
             v-for="(conn, idx) in connections"
             :key="conn.id"
@@ -133,7 +129,7 @@ async function handleEdit(change: Record<string, any>) {
             @delete="handleDelete(conn.id)"
           />
         </div>
-        <div class="mt-4 flex justify-stretch sm:justify-start">
+        <div class="flex border-t border-border-subtle pt-4">
           <Button size="sm" icon="add" @click="openAddModal">Add</Button>
         </div>
       </template>

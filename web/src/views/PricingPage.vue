@@ -123,12 +123,12 @@ onBeforeRouteLeave(() =>
     <p class="text-sm text-text-muted">
       Dollars per million tokens, used to estimate the cost of each new request. Recorded costs do not change.
     </p>
-    <div class="mt-4 grid gap-3 sm:grid-cols-2">
+    <div class="mt-6 grid gap-4 sm:grid-cols-2">
       <Select v-model="provider" label="Provider" :options="providerOptions" />
       <Input v-model="filter" label="Find a model" type="search" />
     </div>
 
-    <section class="mt-4 max-h-[60dvh] overflow-auto rounded-lg border border-border" aria-label="Prices">
+    <section class="mt-6 max-h-[60dvh] overflow-auto rounded-lg border border-border" aria-label="Prices">
       <table class="w-full text-sm">
         <thead class="sticky top-0 z-10 bg-surface-2 text-xs text-text-muted">
           <tr>
@@ -142,7 +142,7 @@ onBeforeRouteLeave(() =>
               {{ model }}
               <span v-if="edits[provider]?.[model]" class="ml-1 text-xs font-normal text-warning">Edited</span>
             </th>
-            <td v-for="field in FIELDS" :key="field.id" class="px-3 py-1.5 text-right">
+            <td v-for="field in FIELDS" :key="field.id" class="px-3 py-2 text-right">
               <input
                 type="number"
                 step="any"
@@ -150,7 +150,7 @@ onBeforeRouteLeave(() =>
                 :disabled="saving"
                 :aria-label="`${field.label} price of ${model}`"
                 :value="rates(model)[field.id] ?? 0"
-                class="w-24 rounded border border-border bg-surface px-2 py-1 text-right tabular-nums focus:border-primary focus:outline-none"
+                class="h-8 w-24 rounded-lg border border-border bg-surface-2 px-2 text-right tabular-nums focus:border-primary focus:outline-none"
                 @change="edit(model, field.id, $event.target as HTMLInputElement)"
               />
             </td>
@@ -160,7 +160,7 @@ onBeforeRouteLeave(() =>
       <p v-if="!models.length" class="p-6 text-center text-sm text-text-muted">No model matches.</p>
     </section>
 
-    <div class="mt-4 flex flex-wrap items-center gap-2">
+    <div class="mt-6 flex flex-wrap items-center gap-2">
       <Button :disabled="editedCount === 0" :loading="saving" @click="save">Save</Button>
       <Button variant="outline" :disabled="editedCount === 0 || saving" @click="edits = {}">Discard</Button>
       <span v-if="editedCount" role="status" class="text-sm text-text-muted">{{ editedCount }} edited</span>

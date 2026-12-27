@@ -116,12 +116,12 @@ const visibleExtraFields = computed(() => {
 <template>
   <Card v-if="kindConfig && exConfig">
     <h2 class="text-lg font-semibold mb-4">Example</h2>
-    <div class="flex flex-col gap-2.5">
+    <div class="flex flex-col gap-4">
       <Row v-slot="{ id }" v-if="kindModels.length > 0" label="Model">
         <select
           :id="id"
           v-model="selectedModel"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
         >
           <option v-for="m in kindModels" :key="m.id" :value="m.id">{{ m.name || m.id }}</option>
         </select>
@@ -131,7 +131,7 @@ const visibleExtraFields = computed(() => {
           :id="id"
           v-model="selectedModel"
           placeholder="Enter model id (provider-specific)"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary font-mono"
+          class="form-field focus:border-primary focus:outline-none font-mono"
         />
       </Row>
 
@@ -139,7 +139,7 @@ const visibleExtraFields = computed(() => {
         <select
           :id="id"
           v-model="pinnedConnectionId"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
         >
           <option value="">Auto (by priority)</option>
           <option v-for="c in connections" :key="c.id" :value="c.id">
@@ -154,14 +154,14 @@ const visibleExtraFields = computed(() => {
             :id="id"
             v-model="input"
             :placeholder="exConfig.inputPlaceholder"
-            class="w-full px-3 py-1.5 pr-7 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+            class="form-field pr-10 focus:border-primary focus:outline-none"
           />
           <button
             v-if="input"
             type="button"
             aria-label="Clear input"
             title="Clear input"
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-primary transition-colors"
+            class="absolute right-1 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-text-muted hover:text-text-main"
             @click="input = ''"
           >
             <AppIcon name="close" class="text-[14px]" />
@@ -174,7 +174,7 @@ const visibleExtraFields = computed(() => {
           :id="id"
           v-model="question"
           placeholder="Enter evaluation question or criteria"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
         />
       </Row>
 
@@ -183,7 +183,7 @@ const visibleExtraFields = computed(() => {
           :id="id"
           v-if="f.type === 'select'"
           :value="extraValues[f.key] ?? ''"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
           @change="extraValues[f.key] = ($event.target as HTMLSelectElement).value"
         >
           <option v-for="opt in f.options || []" :key="opt" :value="opt">{{ opt === "" ? "(default)" : opt }}</option>
@@ -194,7 +194,7 @@ const visibleExtraFields = computed(() => {
           type="text"
           :value="extraValues[f.key] ?? ''"
           :placeholder="f.placeholder"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
           @input="extraValues[f.key] = ($event.target as HTMLInputElement).value"
         />
         <input
@@ -204,7 +204,7 @@ const visibleExtraFields = computed(() => {
           :value="extraValues[f.key] ?? ''"
           :min="f.min"
           :max="f.max"
-          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-surface focus:outline-none focus:border-primary"
+          class="form-field focus:border-primary focus:outline-none"
           @input="
             extraValues[f.key] =
               ($event.target as HTMLInputElement).value === '' ? '' : Number(($event.target as HTMLInputElement).value)

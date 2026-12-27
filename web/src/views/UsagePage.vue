@@ -40,9 +40,9 @@ function handleTabChange(value: string) {
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-6 px-1 sm:px-0">
+  <div class="flex min-w-0 flex-col gap-6">
     <!-- Tabs + period selector on same row -->
-    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+    <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-6">
       <SegmentedControl
         :options="TAB_OPTIONS"
         :model-value="activeTab"

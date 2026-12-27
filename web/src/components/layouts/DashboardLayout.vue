@@ -59,7 +59,7 @@ const isBasicChat = computed(() => route.name === "basic-chat");
     <!-- `aria-live` so a screen reader announces toasts; errors are assertive
          (`role="alert"`), the rest polite. -->
     <div
-      class="fixed top-4 right-4 z-80 flex w-[min(92vw,380px)] flex-col gap-2"
+      class="fixed top-4 right-4 z-80 flex w-[min(92vw,380px)] flex-col gap-3"
       aria-live="polite"
       aria-atomic="false"
     >
@@ -67,13 +67,13 @@ const isBasicChat = computed(() => route.name === "basic-chat");
         v-for="n in notifications.notifications"
         :key="n.id"
         :role="n.type === 'error' ? 'alert' : 'status'"
-        :class="`rounded-lg border px-3 py-2 shadow-lg bg-surface ${getToastStyle(n.type).wrapper}`"
+        :class="`rounded-lg border px-4 py-3 shadow-lg bg-surface ${getToastStyle(n.type).wrapper}`"
       >
-        <div class="flex items-start gap-2">
+        <div class="flex items-start gap-3">
           <AppIcon :name="getToastStyle(n.type).icon" class="text-[18px] leading-5" />
           <div class="min-w-0 flex-1">
-            <p v-if="n.title" class="text-xs font-semibold mb-0.5">{{ n.title }}</p>
-            <p class="text-xs whitespace-pre-wrap break-words">{{ n.message }}</p>
+            <p v-if="n.title" class="mb-1 text-sm font-semibold">{{ n.title }}</p>
+            <p class="text-sm whitespace-pre-wrap break-words">{{ n.message }}</p>
           </div>
           <button
             v-if="n.dismissible"
@@ -117,7 +117,7 @@ const isBasicChat = computed(() => route.name === "basic-chat");
         ref="content"
         tabindex="-1"
         class="min-h-0 flex-1"
-        :class="isBasicChat ? 'flex flex-col overflow-hidden' : 'overflow-auto p-3 sm:p-6 lg:px-8 lg:py-7'"
+        :class="isBasicChat ? 'flex flex-col overflow-hidden' : 'overflow-auto p-4 sm:p-6 lg:p-8'"
       >
         <div :class="isBasicChat ? 'flex-1 w-full h-full flex flex-col' : 'max-w-7xl mx-auto'">
           <RouterView />

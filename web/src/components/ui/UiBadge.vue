@@ -22,7 +22,7 @@ const variants: Record<string, string> = {
 };
 
 const sizes: Record<string, string> = {
-	sm: "px-2 py-0.5 text-[10px]",
+	sm: "px-2 py-0.5 text-xs",
 	md: "px-2.5 py-1 text-xs",
 	lg: "px-3 py-1.5 text-sm",
 };

@@ -84,15 +84,15 @@ async function handleCreateCombo(kind: string) {
   <div class="flex flex-col gap-8">
     <!-- Web Search -->
     <section>
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <AppIcon name="search" class="text-primary" />
-          <h2 class="text-base font-semibold">Web Search</h2>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <AppIcon name="search" class="text-[20px] text-primary" />
+          <h2 class="text-lg font-semibold">Web Search</h2>
           <span class="text-xs text-text-muted">
-            ({{ searchProviders.length }} providers · {{ searchCombos.length }} combos)
+            {{ searchProviders.length }} providers, {{ searchCombos.length }} combos
           </span>
         </div>
-        <Button size="sm" icon="add" @click="handleCreateCombo('webSearch')">Create Combo</Button>
+        <Button icon="add" @click="handleCreateCombo('webSearch')">Create Combo</Button>
       </div>
 
       <div v-if="searchCombos.length > 0" class="mb-4">
@@ -110,13 +110,13 @@ async function handleCreateCombo(kind: string) {
           v-for="p in searchProviders"
           :key="p.id"
           :to="`/dashboard/media-providers/webSearch/${p.id}`"
-          class="group block"
+          class="block"
         >
           <Card
-            padding="xs"
-            :class="['h-full hover:bg-black/1 dark:hover:bg-white/1 transition-colors cursor-pointer', providerStats(p.id).allDisabled && 'opacity-50']"
+            padding="sm"
+            :class="['h-full cursor-pointer transition-colors hover:border-primary/50', providerStats(p.id).allDisabled && 'opacity-50']"
           >
-            <div class="flex min-w-0 items-center gap-3">
+            <div class="flex min-w-0 items-center gap-4">
               <div class="size-8 rounded-lg flex items-center justify-center shrink-0" :style="{ backgroundColor: iconBg(p) }">
                 <ProviderIcon
                   :src="`/providers/${p.id}.png`"
@@ -129,7 +129,7 @@ async function handleCreateCombo(kind: string) {
               </div>
               <div>
                 <h3 class="font-semibold text-sm">{{ p.name }}</h3>
-                <div class="flex items-center gap-2 mt-0.5 flex-wrap">
+                <div class="flex items-center gap-2 mt-1 flex-wrap">
                   <Badge v-if="AI_PROVIDERS[p.id]?.noAuth" variant="success" size="sm">Ready</Badge>
                   <Badge v-else-if="providerStats(p.id).allDisabled" variant="default" size="sm">Disabled</Badge>
                   <span v-else-if="providerStats(p.id).total === 0" class="text-xs text-text-muted">No connections</span>
@@ -160,15 +160,15 @@ async function handleCreateCombo(kind: string) {
 
     <!-- Web Fetch -->
     <section>
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <AppIcon name="travel_explore" class="text-primary" />
-          <h2 class="text-base font-semibold">Web Fetch</h2>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <AppIcon name="travel_explore" class="text-[20px] text-primary" />
+          <h2 class="text-lg font-semibold">Web Fetch</h2>
           <span class="text-xs text-text-muted">
-            ({{ fetchProviders.length }} providers · {{ fetchCombos.length }} combos)
+            {{ fetchProviders.length }} providers, {{ fetchCombos.length }} combos
           </span>
         </div>
-        <Button size="sm" icon="add" @click="handleCreateCombo('webFetch')">Create Combo</Button>
+        <Button icon="add" @click="handleCreateCombo('webFetch')">Create Combo</Button>
       </div>
 
       <div v-if="fetchCombos.length > 0" class="mb-4">
@@ -186,13 +186,13 @@ async function handleCreateCombo(kind: string) {
           v-for="p in fetchProviders"
           :key="p.id"
           :to="`/dashboard/media-providers/webFetch/${p.id}`"
-          class="group block"
+          class="block"
         >
           <Card
-            padding="xs"
-            :class="['h-full hover:bg-black/1 dark:hover:bg-white/1 transition-colors cursor-pointer', providerStats(p.id).allDisabled && 'opacity-50']"
+            padding="sm"
+            :class="['h-full cursor-pointer transition-colors hover:border-primary/50', providerStats(p.id).allDisabled && 'opacity-50']"
           >
-            <div class="flex min-w-0 items-center gap-3">
+            <div class="flex min-w-0 items-center gap-4">
               <div class="size-8 rounded-lg flex items-center justify-center shrink-0" :style="{ backgroundColor: iconBg(p) }">
                 <ProviderIcon
                   :src="`/providers/${p.id}.png`"
@@ -205,7 +205,7 @@ async function handleCreateCombo(kind: string) {
               </div>
               <div>
                 <h3 class="font-semibold text-sm">{{ p.name }}</h3>
-                <div class="flex items-center gap-2 mt-0.5 flex-wrap">
+                <div class="flex items-center gap-2 mt-1 flex-wrap">
                   <Badge v-if="AI_PROVIDERS[p.id]?.noAuth" variant="success" size="sm">Ready</Badge>
                   <Badge v-else-if="providerStats(p.id).allDisabled" variant="default" size="sm">Disabled</Badge>
                   <span v-else-if="providerStats(p.id).total === 0" class="text-xs text-text-muted">No connections</span>

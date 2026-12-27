@@ -165,21 +165,15 @@ async function handleValidate() {
           </div>
         </template>
       </div>
-      <div class="flex flex-col gap-2 sm:flex-row">
-        <Button
-          full-width
-          :disabled="
-            !formData.name.trim() ||
-            !formData.prefix.trim() ||
-            !formData.baseUrl.trim() ||
-            submitting
-          "
-          @click="handleSubmit"
-        >
-          {{ submitting ? "Creating..." : "Create" }}
-        </Button>
-        <Button variant="ghost" full-width @click="emit('close')">Cancel</Button>
-      </div>
     </div>
+    <template #footer>
+      <Button variant="outline" @click="emit('close')">Cancel</Button>
+      <Button
+        :disabled="!formData.name.trim() || !formData.prefix.trim() || !formData.baseUrl.trim() || submitting"
+        @click="handleSubmit"
+      >
+        {{ submitting ? "Creating..." : "Create" }}
+      </Button>
+    </template>
   </Modal>
 </template>
