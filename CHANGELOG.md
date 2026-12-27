@@ -5,6 +5,28 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-27
+
+A clearer dashboard, with more space between controls and one layout for every
+dialog.
+
+### Changed
+
+- Buttons and fields have standard sizes, and related controls sit in groups with
+  space between them. Delete stands apart from the other actions.
+- On a touch screen, buttons, fields and switches have a larger tap area.
+- Labels and notes are at least 12 px. Some were 9 px.
+- Dialogs show Cancel first and the main action last, on the right.
+- The quota tracker separates filters, actions on accounts and refresh. Its
+  buttons keep their labels on a phone.
+- The models of a provider line up in a grid, and long model IDs wrap instead of
+  being cut off.
+- The usage charts use one colour.
+
+### Fixed
+
+- The API key field in the connection dialogs fills the width next to Check.
+
 ## [0.1.25] - 2026-12-27
 
 Fixes for accounts, proxies and API keys, with refactors and optimizations in
