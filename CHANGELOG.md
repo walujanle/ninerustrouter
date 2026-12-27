@@ -5,6 +5,44 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-12-27
+
+Fixes for accounts, proxies and API keys, with refactors and optimizations in
+usage statistics and token refresh.
+
+### Security
+
+- A request that repeats `key` in its address can no longer get around the allowed
+  models and usage limit of its API key. This affected the list of models, and
+  other requests when Require API key was off.
+- Image links to a private address in NAT64 form are blocked.
+- The dashboard loads images only from the gateway itself.
+
+### Fixed
+
+- The auto quota tracker switches an account back on when its quota returns. It
+  used to leave the account off.
+- A new sign-in token is saved when the client disconnects during a refresh, and
+  other changes to the account no longer overwrite it.
+- Token refresh works through relay proxies. It always failed there.
+- Codex requests that fail together share one token refresh. CodeBuddy accounts
+  now refresh after a rejected request.
+- The outbound proxy now covers key checks, relay deployment, the model catalog
+  and the update check.
+- Strict Proxy now applies to chat requests.
+- A relay proxy keeps the port of a provider address that has its own.
+- Gemini addresses accept model names that contain a slash.
+- With automatic update checks off, a visitor can no longer start one.
+- A database from a newer 9router keeps its version number.
+- Error, warning and success text is easier to read in both themes. More buttons,
+  fields and scroll areas work with a keyboard and a screen reader.
+
+### Changed
+
+- API key limits no longer slow down requests as the usage history grows. With
+  400,000 records, a request took 2 ms instead of 162 ms in our test.
+- Statistics for one API key load faster and use much less memory.
+
 ## [0.1.24] - 2026-12-24
 
 A new Chat page, and a key export form that fits its content.

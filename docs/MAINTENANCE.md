@@ -12,7 +12,10 @@ and periodically while the project is idle. Use a separate `DATA_DIR` for testin
    The frontend uses npm and a committed package lock.
 3. Update only what you intend to ship. For example, use `cargo update -p NAME`
    or, from `web/`, `npm update NAME`. Review lockfile changes, sources, new
-   install scripts and any increase in the compiler requirement. Keep TypeScript
+   install scripts and any increase in the compiler requirement. Use the npm version
+   named in `web/package.json`. If a plain `npm update` stops with `EALLOWREMOTE` for
+   `@tailwindcss/oxide-wasm32-wasi`, name the packages, or add `--allow-remote=all` and
+   check that every new `resolved` address is on `registry.npmjs.org`. Keep TypeScript
    and the Vue content mapper pinned together until you deliberately test an upgrade.
 4. Run the [verification commands](TESTING.md#the-gate). Rebuild the dashboard
    **before** building the release binary. Open the binary's dashboard, test
